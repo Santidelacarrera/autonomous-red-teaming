@@ -1,0 +1,48 @@
+{
+  "realm": "art",
+  "enabled": true,
+  "sslRequired": "all",
+  "registrationAllowed": false,
+  "accessTokenLifespan": 300,
+  "roles": { "realm": [ { "name": "operator" }, { "name": "viewer" }, { "name": "approver" } ] },
+  "users": [
+    {
+      "username": "alice", "enabled": true, "email": "alice@example.test", "emailVerified": true,
+      "firstName": "Alice", "lastName": "Test",
+      "credentials": [ { "type": "password", "value": "dev-only-alice-pw", "temporary": false } ],
+      "realmRoles": [ "operator" ]
+    },
+    {
+      "username": "vera", "enabled": true, "email": "vera@example.test", "emailVerified": true,
+      "firstName": "Vera", "lastName": "Test",
+      "credentials": [ { "type": "password", "value": "dev-only-vera-pw", "temporary": false } ],
+      "realmRoles": [ "viewer" ]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "art-sim-acme", "enabled": true, "publicClient": true,
+      "directAccessGrantsEnabled": true, "standardFlowEnabled": false,
+      "protocolMappers": [
+        { "name": "org", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": { "claim.name": "org_id", "claim.value": "acme", "jsonType.label": "String", "access.token.claim": "true", "id.token.claim": "false" } },
+        { "name": "roles", "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": { "claim.name": "roles", "multivalued": "true", "jsonType.label": "String", "access.token.claim": "true", "id.token.claim": "false" } },
+        { "name": "aud", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "art-sim", "access.token.claim": "true", "id.token.claim": "false" } }
+      ]
+    },
+    {
+      "clientId": "art-sim-globex", "enabled": true, "publicClient": true,
+      "directAccessGrantsEnabled": true, "standardFlowEnabled": false,
+      "protocolMappers": [
+        { "name": "org", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": { "claim.name": "org_id", "claim.value": "globex", "jsonType.label": "String", "access.token.claim": "true", "id.token.claim": "false" } },
+        { "name": "roles", "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": { "claim.name": "roles", "multivalued": "true", "jsonType.label": "String", "access.token.claim": "true", "id.token.claim": "false" } },
+        { "name": "aud", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "art-sim", "access.token.claim": "true", "id.token.claim": "false" } }
+      ]
+    }
+  ]
+}

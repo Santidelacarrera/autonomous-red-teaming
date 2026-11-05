@@ -10,7 +10,7 @@ closes it. Nothing here is a code defect.
 
 | # | Item | Why it cannot be done here | Evidence that closes it |
 |---|---|---|---|
-| 1 | **Live OIDC tenant** issuing a trustworthy `org_id` claim, with MFA (`amr`) if sensitive actions require it | needs the operator's identity provider | `/readiness` reports `identity_provider: ok`; a token for org A cannot read org B's run (`tests/security/test_org_isolation.py` logic against the live issuer) |
+| 1 | **Production OIDC tenant** issuing a trustworthy `org_id` claim (and MFA `amr` if sensitive actions require it). The adapter itself is already verified against a real Keycloak (`deploy/dev-idp/`, `tests/integration/test_oidc_keycloak.py`); only the operator's tenant configuration remains | needs the operator's identity provider | `/readiness` reports `identity_provider: ok`; copy the Keycloak realm's mappers (audience, `roles`, `org_id`) into the tenant and re-run the suite with `ART_OIDC_KEYCLOAK_CA`/issuer pointed at it |
 | 2 | **Managed PostgreSQL** with TLS; run `scripts/run_migrations.py upgrade head` as the owner (`ART_MIGRATION_DATABASE_DSN`), then `deploy/postgres/app-role.sql`; point `ART_DATABASE_DSN` at the unprivileged role | needs the operator's database | `python -m art_sim.bas --postgres-dsn <app dsn>` reports `DS-RLS-POSTURE: blocked`; `/readiness` `database: ok` |
 | 3 | **Redis** (broker + rate limiter) with persistence/TLS decisions | topology is the operator's call | `/readiness` `broker`, `rate_limiter: ok` |
 | 4 | **Secret manager** (mounted, AWS Secrets Manager or Vault) holding the approval HMAC key and both DSNs | needs the operator's account | `/readiness` `secret_provider: ok`; rotate the approval secret and confirm old signatures fail |

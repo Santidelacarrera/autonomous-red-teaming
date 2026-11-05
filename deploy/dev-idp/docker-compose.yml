@@ -1,0 +1,15 @@
+# Throw-away REAL identity provider (Keycloak) for verifying the OIDC adapter against a genuine
+# IdP over TLS. Development/verification only: dev credentials, self-signed certificate, start-dev.
+# Never expose it. Usage: deploy/dev-idp/up.sh  (generates the cert, starts Keycloak, waits).
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    command: ["start-dev", "--import-realm", "--hostname=https://localhost:8443", "--https-port=8443", "--http-enabled=false",
+              "--https-certificate-file=/certs/cert.pem", "--https-certificate-key-file=/certs/key.pem"]
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - ./realm-art.json:/opt/keycloak/data/import/realm-art.json:ro
+      - ./certs:/certs:ro
+    security_opt:
+      - no-new-privileges:true

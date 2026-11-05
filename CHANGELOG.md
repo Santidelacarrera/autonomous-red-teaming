@@ -18,6 +18,12 @@ All notable changes to this project are documented here. The format is based on
   `latest` ranges replaced by caret ranges pinned to the audited versions.
 
 ### Fixed
+- **The OIDC adapter rejected every token a genuine IdP issues.** It required the `nbf` claim, which
+  RFC 9068 access tokens do not carry and Keycloak omits. Found by the new suite that runs the
+  adapter against a real Keycloak over TLS (`deploy/dev-idp/`, `tests/integration/test_oidc_keycloak.py`,
+  7 tests, also run in CI). `nbf` is still enforced whenever it is present; tampered, wrong-audience,
+  wrong-issuer and untrusted-TLS tokens are still rejected, and tenant isolation is proven end to end
+  with real tokens.
 - **The runtime image could not run its own migrations or retention job**: `alembic`/`sqlalchemy`
   were not in `requirements-runtime.lock` and `scripts/`, `migrations/`, `alembic.ini` were not in
   the image, so the Helm migration Job and retention CronJob would have failed. They now ship in

@@ -131,7 +131,9 @@ class OidcIdentityProvider:
                 audience=self._settings.audience,
                 issuer=self._settings.issuer,
                 leeway=self._settings.clock_skew_seconds,
-                options={"require": ["exp", "nbf", "iat", "iss", "aud", "sub"]},
+                # `nbf` is validated whenever present but not required: RFC 9068 access tokens do not carry it
+                # and real IdPs (Keycloak, Auth0) omit it, so requiring it rejected every genuine token.
+                options={"require": ["exp", "iat", "iss", "aud", "sub"]},
             )
             return self._identity(claims)
         except AuthenticationError:
