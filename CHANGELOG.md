@@ -13,7 +13,7 @@ All notable changes to this project are documented here. The format is based on
   cannot write. The store declares its scope in the connection startup packet
   (`create_coordinator_pool`), narrows tenant-facing listings to a single tenant per transaction,
   and fails readiness closed if a pool lacks the scope. See [docs/bas.md](docs/bas.md).
-- Dependency CVEs closed: `certifi`, `langgraph-sdk` and `opentelemetry-api` upgraded in both
+- Dependency CVEs closed: `certifi`, `langgraph`, `langgraph-checkpoint-sqlite`, `langgraph-sdk` and `opentelemetry-*` upgraded in both
   locks; frontend `vite`, `zod` and `launch-editor` (3 high advisories) fixed, and the frontend's
   `latest` ranges replaced by caret ranges pinned to the audited versions.
 
@@ -37,8 +37,8 @@ All notable changes to this project are documented here. The format is based on
   Job only) vs `ART_DATABASE_DSN` (unprivileged application role). `docker-compose.prod.yml` gains
   the one-shot `migrate` and `db-roles` services; the Helm chart gains
   `secrets.databaseMigrationDsnSecretName`. New: `deploy/postgres/app-role.sql`.
-- Bumps (Dependabot #24, #25, #27, #29 applied by hand, SHAs verified against the GitHub API):
-  Python 3.13.17 base image (digest-pinned), `actions/setup-python` 7.1.0,
+- CI now lints and renders the Helm chart (pinned `alpine/helm` image). Bumps (Dependabot #24, #25, #27, #29 applied by hand, SHAs verified against the GitHub API):
+  Python 3.13.18 base image (digest-pinned; 3.13.17 as proposed by Dependabot carried a Critical CVE that the hosted Grype gate caught, fixed in 3.13.18), `actions/setup-python` 7.1.0,
   `ossf/scorecard-action` 2.5.0, `actions/attest-build-provenance` 4.2.2.
 
 ### Added
