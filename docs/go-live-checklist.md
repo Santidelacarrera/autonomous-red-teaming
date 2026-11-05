@@ -1,0 +1,44 @@
+# Go-live checklist
+
+Everything in this repository that can be built, tested and verified without the operator's
+infrastructure has been. The platform is `SIMULATION-ONLY` and its production status stays
+`NOT READY — pending external infrastructure only` until the items below are done *by the
+operator*. This list is the single place that says what is left; each item names the evidence that
+closes it. Nothing here is a code defect.
+
+## Must do before the first production request
+
+| # | Item | Why it cannot be done here | Evidence that closes it |
+|---|---|---|---|
+| 1 | **Live OIDC tenant** issuing a trustworthy `org_id` claim, with MFA (`amr`) if sensitive actions require it | needs the operator's identity provider | `/readiness` reports `identity_provider: ok`; a token for org A cannot read org B's run (`tests/security/test_org_isolation.py` logic against the live issuer) |
+| 2 | **Managed PostgreSQL** with TLS; run `scripts/run_migrations.py upgrade head` as the owner (`ART_MIGRATION_DATABASE_DSN`), then `deploy/postgres/app-role.sql`; point `ART_DATABASE_DSN` at the unprivileged role | needs the operator's database | `python -m art_sim.bas --postgres-dsn <app dsn>` reports `DS-RLS-POSTURE: blocked`; `/readiness` `database: ok` |
+| 3 | **Redis** (broker + rate limiter) with persistence/TLS decisions | topology is the operator's call | `/readiness` `broker`, `rate_limiter: ok` |
+| 4 | **Secret manager** (mounted, AWS Secrets Manager or Vault) holding the approval HMAC key and both DSNs | needs the operator's account | `/readiness` `secret_provider: ok`; rotate the approval secret and confirm old signatures fail |
+| 5 | **TLS edge / WAF** (Helm `ingress` or `deploy/edge/`), `ART_TLS_TERMINATED_UPSTREAM`, `ART_TRUSTED_PROXY_HOPS`, CORS origin | needs DNS and certificates | `curl -I` shows HSTS + the security headers; plain HTTP redirects |
+| 6 | **SIEM / log shipper** reading the hash-chained audit file (or the direct forward sink); anchor the chain head outside the writer | needs the operator's SIEM | `scripts/verify_audit_log.py` against the shipped copy; reconciliation report clean |
+| 7 | **Monitoring backend** behind the OTLP Collector with alerts on readiness, 5xx, auth failures and rate-limit denials | needs the operator's backend | an induced failure pages someone |
+| 8 | **Size the policy knobs**: `ART_APPROVAL_TTL_SECONDS`, the `ART_*_RETENTION_DAYS` windows, then enable the Helm retention CronJob (dry-run first) | organisational policy | signed-off values; one dry-run report reviewed |
+
+## Must observe once on hosted infrastructure
+
+| # | Item | Evidence |
+|---|---|---|
+| 9 | `ci`, `codeql`, `scorecard` and `disaster-recovery-drill` green on `main` after the 2026-11-05 changes | Actions run URLs recorded in the CHANGELOG release entry |
+| 10 | Container build + Grype `high` gate + provenance attestation + `verify-container-provenance` on the pushed digest | the `container`, `attest-container`, `verify-container-provenance` jobs succeed |
+| 11 | `helm lint` + `helm template` render of the chart (no `helm` binary was available locally) | rendered manifests reviewed; migration Job uses the owner DSN secret |
+
+## Recurring
+
+* Renew `authorizations/local-lab.json` before **2027-01-09** and whenever the attack catalogue
+  changes (the BAS refuses to run otherwise, by design).
+* Re-run the DR drill after every migration; keep the weekly workflow green.
+* Review Dependabot weekly; the container and `npm audit` gates fail closed on new advisories.
+
+## Explicitly out of scope
+
+Multi-region active/active or failover coordination is **not implemented**. If a regional
+recovery objective is required, it needs a design of its own (region topology, replicated store,
+fencing across regions) and is tracked as a separate project, not as a missing step here.
+
+The human approval states `aprobado_santiago` / `aprobado_sistema` are decided by a person; no
+automation in this repository sets them.

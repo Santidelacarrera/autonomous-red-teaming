@@ -1,4 +1,4 @@
-FROM python:3.13.16-slim-trixie@sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f AS builder
+FROM python:3.13.17-slim-trixie@sha256:d98cc29d3266e535dd9da1099688d9cb3ca4753813571e071763d17725460962 AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -23,7 +23,7 @@ RUN --mount=type=secret,id=ca_bundle,required=false \
     if [ -s /run/secrets/ca_bundle ]; then export PIP_CERT=/run/secrets/ca_bundle; fi \
     && python -m pip install --prefix=/install --no-deps --no-compile .
 
-FROM python:3.13.16-slim-trixie@sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f AS runtime
+FROM python:3.13.17-slim-trixie@sha256:d98cc29d3266e535dd9da1099688d9cb3ca4753813571e071763d17725460962 AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
@@ -51,6 +51,14 @@ RUN groupadd --gid 10001 appuser \
 
 WORKDIR /app
 COPY --from=builder /install /usr/local
+
+# Operational entrypoints the Helm migration Job and retention CronJob run (`python
+# scripts/run_migrations.py`, `python scripts/run_retention_job.py`). They ship in the image,
+# owned by root and read-only to the application user, so the artefact that was scanned and
+# attested is the same one that migrates the schema -- no second image, no host checkout.
+COPY alembic.ini ./alembic.ini
+COPY migrations ./migrations
+COPY scripts/run_migrations.py scripts/run_retention_job.py scripts/verify_audit_log.py ./scripts/
 
 USER appuser
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

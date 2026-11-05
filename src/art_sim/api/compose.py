@@ -15,13 +15,12 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import asyncpg
 from fastapi import FastAPI
 
 from art_sim.adapters.jsonl_audit_sink import JsonlDurableSecurityAuditSink
 from art_sim.adapters.mounted_secret_provider import MountedSecretsProvider
 from art_sim.adapters.otlp_telemetry import OtlpTelemetrySink
-from art_sim.adapters.postgres_store import PostgresOperationalStore
+from art_sim.adapters.postgres_store import PostgresOperationalStore, create_coordinator_pool
 from art_sim.adapters.redis_rate_limiter import RedisRateLimiter
 from art_sim.adapters.redis_streams_broker import RedisStreamsBrokerTransport, RedisStreamsSettings
 from art_sim.api.production import create_production_app
@@ -67,13 +66,11 @@ async def build_production_app() -> FastAPI:
         await secret_provider.get_secret(dependency_settings.secrets.broker_secret_name)
     ).get_secret_value()
 
-    pool = await asyncpg.create_pool(
+    pool = await create_coordinator_pool(
         database_dsn,
         min_size=dependency_settings.database.pool_min_size,
         max_size=dependency_settings.database.pool_max_size,
     )
-    if pool is None:  # pragma: no cover - defensive
-        raise ConfigurationError("Unable to create a PostgreSQL connection pool")
     store = PostgresOperationalStore(
         pool, approval_ttl=approval_ttl_from_environment(DEFAULT_PRODUCTION_APPROVAL_TTL_SECONDS)
     )

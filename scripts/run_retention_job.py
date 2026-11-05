@@ -24,10 +24,8 @@ import os
 import sys
 from pathlib import Path
 
-import asyncpg
-
 from art_sim.adapters.jsonl_audit_sink import JsonlDurableSecurityAuditSink
-from art_sim.adapters.postgres_store import PostgresOperationalStore
+from art_sim.adapters.postgres_store import PostgresOperationalStore, create_coordinator_pool
 from art_sim.platform.production_config import DataRetentionSettings
 from art_sim.retention.job import RetentionJob
 from art_sim.security.audit import AuditRetentionPolicy
@@ -109,7 +107,7 @@ async def _build_audit_sink() -> JsonlDurableSecurityAuditSink | None:
 async def _run(dry_run: bool) -> int:
     dsn = await _resolve_dsn()
     settings = _retention_settings_from_environment()
-    pool = await asyncpg.create_pool(dsn, min_size=1, max_size=4)
+    pool = await create_coordinator_pool(dsn, min_size=1, max_size=4)
     store = PostgresOperationalStore(pool)
     audit_sink = await _build_audit_sink()
 

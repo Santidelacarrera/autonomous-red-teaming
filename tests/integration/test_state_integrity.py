@@ -20,7 +20,7 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 
-from art_sim.adapters.postgres_store import PostgresOperationalStore
+from art_sim.adapters.postgres_store import PostgresOperationalStore, create_coordinator_pool
 from art_sim.domain.exceptions import ApprovalRequiredError, GraphEngineError
 from art_sim.platform.lifecycle import SimulationRunStateMachine
 from art_sim.platform.models import SimulationRun, SimulationRunStatus, WorkflowCheckpoint
@@ -97,7 +97,7 @@ async def backend(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncGenera
 
     if not await _pg_reachable():
         pytest.skip("No PostgreSQL reachable for integration tests")
-    pool = await asyncpg.create_pool(DSN, min_size=1, max_size=4)
+    pool = await create_coordinator_pool(DSN, min_size=1, max_size=4)
     pg_store = PostgresOperationalStore(pool, clock=clock)
     await pg_store.initialize()
     async with pool.acquire() as connection:

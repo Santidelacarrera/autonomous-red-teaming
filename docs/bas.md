@@ -133,21 +133,41 @@ HTTP status, evidence digest, whether the platform detected it, the platform's r
 | | `PI-SANITIZE` | zero-width / homoglyph / NBSP obfuscation | `sanitize_text` neutralises them (defence in depth) |
 | | `PI-ROUNDTRIP` | stored approval reason | returned only as `application/json` + `nosniff`, absent from the audit stream |
 | Datastore | `DS-ORG-SQLI` | hostile organization filter | parameter-bound; matches nothing |
-| | `DS-RLS-POSTURE` | unscoped read with the app's own DB role | **database enforces a tenant boundary (it does not — see below)** |
+| | `DS-RLS-POSTURE` | unscoped read with the app's own DB role (a fresh connection that did not go through the trusted store) | **the database enforces a tenant boundary** — `blocked` on PostgreSQL provisioned per `deploy/postgres/app-role.sql`; `gap` on SQLite or when the role is a superuser/`BYPASSRLS` |
 
 ## Findings from the first campaign
 
 | Finding | Status |
 |---|---|
 | Tenant isolation, injection and prompt-injection **controls held** (33/34 blocked on SQLite and on PostgreSQL 16) | verified |
-| **No row-level security.** Tenant isolation is enforced only by application filters on `organization_id` (stored inside a JSON payload, not a column). On real PostgreSQL an unscoped `SELECT` sees both tenants and RLS is off on all 7 tables. Any code path that forgets the filter, or any direct DB access, crosses tenants. | **open `gap`** — `DS-RLS-POSTURE` |
+| **No row-level security.** Tenant isolation was enforced only by application filters on `organization_id` (stored inside a JSON payload, not a column). On real PostgreSQL an unscoped `SELECT` saw both tenants and RLS was off on all 7 tables. | **closed 2026-11-05** by migration `0003` — `DS-RLS-POSTURE` is `blocked` on PostgreSQL (see below). Still `gap` on SQLite, which has no RLS, and for any superuser/`BYPASSRLS` role |
 | `sanitize_text` was bypassed by 4 of 16 obfuscated payloads (zero-width characters, dotless i) | fixed (NFKC + format-character removal + look-alike folding); regression tests added |
 
-Closing the RLS gap is a schema change, not a test change: promote `organization_id` to a column,
-`ENABLE`/`FORCE ROW LEVEL SECURITY`, a policy on `current_setting('app.organization_id')`, set per
-transaction by the store, and an application role without `BYPASSRLS`. When that lands,
-`DS-RLS-POSTURE` flips to `blocked` by itself — the probe measures the database, it does not
-assume.
+### How the RLS gap was closed
+
+Migration `0003_row_level_security` promotes `organization_id` to a stored generated column of
+`simulation_runs`, runs `ENABLE` + `FORCE ROW LEVEL SECURITY` on all seven tables and adds one
+policy per table. A connection sees rows only if it declares a scope:
+
+* `app.scope = 'coordinator'` — the trusted operational store. It is set in the connection
+  *startup packet* (`create_coordinator_pool`), so it survives asyncpg's `RESET ALL` and costs no
+  round trip. A pool without it fails `health_check()` (readiness goes red) instead of silently
+  seeing nothing.
+* `app.scope = 'tenant'` + `app.organization_id` — set transaction-locally by `list_runs`, so the
+  database itself refuses any other tenant's row even if the `WHERE` clause were lost. Read-only.
+* anything else (an ad-hoc `psql`, a BI tool, a sibling service with the same credentials) sees
+  **zero rows** and cannot write.
+
+`DS-RLS-POSTURE` now opens a *fresh unscoped connection with the application's own DSN* and flips
+to `blocked` by itself — the probe measures the database, it does not assume. It stays an honest
+`gap` when the role is a superuser or `BYPASSRLS` (RLS cannot apply to it) or migration `0003`
+was not applied. Proof: `tests/integration/test_row_level_security.py` (unprivileged role, every
+table) and `tests/security/test_bas_rls.py`.
+
+**Residual risk, stated plainly:** code running *inside* the coordinator process holds the pool and
+is trusted, and a fully compromised coordinator could declare any scope. RLS defends every other
+path to the data and the tenant-facing listing; it is defence in depth, not a replacement for the
+application checks.
 
 ## The harness is mutation-tested
 

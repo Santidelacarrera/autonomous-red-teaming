@@ -31,3 +31,19 @@ A conforming server adapter must provide:
 
 The current SQLite schema migration adds fencing generation while preserving prior lease
 attempts. SQLite WAL is not represented as safe for multiple hosts or regions.
+
+## Tenant boundary (row-level security)
+
+On PostgreSQL the tenant boundary is enforced by the database as well as by the application
+(migration `0003`, closes BAS finding `DS-RLS-POSTURE`). Operating rules:
+
+1. **Run migrations as the schema owner, run the application as an unprivileged role.** A superuser
+   or `BYPASSRLS` role ignores every policy. Create the role with
+   `deploy/postgres/app-role.sql` (idempotent; it aborts if the role ends up privileged).
+2. **Build every pool with `create_coordinator_pool()`** (or pass
+   `server_settings={"app.scope": "coordinator"}`). `PostgresOperationalStore.health_check()` fails
+   closed otherwise, so readiness goes red instead of the store silently seeing no rows.
+3. `PostgresOperationalStore.initialize()` issues no DDL when the tables already exist, so the
+   application role needs no `CREATE` right.
+4. Backups must preserve the policies; `scripts/backup_restore_drill.sh` asserts 7/7 forced tables
+   and 7 policies after a restore.

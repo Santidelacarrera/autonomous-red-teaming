@@ -17,7 +17,10 @@
 #      backed up and what was restored, and that `alembic_version` is at the expected head;
 #   7. tears everything down and prints a pass/fail report.
 #
-# Requires Docker and the PostgreSQL client tools (pg_dump/pg_restore/psql) on PATH. Exits
+# Requires only Docker: every PostgreSQL client (psql/pg_dump/pg_restore/pg_isready) is run
+# *inside* the matching server container, so the client and server majors always agree. (A host
+# client of a newer major emits `SET transaction_timeout`, which a PG16 server rejects, and the
+# weekly hosted run failed for exactly that class of reason once ubuntu-latest moved on.) Exits
 # non-zero on any verification failure. Safe to run repeatedly; it never touches a real
 # deployment's database — only containers it creates and removes itself.
 set -euo pipefail
@@ -37,6 +40,12 @@ BACKUP_FILE="${WORKDIR}/backup.dump"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# Run a PostgreSQL client tool inside the given container (version-matched to its server).
+pgx() {
+  local container="$1"; shift
+  docker exec -i -e PGPASSWORD="${PG_PASSWORD}" "${container}" "$@"
+}
+
 log() { printf '[dr-drill] %s\n' "$1"; }
 fail() { printf '[dr-drill] FAIL: %s\n' "$1" >&2; exit 1; }
 
@@ -53,11 +62,11 @@ wait_for_postgres() {
   # directory (reachable only over its unix socket), stops it, then starts the real one.
   # `docker exec pg_isready` succeeds during that first phase, so it races the restart and a
   # client connecting right after sees "server closed the connection unexpectedly". Require the
-  # ready banner twice (temporary + final server) AND a successful TCP probe from the host.
+  # ready banner twice (temporary + final server) AND a successful TCP probe (inside the container).
   local container="$1" port="$2" banners
   for _ in $(seq 1 90); do
     banners="$(docker logs "${container}" 2>&1 | grep -c 'database system is ready to accept connections' || true)"
-    if [ "${banners}" -ge 2 ] && pg_isready -h 127.0.0.1 -p "${port}" -U postgres >/dev/null 2>&1; then
+    if [ "${banners}" -ge 2 ] && pgx "${container}" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then
       return 0
     fi
     sleep 1
@@ -79,7 +88,7 @@ ART_DATABASE_DSN="${SOURCE_DSN}" python "${REPO_ROOT}/scripts/run_migrations.py"
 
 log "step 3/9: seeding representative rows across every coordination table"
 RUN_ID="$(python -c 'import uuid; print(uuid.uuid4())')"
-PGPASSWORD="${PG_PASSWORD}" psql -h 127.0.0.1 -p "${SOURCE_PORT}" -U postgres -d "${DB_NAME}" -v run_id="'${RUN_ID}'" -q <<'SQL'
+pgx "${SOURCE_CONTAINER}" psql -U postgres -d "${DB_NAME}" -v run_id="'${RUN_ID}'" -q <<'SQL'
 INSERT INTO simulation_runs (run_id, payload, status, approval_status, updated_at)
 VALUES (:run_id, '{"scenario_id": "dr-drill"}', 'completed', 'not_required', now());
 INSERT INTO workflow_checkpoints (run_id, payload, checksum, checkpoint_version, created_at)
@@ -91,10 +100,10 @@ VALUES (gen_random_uuid(), :run_id, '{"event_type": "simulation.completed"}');
 SQL
 
 log "step 4/9: recording pre-failure evidence (row counts + backup checksum)"
-PRE_COUNTS="$(PGPASSWORD="${PG_PASSWORD}" psql -h 127.0.0.1 -p "${SOURCE_PORT}" -U postgres -d "${DB_NAME}" -At -c \
+PRE_COUNTS="$(pgx "${SOURCE_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c \
   "SELECT count(*) FROM simulation_runs UNION ALL SELECT count(*) FROM workflow_checkpoints UNION ALL SELECT count(*) FROM simulation_results UNION ALL SELECT count(*) FROM audit_events" \
   | tr '\n' ',')"
-PGPASSWORD="${PG_PASSWORD}" pg_dump -h 127.0.0.1 -p "${SOURCE_PORT}" -U postgres -Fc -f "${BACKUP_FILE}" "${DB_NAME}"
+pgx "${SOURCE_CONTAINER}" pg_dump -U postgres -Fc "${DB_NAME}" > "${BACKUP_FILE}"
 BACKUP_SHA="$(sha256sum "${BACKUP_FILE}" | cut -d' ' -f1)"
 log "backup sha256: ${BACKUP_SHA}"
 
@@ -109,19 +118,28 @@ wait_for_postgres "${RECOVERY_CONTAINER}" "${RECOVERY_PORT}"
 RECOVERY_DSN="postgresql://postgres:${PG_PASSWORD}@127.0.0.1:${RECOVERY_PORT}/${DB_NAME}"
 
 log "step 7/9: restoring the backup into the isolated recovery instance"
-PGPASSWORD="${PG_PASSWORD}" pg_restore -h 127.0.0.1 -p "${RECOVERY_PORT}" -U postgres -d "${DB_NAME}" --no-owner "${BACKUP_FILE}"
+pgx "${RECOVERY_CONTAINER}" pg_restore -U postgres -d "${DB_NAME}" --no-owner --exit-on-error < "${BACKUP_FILE}"
 
 log "step 8/9: verifying migration state, row counts and the content checksum"
-RECOVERED_VERSION="$(PGPASSWORD="${PG_PASSWORD}" psql -h 127.0.0.1 -p "${RECOVERY_PORT}" -U postgres -d "${DB_NAME}" -At -c "SELECT version_num FROM alembic_version")"
+RECOVERED_VERSION="$(pgx "${RECOVERY_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c "SELECT version_num FROM alembic_version")"
 [ -n "${RECOVERED_VERSION}" ] || fail "recovered database has no alembic_version row"
 log "recovered schema is at migration ${RECOVERED_VERSION}"
 
-POST_COUNTS="$(PGPASSWORD="${PG_PASSWORD}" psql -h 127.0.0.1 -p "${RECOVERY_PORT}" -U postgres -d "${DB_NAME}" -At -c \
+# The tenant boundary (migration 0003) must survive a restore: a backup that silently drops the
+# policies would reopen every tenant's data on recovery.
+RLS_FORCED="$(pgx "${RECOVERY_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c \
+  "SELECT count(*) FROM pg_class WHERE relkind='r' AND relrowsecurity AND relforcerowsecurity")"
+POLICIES="$(pgx "${RECOVERY_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c "SELECT count(*) FROM pg_policies")"
+[ "${RLS_FORCED}" = "7" ] && [ "${POLICIES}" = "7" ] \
+  || fail "row-level security did not survive the restore (forced tables=${RLS_FORCED}, policies=${POLICIES})"
+log "row-level security survived the restore (7/7 tables forced, 7 policies)"
+
+POST_COUNTS="$(pgx "${RECOVERY_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c \
   "SELECT count(*) FROM simulation_runs UNION ALL SELECT count(*) FROM workflow_checkpoints UNION ALL SELECT count(*) FROM simulation_results UNION ALL SELECT count(*) FROM audit_events" \
   | tr '\n' ',')"
 [ "${PRE_COUNTS}" = "${POST_COUNTS}" ] || fail "row counts diverged after restore (pre=${PRE_COUNTS} post=${POST_COUNTS})"
 
-RECOVERED_RUN_STATUS="$(PGPASSWORD="${PG_PASSWORD}" psql -h 127.0.0.1 -p "${RECOVERY_PORT}" -U postgres -d "${DB_NAME}" -At -c \
+RECOVERED_RUN_STATUS="$(pgx "${RECOVERY_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c \
   "SELECT status FROM simulation_runs WHERE run_id = '${RUN_ID}'")"
 [ "${RECOVERED_RUN_STATUS}" = "completed" ] || fail "seeded run's terminal status did not survive restore"
 

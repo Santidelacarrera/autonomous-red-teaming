@@ -6,6 +6,41 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+- **Database-enforced tenant isolation (closes `DS-RLS-POSTURE`).** Migration `0003` adds a real
+  `organization_id` column and forced row-level security with a policy on all seven operational
+  tables; an unscoped connection with the application's own credentials now sees zero rows and
+  cannot write. The store declares its scope in the connection startup packet
+  (`create_coordinator_pool`), narrows tenant-facing listings to a single tenant per transaction,
+  and fails readiness closed if a pool lacks the scope. See [docs/bas.md](docs/bas.md).
+- Dependency CVEs closed: `certifi`, `langgraph-sdk` and `opentelemetry-api` upgraded in both
+  locks; frontend `vite`, `zod` and `launch-editor` (3 high advisories) fixed, and the frontend's
+  `latest` ranges replaced by caret ranges pinned to the audited versions.
+
+### Fixed
+- **The runtime image could not run its own migrations or retention job**: `alembic`/`sqlalchemy`
+  were not in `requirements-runtime.lock` and `scripts/`, `migrations/`, `alembic.ini` were not in
+  the image, so the Helm migration Job and retention CronJob would have failed. They now ship in
+  the image (root-owned, read-only to the app user) and the runtime lock includes the migrations
+  extra at the same versions as the tested dev lock.
+- **Weekly disaster-recovery drill failed on the hosted runner**: it used the host's
+  `postgresql-client`, whose major version drifted from the PostgreSQL 16 server. All `psql` /
+  `pg_dump` / `pg_restore` / `pg_isready` calls now run inside the matching server container; the
+  drill also asserts that RLS survives the restore. Re-executed locally: `DR_DRILL_RESULT=PASS`.
+- Demo evidence files were written with the platform's newline convention, so their committed
+  SHA-256 hashes never reproduced on Windows; they are now byte-identical everywhere.
+- A test built its "not yet valid" JWT at collection time, so it started passing wrongly once a
+  full run lasted longer than five minutes (found by a 7-minute suite run); it is now lazy.
+
+### Changed
+- Production deployment separates identities: `ART_MIGRATION_DATABASE_DSN` (schema owner, migration
+  Job only) vs `ART_DATABASE_DSN` (unprivileged application role). `docker-compose.prod.yml` gains
+  the one-shot `migrate` and `db-roles` services; the Helm chart gains
+  `secrets.databaseMigrationDsnSecretName`. New: `deploy/postgres/app-role.sql`.
+- Bumps (Dependabot #24, #25, #27, #29 applied by hand, SHAs verified against the GitHub API):
+  Python 3.13.17 base image (digest-pinned), `actions/setup-python` 7.1.0,
+  `ossf/scorecard-action` 2.5.0, `actions/attest-build-provenance` 4.2.2.
+
 ### Added
 - **Breach-and-attack simulation** (`python -m art_sim.bas`, `make bas`): 34 reproducible attacks
   against a synthetic two-tenant lab (cross-tenant access on every run route, identifier

@@ -1,6 +1,7 @@
 # Nota del proyecto — autonomous-red-teaming (Nexus Security & AI Lab)
 
-> Estado: **100 % de la definición de terminado, pendiente de aprobación humana.**
+> Estado (actualizado 2026-11-05): PR #22 fusionado en `main`; autorización `authorizations/local-lab.json` creada y vigente hasta 2027-01-09; hallazgo `DS-RLS-POSTURE` **cerrado** (migración 0003). Ver [go-live-checklist](go-live-checklist.md).
+> Estado original: **100 % de la definición de terminado, pendiente de aprobación humana.**
 > `aprobado_santiago` / `aprobado_sistema`: no modificados (los decide una persona).
 > La nota del vault (`1_Projects`) no es accesible desde esta sesión: esta es su copia en el repositorio.
 > Rama: `feat/autonomous-red-teaming-autonomo-2026-10-12` · base: `main` · costo: $0.
@@ -41,7 +42,7 @@
 | Sin `# nosec` ni lista de excepciones de gitleaks | Los dos falsos positivos se resolvieron cambiando el código, no ocultando la regla |
 | `sanitize_text` endurecido (NFKC, sin caracteres de formato, homoglifos) | La campaña BAS encontró 4 de 16 bypasses; no está en una ruta de producción (el control real es la lista de permitidos), por tanto es defensa en profundidad |
 | La DSN remota se rechaza **antes** de crear el log forense | Detectado al planificar las pruebas: antes se rechazaba tarde, con el log ya escrito |
-| No se corrigió el hueco de RLS | Es un cambio de esquema en producción; se mantiene como hallazgo abierto `DS-RLS-POSTURE` y diseño en `docs/bas.md` |
+| No se corrigió el hueco de RLS (2026-10-12) → **corregido el 2026-11-05** | Se implementó la migración 0003 (columna `organization_id`, RLS forzado, política por alcance `coordinator`/`tenant`), rol de aplicación sin privilegios (`deploy/postgres/app-role.sql`) y pruebas con un rol real no superusuario; `DS-RLS-POSTURE` pasa a `blocked`. Riesgo residual documentado en `docs/bas.md` |
 | Se reescribió el único commit de la rama del BAS (falso positivo de gitleaks) | Rama propia, sin integrar; solo se reemplazó un commit con `--force-with-lease` fijado a su hash |
 
 ## 4. Pendientes para Santiago

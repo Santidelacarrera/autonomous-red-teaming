@@ -56,7 +56,13 @@ secrets:
   mountedSecretName: art-sim-secrets
   mountPath: /run/secrets
   approvalSecretName: ART_SIM_APPROVAL_SECRET
+  # DSN of the UNPRIVILEGED application role used by the API, workers and retention job. Row-level
+  # security (migration 0003) only protects data from a role that is neither the schema owner nor
+  # a superuser/BYPASSRLS role -- provision it with deploy/postgres/app-role.sql.
   databaseDsnSecretName: ART_DATABASE_DSN
+  # DSN of the schema OWNER, read only by the migration Job. Leave empty to fall back to the
+  # application DSN (works, but then the application runs with owner rights: not recommended).
+  databaseMigrationDsnSecretName: ""
   brokerCredentialSecretName: ART_BROKER_CREDENTIAL
 
 service:

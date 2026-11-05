@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar, cast
@@ -276,19 +277,22 @@ async def test_valid_oidc_jwt_is_accepted_by_api(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "overrides",
+    "make_overrides",
     [
-        {"exp": datetime.now(UTC) - timedelta(minutes=5)},
-        {"iss": "https://attacker.example.com"},
-        {"aud": "another-api"},
-        {"nbf": datetime.now(UTC) + timedelta(minutes=5)},
+        # Built lazily: evaluating `datetime.now()` at collection time made the "not yet valid"
+        # token valid again once a long suite had run for more than its 5-minute offset.
+        lambda: {"exp": datetime.now(UTC) - timedelta(minutes=5)},
+        lambda: {"iss": "https://attacker.example.com"},
+        lambda: {"aud": "another-api"},
+        lambda: {"nbf": datetime.now(UTC) + timedelta(minutes=5)},
     ],
     ids=("expired", "wrong-issuer", "wrong-audience", "not-yet-valid"),
 )
 async def test_invalid_oidc_claims_receive_401(
     tmp_path: Path,
-    overrides: dict[str, Any],
+    make_overrides: Callable[[], dict[str, Any]],
 ) -> None:
+    overrides = make_overrides()
     issuer = _Issuer()
     client, _, _ = await _oidc_client(tmp_path, issuer)
     response = client.get(

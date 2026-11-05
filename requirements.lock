@@ -35,7 +35,7 @@ botocore==1.43.111
     #   boto3
     #   moto
     #   s3transfer
-certifi==2026.7.22
+certifi==2026.10.23
     # via
     #   httpcore
     #   httpx
@@ -116,7 +116,7 @@ langgraph-checkpoint-sqlite==3.1.1
     # via autonomous-red-teaming (pyproject.toml)
 langgraph-prebuilt==1.1.0
     # via langgraph
-langgraph-sdk==0.4.5
+langgraph-sdk==0.4.13
     # via langgraph
 langsmith==0.14.0
     # via langchain-core
@@ -142,30 +142,30 @@ mypy-extensions==1.1.0
     # via mypy
 neo4j==5.28.6
     # via autonomous-red-teaming (pyproject.toml)
-opentelemetry-api==1.45.0
+opentelemetry-api==1.45.2
     # via
     #   opentelemetry-exporter-http-transport
     #   opentelemetry-exporter-otlp-proto-http
     #   opentelemetry-sdk
     #   opentelemetry-semantic-conventions
-opentelemetry-exporter-http-transport==0.66b0
+opentelemetry-exporter-http-transport==0.66b2
     # via opentelemetry-exporter-otlp-proto-http
-opentelemetry-exporter-otlp-common==0.66b0
+opentelemetry-exporter-otlp-common==0.66b2
     # via opentelemetry-exporter-otlp-proto-http
-opentelemetry-exporter-otlp-proto-common==1.45.0
+opentelemetry-exporter-otlp-proto-common==1.45.2
     # via opentelemetry-exporter-otlp-proto-http
-opentelemetry-exporter-otlp-proto-http==1.45.0
+opentelemetry-exporter-otlp-proto-http==1.45.2
     # via autonomous-red-teaming (pyproject.toml)
-opentelemetry-proto==1.45.0
+opentelemetry-proto==1.45.2
     # via
     #   opentelemetry-exporter-otlp-proto-common
     #   opentelemetry-exporter-otlp-proto-http
-opentelemetry-sdk==1.45.0
+opentelemetry-sdk==1.45.2
     # via
     #   autonomous-red-teaming (pyproject.toml)
     #   opentelemetry-exporter-otlp-common
     #   opentelemetry-exporter-otlp-proto-http
-opentelemetry-semantic-conventions==0.66b0
+opentelemetry-semantic-conventions==0.66b2
     # via opentelemetry-sdk
 orjson==3.12.0
     # via
@@ -231,6 +231,8 @@ requests==2.34.2
     #   hvac
     #   langsmith
     #   moto
+    #   opentelemetry-exporter-http-transport
+    #   opentelemetry-exporter-otlp-proto-http
     #   requests-toolbelt
     #   responses
 requests-toolbelt==1.0.0
@@ -297,7 +299,6 @@ typing-inspection==0.4.4
 urllib3==2.8.0
     # via
     #   botocore
-    #   opentelemetry-exporter-http-transport
     #   requests
     #   responses
 uuid-utils==0.17.1

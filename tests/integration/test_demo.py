@@ -45,7 +45,7 @@ async def test_every_control_exercised_held_and_none_was_skipped(
     findings_path = first[0] / "findings.json"
     import json
 
-    controls = json.loads(findings_path.read_text())["controls"]
+    controls = json.loads(findings_path.read_text(encoding="utf-8"))["controls"]
     assert EXPECTED_CONTROLS <= {c["control"] for c in controls}
     failed = [c for c in controls if not c["held"]]
     assert not failed, failed
@@ -63,7 +63,7 @@ async def test_findings_digest_reproduces_the_committed_reference(first: tuple[P
     reference = report.expected_digest()
     assert reference is not None, "run `python -m art_sim.demo --update-expected` and commit it"
     assert first[1] == reference
-    assert (first[0] / "findings.sha256").read_text().split()[0] == reference
+    assert (first[0] / "findings.sha256").read_text(encoding="utf-8").split()[0] == reference
 
 
 async def test_report_and_figures_match_the_committed_file_hashes(first: tuple[Path, str]) -> None:
@@ -73,7 +73,7 @@ async def test_report_and_figures_match_the_committed_file_hashes(first: tuple[P
     actual = {
         name: digest
         for digest, name in (
-            line.split() for line in (first[0] / "REPRODUCIBLE.sha256").read_text().splitlines()
+            line.split() for line in (first[0] / "REPRODUCIBLE.sha256").read_text(encoding="utf-8").splitlines()
         )
     }
     assert set(committed) == set(report.REPRODUCIBLE_FILES)
@@ -96,7 +96,7 @@ async def test_two_executions_produce_byte_identical_reproducible_files(
 async def test_findings_state_the_scenario_numbers_and_stay_synthetic(first: tuple[Path, str]) -> None:
     import json
 
-    findings = json.loads((first[0] / "findings.json").read_text())
+    findings = json.loads((first[0] / "findings.json").read_text(encoding="utf-8"))
     assert findings["risk"]["score"] == 58.67
     assert findings["risk"]["reconciles"] is True
     assert findings["verification"]["risk_after"] == 0.0
@@ -111,13 +111,13 @@ async def test_findings_state_the_scenario_numbers_and_stay_synthetic(first: tup
 
 
 async def test_audit_chain_is_intact_and_tampering_is_detected(first: tuple[Path, str]) -> None:
-    text = (first[0] / "audit" / "verification.txt").read_text()
+    text = (first[0] / "audit" / "verification.txt").read_text(encoding="utf-8")
     assert "security log: ok=True" in text
     assert "ok=False" in text and "gap" in text  # the deleted-event copy was caught
 
 
 async def test_html_report_is_self_contained_and_escapes_content(first: tuple[Path, str]) -> None:
-    html = (first[0] / "report.html").read_text()
+    html = (first[0] / "report.html").read_text(encoding="utf-8")
     assert "<script" not in html.lower()
     # No network resources: the only absolute URL allowed is the SVG XML namespace.
     urls = set(re.findall(r"https?://[^\s\"'<>)]+", html))
@@ -129,12 +129,12 @@ async def test_html_report_is_self_contained_and_escapes_content(first: tuple[Pa
 
 
 async def test_svg_figures_are_valid_xml_and_show_the_control(first: tuple[Path, str]) -> None:
-    before = ET.fromstring((first[0] / "before.svg").read_text())
-    after = ET.fromstring((first[0] / "after.svg").read_text())
+    before = ET.fromstring((first[0] / "before.svg").read_text(encoding="utf-8"))
+    after = ET.fromstring((first[0] / "after.svg").read_text(encoding="utf-8"))
     ns = "{http://www.w3.org/2000/svg}"
     assert before.tag == after.tag == f"{ns}svg"
-    before_text = (first[0] / "before.svg").read_text()
-    after_text = (first[0] / "after.svg").read_text()
+    before_text = (first[0] / "before.svg").read_text(encoding="utf-8")
+    after_text = (first[0] / "after.svg").read_text(encoding="utf-8")
     assert 'class="edge path"' in before_text and 'class="edge cut"' not in before_text
     assert 'class="edge cut"' in after_text and "blocked by approved control" in after_text
     # Same layout in both views: identical node coordinates.
@@ -148,7 +148,7 @@ async def test_svg_figures_are_valid_xml_and_show_the_control(first: tuple[Path,
 
 
 async def test_markdown_report_has_no_volatile_content(first: tuple[Path, str]) -> None:
-    markdown = (first[0] / "report.md").read_text()
+    markdown = (first[0] / "report.md").read_text(encoding="utf-8")
     assert not re.search(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", markdown)
     assert not re.search(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", markdown)
     assert first[1] in markdown
@@ -164,7 +164,7 @@ def test_demo_refuses_to_overwrite_a_directory_it_did_not_create(tmp_path: Path)
     (precious / "notes.txt").write_text("keep me")
     with pytest.raises(FileExistsError):
         prepare_output(precious)
-    assert (precious / "notes.txt").read_text() == "keep me"
+    assert (precious / "notes.txt").read_text(encoding="utf-8") == "keep me"
 
 
 def test_demo_reuses_its_own_directory_and_leaves_an_empty_one_alone(tmp_path: Path) -> None:

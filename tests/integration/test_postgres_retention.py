@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 import asyncpg
 import pytest
 
-from art_sim.adapters.postgres_store import PostgresOperationalStore
+from art_sim.adapters.postgres_store import PostgresOperationalStore, create_coordinator_pool
 from art_sim.platform.models import SimulationRun, SimulationRunStatus, WorkflowCheckpoint
 
 DSN = os.getenv("ART_PG_TEST_DSN", "postgresql://postgres:devpw@127.0.0.1:55432/artsim")
@@ -32,7 +32,7 @@ async def _reachable() -> bool:
 async def store() -> AsyncGenerator[PostgresOperationalStore]:
     if not await _reachable():
         pytest.skip("No PostgreSQL reachable for integration tests")
-    pool = await asyncpg.create_pool(DSN, min_size=1, max_size=8)
+    pool = await create_coordinator_pool(DSN, min_size=1, max_size=8)
     adapter = PostgresOperationalStore(pool)
     await adapter.initialize()
     async with pool.acquire() as conn:

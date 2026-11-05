@@ -457,6 +457,15 @@ the `high` gate (0 fixable High/Critical after the runtime `apt-get upgrade`). T
 remaining gap is that production vendor services are deployment-owned and not connected in
 this repository — by design.
 
+**Update 2026-11-05.** The in-repository work needed for production is closed: the database
+now enforces the tenant boundary itself (forced row-level security, migration `0003`; the BAS
+finding `DS-RLS-POSTURE` flips to `blocked`), the runtime image can run its own migrations and
+retention job, the application runs as an unprivileged database role distinct from the schema
+owner, and the weekly DR drill (which had started failing on the hosted runner) is
+version-independent again. What remains is exactly the list in the
+[go-live checklist](docs/go-live-checklist.md): things only the operator's infrastructure can
+provide. The status line is unchanged on purpose.
+
 ### Validated locally
 
 Application tests/static analysis, frontend build, dependency audits, Shadow E2E, source

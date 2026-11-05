@@ -14,7 +14,7 @@ from uuid import uuid4
 import asyncpg
 import pytest
 
-from art_sim.adapters.postgres_store import PostgresOperationalStore
+from art_sim.adapters.postgres_store import PostgresOperationalStore, create_coordinator_pool
 from art_sim.domain.exceptions import ApprovalRequiredError
 from art_sim.platform.models import SimulationRun, SimulationRunStatus
 from art_sim.platform.ports import OperationalStoreCapability
@@ -50,7 +50,7 @@ async def _reachable() -> bool:
 async def store() -> AsyncGenerator[tuple[PostgresOperationalStore, _Clock]]:
     if not await _reachable():
         pytest.skip("No PostgreSQL reachable for integration tests")
-    pool = await asyncpg.create_pool(DSN, min_size=1, max_size=8)
+    pool = await create_coordinator_pool(DSN, min_size=1, max_size=8)
     clock = _Clock()
     adapter = PostgresOperationalStore(pool, clock=clock)
     await adapter.initialize()

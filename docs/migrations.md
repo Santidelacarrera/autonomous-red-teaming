@@ -17,6 +17,9 @@ The production path is [Alembic](https://alembic.sqlalchemy.org/), configured in
   older deployment already bootstrapped via `initialize()`.
 - `migrations/versions/0002_retention_indexes.py` — adds the indexes the automated
   retention purge job (`docs/data-retention.md`) needs to scan efficiently.
+- `migrations/versions/0003_row_level_security.py` — database-enforced tenant boundary
+  (`organization_id` column, forced RLS and a policy on every table). Requires the application to
+  run as an unprivileged role: see [operational-store.md](operational-store.md#tenant-boundary-row-level-security).
 - Every later schema change is a new, reviewed, non-idempotent revision with a real
   `downgrade()`.
 
@@ -35,6 +38,12 @@ python scripts/run_migrations.py upgrade head
 python scripts/run_migrations.py current
 python scripts/run_migrations.py downgrade -1   # only against an isolated/disposable DB
 ```
+
+Migrations run as the schema **owner** and prefer `ART_MIGRATION_DATABASE_DSN` /
+`ART_MIGRATION_DATABASE_DSN_SECRET_NAME`; the API and workers use `ART_DATABASE_DSN`, an
+unprivileged role created afterwards with `deploy/postgres/app-role.sql`. The migration runner and
+`run_retention_job.py` ship inside the runtime image (`/app/scripts`, `/app/migrations`), so the
+Helm `pre-upgrade` Job and the retention CronJob run the same scanned, attested artefact.
 
 `scripts/run_migrations.py` resolves the DSN the same way the API composition root does:
 directly from `ART_DATABASE_DSN` if set, otherwise from the configured secret provider

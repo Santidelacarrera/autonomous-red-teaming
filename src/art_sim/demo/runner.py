@@ -135,7 +135,7 @@ def prepare_output(out: Path) -> None:
             )
         shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / MARKER).write_text("created by `python -m art_sim.demo`; safe to delete\n")
+    (out / MARKER).write_text("created by `python -m art_sim.demo`; safe to delete\n", encoding="utf-8", newline="\n")
 
 
 async def _healthy() -> None:
@@ -275,7 +275,7 @@ async def run_lab(out: Path, narrate: Narrate = lambda _: None) -> DemoEvidence:
     # Show detection: delete one event from a *copy* and verify again.
     tampered = out / "audit" / "security.tampered-demo.jsonl"
     lines = audit_path.read_text(encoding="utf-8").splitlines()
-    tampered.write_text("\n".join(lines[:3] + lines[4:]) + "\n", encoding="utf-8")
+    tampered.write_text("\n".join(lines[:3] + lines[4:]) + "\n", encoding="utf-8", newline="\n")
     tamper_report = verify_audit_log(tampered)
     _require(bool(durable_event_ids(audit_path)), "the audit log is empty")
 

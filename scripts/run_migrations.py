@@ -14,13 +14,18 @@ what gives migrations an audit trail, ordering guarantees and a real downgrade p
 cannot provide. ``initialize()`` remains a safe no-op bootstrap for local development and
 tests; it is not replaced by this script.
 
-The DSN is resolved, in order:
+Migrations run as the schema **owner**; the API and workers run as an unprivileged role so that
+the row-level security added by migration 0003 actually applies to them (a superuser or owner
+without ``FORCE`` bypasses it). The two identities therefore have separate DSNs, and this script
+prefers the owner's:
 
-1. ``ART_DATABASE_DSN`` — a pre-resolved environment value (e.g. injected by a Vault Agent
-   sidecar or a Kubernetes-mounted secret projected directly as an env var).
-2. The configured secret provider (``ART_SECRET_PROVIDER`` + ``ART_DATABASE_DSN_SECRET_NAME``
-   + ``ART_SECRETS_DIR`` for the mounted provider), resolved the same way the API composition
-   root resolves it, so this script never invents a second way to reach a secret.
+1. ``ART_MIGRATION_DATABASE_DSN`` — a pre-resolved owner DSN in the environment;
+2. ``ART_DATABASE_DSN`` — a pre-resolved environment value (e.g. injected by a Vault Agent
+   sidecar or a Kubernetes-mounted secret projected directly as an env var);
+3. the configured secret provider (``ART_SECRET_PROVIDER`` + ``ART_SECRETS_DIR`` for the mounted
+   provider), reading ``ART_MIGRATION_DATABASE_DSN_SECRET_NAME`` and, if unset,
+   ``ART_DATABASE_DSN_SECRET_NAME`` -- resolved the same way the API composition root resolves
+   it, so this script never invents a second way to reach a secret.
 
 No secret value is logged. This script requires the ``migrations`` extra
 (``pip install .[migrations]``).
@@ -40,16 +45,19 @@ from art_sim.security.secrets import ExternalSecretProvider
 
 
 async def _resolve_dsn() -> str:
-    pre_resolved = os.environ.get("ART_DATABASE_DSN")
+    pre_resolved = os.environ.get("ART_MIGRATION_DATABASE_DSN") or os.environ.get("ART_DATABASE_DSN")
     if pre_resolved:
         return pre_resolved
 
     provider_name = os.environ.get("ART_SECRET_PROVIDER")
-    secret_name = os.environ.get("ART_DATABASE_DSN_SECRET_NAME")
+    secret_name = os.environ.get("ART_MIGRATION_DATABASE_DSN_SECRET_NAME") or os.environ.get(
+        "ART_DATABASE_DSN_SECRET_NAME"
+    )
     if not provider_name or not secret_name:
         raise RuntimeError(
-            "Set ART_DATABASE_DSN directly, or ART_SECRET_PROVIDER + "
-            "ART_DATABASE_DSN_SECRET_NAME so this script can resolve it"
+            "Set ART_MIGRATION_DATABASE_DSN (or ART_DATABASE_DSN) directly, or "
+            "ART_SECRET_PROVIDER + ART_MIGRATION_DATABASE_DSN_SECRET_NAME so this script can "
+            "resolve it"
         )
 
     provider: ExternalSecretProvider

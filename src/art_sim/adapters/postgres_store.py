@@ -75,6 +75,37 @@ CREATE TABLE IF NOT EXISTS simulation_reviews (
 );
 """
 
+# Row-level security (migration 0003) hides every row from a connection that does not declare a
+# scope. The trusted coordinator declares it in the connection *startup packet*: unlike a
+# session-level ``SET`` it survives the ``RESET ALL`` asyncpg issues when a pooled connection is
+# recycled, and it costs no extra round trip. See docs/operational-store.md.
+COORDINATOR_SERVER_SETTINGS: dict[str, str] = {"app.scope": "coordinator"}
+
+
+async def create_coordinator_pool(dsn: str, *, min_size: int = 2, max_size: int = 20) -> asyncpg.Pool:
+    """Create an asyncpg pool whose connections carry the coordinator scope.
+
+    Every pool handed to :class:`PostgresOperationalStore` must come from here (or pass the same
+    ``server_settings``): with row-level security on, a pool without the scope sees zero rows.
+    """
+    pool = await asyncpg.create_pool(
+        dsn, min_size=min_size, max_size=max_size, server_settings=COORDINATOR_SERVER_SETTINGS
+    )
+    if pool is None:  # pragma: no cover - defensive
+        raise ConfigurationError("Unable to create a PostgreSQL connection pool")
+    return pool
+
+
+_TABLE_NAMES = (
+    "simulation_runs",
+    "workflow_checkpoints",
+    "audit_events",
+    "api_idempotency",
+    "worker_leases",
+    "simulation_results",
+    "simulation_reviews",
+)
+
 _EXECUTABLE = frozenset(
     {SimulationRunStatus.CREATED, SimulationRunStatus.RUNNING, SimulationRunStatus.RESUMING}
 )
@@ -109,10 +140,7 @@ class PostgresOperationalStore:
     @classmethod
     async def from_dsn(cls, dsn: str, *, min_size: int = 2, max_size: int = 20) -> PostgresOperationalStore:
         """Build a store over a new connection pool for the given DSN."""
-        pool = await asyncpg.create_pool(dsn, min_size=min_size, max_size=max_size)
-        if pool is None:  # pragma: no cover - defensive
-            raise ConfigurationError("Unable to create a PostgreSQL connection pool")
-        return cls(pool)
+        return cls(await create_coordinator_pool(dsn, min_size=min_size, max_size=max_size))
 
     def _now(self) -> datetime:
         now = self._clock()
@@ -121,9 +149,19 @@ class PostgresOperationalStore:
         return now
 
     async def initialize(self) -> None:
-        """Create the schema idempotently before accepting any work."""
+        """Create the schema idempotently before accepting any work.
+
+        When migrations already created every table (the production path) this issues no DDL,
+        so the application can run as an unprivileged role that holds no ``CREATE`` right --
+        a precondition for row-level security to mean anything (superusers bypass it).
+        """
         async with self._pool.acquire() as conn:
-            await conn.execute(_SCHEMA)
+            present = await conn.fetchval(
+                "SELECT count(*) FROM unnest($1::text[]) AS t(name) WHERE to_regclass(t.name) IS NOT NULL",
+                list(_TABLE_NAMES),
+            )
+            if present != len(_TABLE_NAMES):
+                await conn.execute(_SCHEMA)
 
     # ---- checkpoints -------------------------------------------------------------------
 
@@ -235,7 +273,16 @@ class PostgresOperationalStore:
             f"SELECT payload FROM simulation_runs {where}"  # nosec B608
             f"ORDER BY updated_at DESC, run_id DESC LIMIT ${len(parameters) - 1} OFFSET ${len(parameters)}"
         )
-        async with self._pool.acquire() as conn:
+        async with self._pool.acquire() as conn, conn.transaction():
+            if organization_id is not None:
+                # Tenant-facing listing: narrow this transaction (and only this one) from the
+                # coordinator scope to a single tenant, so the *database* refuses to return any
+                # other tenant's row even if the WHERE clause above were ever lost.
+                await conn.execute(
+                    "SELECT set_config('app.scope','tenant',true), "
+                    "set_config('app.organization_id',$1,true)",
+                    organization_id,
+                )
             rows = await conn.fetch(query, *parameters)
         return tuple(SimulationRun.model_validate_json(str(row["payload"])) for row in rows)
 
@@ -603,7 +650,11 @@ class PostgresOperationalStore:
 
     async def health_check(self) -> None:
         async with self._pool.acquire() as conn:
-            await conn.fetchval("SELECT 1")
+            scope = await conn.fetchval("SELECT current_setting('app.scope', true)")
+        if scope != COORDINATOR_SERVER_SETTINGS["app.scope"]:
+            # Fail closed and loudly: under row-level security this pool would silently see no
+            # rows. Build it with create_coordinator_pool().
+            raise OperationalStoreError("Connection pool does not carry the coordinator scope")
 
     async def close(self) -> None:
         await self._pool.close()

@@ -480,23 +480,25 @@ def write_artifacts(ev: DemoEvidence, out: Path) -> tuple[str, dict[str, Path]]:
         "worker-report.md": out / "worker-report.md",
         "audit-verification.txt": out / "audit" / "verification.txt",
     }
-    files["findings.json"].write_text(canonical(findings), encoding="utf-8")
-    files["findings.sha256"].write_text(f"{digest}  findings.json\n", encoding="utf-8")
-    files["report.md"].write_text(render_markdown(ev, findings, digest), encoding="utf-8")
-    files["report.html"].write_text(render_html(ev, findings, digest), encoding="utf-8")
-    files["before.svg"].write_text(before, encoding="utf-8")
-    files["after.svg"].write_text(after, encoding="utf-8")
-    files["worker-report.md"].write_text(ev.result.report_markdown, encoding="utf-8")
+    files["findings.json"].write_text(canonical(findings), encoding="utf-8", newline="\n")
+    files["findings.sha256"].write_text(f"{digest}  findings.json\n", encoding="utf-8", newline="\n")
+    files["report.md"].write_text(render_markdown(ev, findings, digest), encoding="utf-8", newline="\n")
+    files["report.html"].write_text(render_html(ev, findings, digest), encoding="utf-8", newline="\n")
+    files["before.svg"].write_text(before, encoding="utf-8", newline="\n")
+    files["after.svg"].write_text(after, encoding="utf-8", newline="\n")
+    files["worker-report.md"].write_text(ev.result.report_markdown, encoding="utf-8", newline="\n")
     files["audit-verification.txt"].write_text(
         f"security log: ok={ev.audit_report.ok} chained={ev.audit_report.chained_events} "
         f"seq={ev.audit_report.first_seq}..{ev.audit_report.last_seq} head={ev.audit_report.head_hash}\n"
         f"tamper demo (one event deleted from a copy): ok={ev.tamper_report.ok} "
         f"issues={[(i.kind, i.line) for i in ev.tamper_report.issues]}\n",
         encoding="utf-8",
+        newline="\n",
     )
     # Hashes of the reproducible files only: a reviewer's run must match these byte for byte.
     (out / "REPRODUCIBLE.sha256").write_text(
         "".join(f"{sha256(files[name].read_bytes()).hexdigest()}  {name}\n" for name in REPRODUCIBLE_FILES),
         encoding="utf-8",
+        newline="\n",
     )
     return digest, files

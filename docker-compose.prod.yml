@@ -6,10 +6,17 @@
 # Before starting, create the mounted secrets (git-ignored):
 #   mkdir -p deploy/secrets
 #   openssl rand -hex 32 > deploy/secrets/ART_SIM_APPROVAL_SECRET
-#   printf 'postgresql://artsim:artsim@postgres:5432/artsim' > deploy/secrets/ART_DATABASE_DSN
+#   export ART_APP_DB_PASSWORD="$(openssl rand -hex 24)"
+#   # Schema owner: used ONLY by the one-shot `migrate` service.
+#   printf 'postgresql://artsim:artsim@postgres:5432/artsim' > deploy/secrets/ART_DATABASE_MIGRATION_DSN
+#   # Application identity: an unprivileged role, so row-level security applies to it.
+#   printf "postgresql://artsim_app:${ART_APP_DB_PASSWORD}@postgres:5432/artsim" > deploy/secrets/ART_DATABASE_DSN
 #   printf 'redis://redis:6379/1' > deploy/secrets/ART_BROKER_CREDENTIAL
 #
 # Then:  docker compose -f docker-compose.prod.yml up --build
+#
+# Start-up order: postgres -> migrate (as the owner) -> db-roles (creates `artsim_app`) -> api.
+# The API never holds the owner's credentials; see docs/operational-store.md.
 
 services:
   api:
@@ -18,8 +25,8 @@ services:
     image: art-sim:local
     command: ["python", "-m", "art_sim.api.serve"]
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-roles:
+        condition: service_completed_successfully
       redis:
         condition: service_started
       otel-collector:
@@ -75,6 +82,56 @@ services:
     volumes:
       - ./deploy/secrets:/run/secrets:ro
     restart: unless-stopped
+
+  migrate:
+    image: art-sim:local
+    command: ["python", "scripts/run_migrations.py", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ART_SECRET_PROVIDER: "mounted"
+      ART_SECRETS_DIR: "/run/secrets"
+      ART_MIGRATION_DATABASE_DSN_SECRET_NAME: "ART_DATABASE_MIGRATION_DSN"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./deploy/secrets:/run/secrets:ro
+    restart: "no"
+
+  db-roles:
+    # Creates/refreshes the unprivileged application role after the schema exists.
+    image: postgres:16-alpine
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    entrypoint:
+      - psql
+      - -v
+      - ON_ERROR_STOP=1
+      - -h
+      - postgres
+      - -U
+      - artsim
+      - -d
+      - artsim
+      - -v
+      - app_role=artsim_app
+      - -v
+      - app_password=${ART_APP_DB_PASSWORD:?set ART_APP_DB_PASSWORD (see the header of this file)}
+      - -f
+      - /app-role.sql
+    environment:
+      PGPASSWORD: artsim
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./deploy/postgres/app-role.sql:/app-role.sql:ro
+    restart: "no"
 
   postgres:
     image: postgres:16-alpine

@@ -48,8 +48,8 @@ def main(argv: list[str] | None = None) -> int:
     digest, files = write_artifacts(evidence, args.out)
 
     if args.update_expected:
-        DIGEST_FILE.write_text(f"{digest}  findings.json\n", encoding="utf-8")
-        HASHES_FILE.write_text((args.out / "REPRODUCIBLE.sha256").read_text(encoding="utf-8"), encoding="utf-8")
+        DIGEST_FILE.write_text(f"{digest}  findings.json\n", encoding="utf-8", newline="\n")
+        HASHES_FILE.write_text((args.out / "REPRODUCIBLE.sha256").read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
         narrate(f"\nRecorded reference digest and file hashes in {DIGEST_FILE.parent}")
 
     held = sum(c.passed for c in evidence.controls)

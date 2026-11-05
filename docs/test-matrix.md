@@ -35,6 +35,7 @@
 | `tests/unit/test_checkpoint_serde.py`, `test_risk_explain.py` | 9 + 14 | checkpoint allow-list; risk justification reconciles with the score |
 | `tests/integration/test_demo.py` | 14 | the demo is deterministic, honest, self-contained and self-checking |
 | Real services: `test_postgres_*`, Redis suites, `test_otel_collector.py`, `test_vault_real.py` | — | see [integrations.md](integrations.md) |
+| Tenant boundary in the database: `tests/integration/test_row_level_security.py`, `tests/security/test_bas_rls.py` (unprivileged role, throwaway database) | — | see [bas.md](bas.md#how-the-rls-gap-was-closed) |
 
 Tests that need a service **skip visibly** (never pass silently) and CI fails when they were
 skipped: see `scripts/evidence_summary.py junit --fail-on-skip`.

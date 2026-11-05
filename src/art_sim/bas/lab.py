@@ -87,6 +87,7 @@ class Lab:
     audit: RecordingAuditSink
     backend: str
     pg_pool: Any = None  # asyncpg pool of the PostgreSQL store, for data-layer attacks only
+    postgres_dsn: str | None = None  # loopback DSN: lets a data-layer attack connect *unscoped*
     victim_runs: dict[str, UUID] = field(default_factory=dict)
     last_request_id: str | None = None
     attacker: str | None = None
@@ -173,7 +174,9 @@ async def open_lab(
     audit = RecordingAuditSink()
     transport = httpx.ASGITransport(app=app_factory(store, audit))
     async with httpx.AsyncClient(transport=transport, base_url="http://lab.invalid") as client:
-        lab = Lab(client=client, store=store, audit=audit, backend=backend)
+        lab = Lab(
+            client=client, store=store, audit=audit, backend=backend, postgres_dsn=postgres_dsn
+        )
         if pool_store is not None:
             lab.pg_pool = pool_store._pool
         try:

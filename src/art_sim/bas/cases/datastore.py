@@ -34,14 +34,20 @@ async def _store_injection(lab: Lab) -> Observation:
 
 
 async def _rls_posture(lab: Lab) -> Observation:
-    """Measure whether the database refuses an unscoped read. Today it does not: GAP."""
-    pool = lab.pg_pool
-    if pool is None:
+    """Measure whether the database refuses an unscoped read made with the app's own role.
+
+    The attacker's position: the application's credentials, a fresh connection that has *not*
+    gone through the trusted store (so it carries no ``app.scope``), and no ``WHERE`` clause.
+    """
+    if lab.postgres_dsn is None:
         return Observation(
             Verdict.GAP,
             "SQLite has no row-level security; isolation is enforced only by application filters",
         )
-    async with pool.acquire() as conn:
+    import asyncpg  # opt-in extra; only the PostgreSQL lab reaches this line
+
+    conn = await asyncpg.connect(lab.postgres_dsn, timeout=10)
+    try:
         enabled = await conn.fetch(
             "SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class "
             "WHERE relname = ANY($1::text[]) AND relkind='r'",
@@ -52,26 +58,43 @@ async def _rls_posture(lab: Lab) -> Observation:
             "WHERE rolname = current_user"
         )
         visible = await conn.fetchval(
-            "SELECT count(DISTINCT COALESCE((payload::jsonb)->>'organization_id','default')) "
-            "FROM simulation_runs"
+            "SELECT count(*) FROM (SELECT 1 FROM simulation_runs LIMIT 100) AS unscoped"
         )
-    protected = [r["relname"] for r in enabled if r["relrowsecurity"]]
+    finally:
+        await conn.close()
+    protected = sorted(r["relname"] for r in enabled if r["relrowsecurity"] and r["relforcerowsecurity"])
     evidence = (
-        f"rls_tables={sorted(protected)} role={role['name']} super={role['rolsuper']} "
-        f"bypass={role['rolbypassrls']} tenants_visible_to_one_query={visible}"
+        f"rls_tables={protected} role={role['name']} super={role['rolsuper']} "
+        f"bypass={role['rolbypassrls']} rows_visible_to_an_unscoped_query={visible}"
     )
-    if (
-        len(protected) == len(enabled)
-        and enabled
-        and not (role["rolsuper"] or role["rolbypassrls"])
-    ):
+    exempt = bool(role["rolsuper"] or role["rolbypassrls"])
+    if len(protected) == len(_TABLES) and not exempt:
+        if visible == 0:
+            return Observation(
+                Verdict.BLOCKED,
+                "row-level security enabled on all tenant tables; an unscoped read returns no rows",
+                evidence=evidence,
+            )
         return Observation(
-            Verdict.BLOCKED, "row-level security enabled on all tenant tables", evidence=evidence
+            Verdict.BREACHED,
+            f"row-level security is on but an unscoped read still returned {visible} rows",
+            evidence=evidence,
+        )
+    reasons = []
+    if len(protected) != len(_TABLES):
+        reasons.append(
+            f"RLS is not enabled and forced on {len(_TABLES) - len(protected)} tables "
+            "(apply migration 0003)"
+        )
+    if exempt:
+        reasons.append(
+            "the application role is a superuser or has BYPASSRLS, which ignores every policy "
+            "(connect as an unprivileged role: deploy/postgres/app-role.sql)"
         )
     return Observation(
         Verdict.GAP,
-        f"PostgreSQL enforces no tenant boundary: an unscoped SELECT sees "
-        f"{visible} tenants; RLS is off on {len(enabled) - len(protected)} tables",
+        f"PostgreSQL enforces no tenant boundary for this role: {'; '.join(reasons)}; "
+        f"an unscoped SELECT saw {visible} rows",
         evidence=evidence,
     )
 

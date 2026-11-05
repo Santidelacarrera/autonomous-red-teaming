@@ -168,4 +168,45 @@ async def test_upgrade_is_idempotent_against_an_already_initialized_database(
         version = await conn.fetchval("SELECT version_num FROM alembic_version")
     finally:
         await conn.close()
-    assert version == "0002"
+    assert version == "0003"
+
+
+async def test_upgrade_head_enables_forced_row_level_security_everywhere(
+    migration_dsn: str,
+) -> None:
+    config = _config_for(migration_dsn)
+    await _upgrade(config, "head")
+
+    conn = await asyncpg.connect(migration_dsn)
+    try:
+        rows = await conn.fetch(
+            "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity FROM pg_class c "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname <> 'alembic_version'"
+        )
+        policies = {r["tablename"] for r in await conn.fetch("SELECT tablename FROM pg_policies")}
+    finally:
+        await conn.close()
+    assert len(rows) == 7
+    assert all(r["relrowsecurity"] and r["relforcerowsecurity"] for r in rows)
+    assert policies == {r["relname"] for r in rows}
+
+
+async def test_downgrade_from_rls_restores_an_open_schema(migration_dsn: str) -> None:
+    config = _config_for(migration_dsn)
+    await _upgrade(config, "head")
+    await _downgrade(config, "0002")
+
+    conn = await asyncpg.connect(migration_dsn)
+    try:
+        enabled = await conn.fetchval(
+            "SELECT count(*) FROM pg_class WHERE relrowsecurity AND relkind = 'r'"
+        )
+        policies = await conn.fetchval("SELECT count(*) FROM pg_policies")
+        column = await conn.fetchval(
+            "SELECT count(*) FROM information_schema.columns "
+            "WHERE table_name = 'simulation_runs' AND column_name = 'organization_id'"
+        )
+    finally:
+        await conn.close()
+    assert (enabled, policies, column) == (0, 0, 0)
