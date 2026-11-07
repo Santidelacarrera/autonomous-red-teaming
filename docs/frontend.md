@@ -52,6 +52,13 @@ audited logout. Production builds default to OIDC mode and accept a deployment-i
 `BrowserOidcAdapter` for Authorization Code with PKCE; no IdP client secret is bundled.
 The admin-only Security view reads non-sensitive posture and typed events from the API.
 
+## Governance page
+
+Admin-only view (`compliance:read` / `billing:read`) at `#/governance`: control-evidence status per
+framework with the report disclaimers and the "tests exist, not proven run" notice, plus plan, usage and
+a non-binding invoice preview (an unpriced plan reads "not configured", never 0; the in-memory ledger is
+flagged as volatile). A `409` from either endpoint renders "not configured on this deployment".
+
 ## Data and safety model
 
 The interface renders only values returned by the versioned FastAPI endpoints.

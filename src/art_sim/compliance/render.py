@@ -14,11 +14,14 @@ _LABEL = {
 
 def report_dict(report: ComplianceReport) -> dict[str, object]:
     """JSON-safe representation used by the API."""
-    not_supplied = sum(
-        1
-        for a in report.assessments
-        for e in a.evidence
-        if e.execution is ExecutionResult.NOT_SUPPLIED
+    # distinct test files: one test usually evidences several controls and must be counted once
+    not_supplied = len(
+        {
+            e.ref
+            for a in report.assessments
+            for e in a.evidence
+            if e.execution is ExecutionResult.NOT_SUPPLIED
+        }
     )
     return {
         "generated_at": report.generated_at.isoformat(),

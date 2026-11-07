@@ -24,3 +24,14 @@ main { min-width: 0; }.topbar { min-height: 94px; display: flex; align-items: ce
 .exposure td:nth-child(2) { min-width: 150px; }
 .exposure td:last-child { min-width: 96px; }
 .exposure section ol, .exposure section ul { color: #bccbd3; font-size: 12px; line-height: 1.7; }
+.governance-body { padding: 20px; }
+.governance-select { display: grid; gap: 5px; max-width: 260px; margin-bottom: 16px; color: #81929d; font: 10px "JetBrains Mono", monospace; text-transform: uppercase; }
+.governance-select select { border: 1px solid #263846; border-radius: 5px; padding: 6px 8px; color: #d7e6ef; background: #0f141c; }
+.governance table { min-width: 0; }
+.governance th, .governance td { padding: 10px 12px; vertical-align: top; }
+.governance td ul, .governance td details p { margin: 6px 0 0; padding-left: 16px; color: #8ca0ad; font-size: 11px; line-height: 1.5; }
+.governance td details p { padding-left: 0; }
+.control-evidence_available { color: #5fd89a; border-color: #2f704e; }
+.control-partial_evidence { color: #f0be5a; border-color: #705426; }
+.control-no_evidence { color: #f07b7b; border-color: #70353a; }
+.control-out_of_platform_scope { color: #a4b1bd; }

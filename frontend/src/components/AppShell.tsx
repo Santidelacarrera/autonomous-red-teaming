@@ -1,6 +1,6 @@
 import type { Identity } from "../api/types";
 
-export type AppView = "dashboard" | "simulations" | "new-simulation" | "detail" | "security";
+export type AppView = "dashboard" | "simulations" | "new-simulation" | "detail" | "security" | "governance";
 
 interface AppShellProps {
   readonly children: React.ReactNode;
@@ -19,7 +19,13 @@ const baseNavigation: ReadonlyArray<{ readonly key: Exclude<AppView, "detail">; 
 ];
 
 export function AppShell({ children, view, apiStatus, lastRequestId, onNavigate, identity, onLogout }: AppShellProps) {
-  const navigation = identity.permissions.includes("security:admin") ? [...baseNavigation, { key: "security" as const, label: "Security", glyph: "⌾" }] : baseNavigation;
+  const admin = identity.permissions.includes("security:admin");
+  const governance = identity.permissions.includes("compliance:read") || identity.permissions.includes("billing:read");
+  const navigation = [
+    ...baseNavigation,
+    ...(admin ? [{ key: "security" as const, label: "Security", glyph: "⌾" }] : []),
+    ...(governance ? [{ key: "governance" as const, label: "Governance", glyph: "▤" }] : []),
+  ];
   return <div className="app-shell">
     <aside className="sidebar" aria-label="Primary navigation">
       <button className="brand" onClick={() => onNavigate("dashboard")} aria-label="Go to Command Center">

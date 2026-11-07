@@ -18,6 +18,9 @@ All notable changes to this project are documented here. The format is based on
     per-period hard quotas, idempotent per-tenant usage ledger, fail-closed entitlements, `402
     QUOTA_EXCEEDED`, non-binding invoice preview. No payment provider; the ledger is in-memory
     (`ledger_durable: false`) and production composition leaves billing unconfigured.
+  - Command Center: admin-only **Governance** page (framework selector, evidence status counts with the
+    disclaimers always visible, per-control gaps, plan/period/usage and the invoice preview showing
+    "not configured" for an unpriced plan). Verified in a real browser against the running API.
   - `GET /api/v1/compliance/report` and `GET /api/v1/billing/usage` (admin-only, new permissions
     `compliance:read` / `billing:read`); simulation create/batch and exposure analysis are metered when
     billing is configured. 30 new tests.

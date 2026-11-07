@@ -153,3 +153,37 @@ export interface SimulationReview {
     requires_human_approval: true;
   };
 }
+
+export type ControlStatus = "evidence_available" | "partial_evidence" | "no_evidence" | "out_of_platform_scope";
+
+export interface ComplianceControl {
+  framework: string;
+  control_id: string;
+  title: string;
+  status: ControlStatus;
+  capabilities: string[];
+  gaps: string[];
+  note: string;
+  evidence: Array<{ capability: string; kind: string; ref: string; present: boolean; sha256: string | null; execution: string | null; detail: string }>;
+}
+
+export interface ComplianceReport {
+  generated_at: string;
+  data_source: string;
+  test_results_supplied: boolean;
+  test_evidence_without_execution_result: number;
+  summary: Record<string, Record<ControlStatus, number>>;
+  disclaimers: string[];
+  controls: ComplianceControl[];
+}
+
+export interface BillingUsage {
+  organization_id: string;
+  subscription: { plan_id: string; status: string } | null;
+  note?: string;
+  period?: { start: string; end: string } | null;
+  usage?: Record<string, { used: number; limit: number | null; remaining: number | null }>;
+  features?: string[];
+  invoice_preview?: { amount: string | null; currency: string; note: string };
+  ledger_durable?: boolean;
+}
