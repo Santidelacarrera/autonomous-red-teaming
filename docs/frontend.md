@@ -97,3 +97,12 @@ npm audit --audit-level=high
 
 The CI workflow runs these checks in addition to backend Ruff, Mypy, pytest,
 dependency audit, wheel build, and Gitleaks.
+
+## Choke points tab
+
+The run detail page has a **Choke points** tab backed by `GET /api/v1/simulations/{run_id}/exposure`
+(`attack_path:read`). It always shows the data source (`shadow-scenario-fixture`), the methodology
+(ordinal ease index, not a probability) and any analysis notes; it ranks mitigations by risk
+reduction and shows residual risk, remaining alternative routes and the betweenness rank next to the
+real reduction. Mitigation cost/time that the operator has not supplied render as "not available",
+never as zero. Errors reuse the shared state components (403/409/429 handling).

@@ -1,5 +1,5 @@
 import { ApiClient } from "./client";
-import type { Identity, Page, Scenario, SecurityStatus, SimulationLifecycleEvent, SimulationReview, SimulationRun, SimulationStatus } from "./types";
+import type { ExposureReport, Identity, Page, Scenario, SecurityStatus, SimulationLifecycleEvent, SimulationReview, SimulationRun, SimulationStatus } from "./types";
 
 export class SimulationApi {
   constructor(private readonly client: ApiClient) {}
@@ -33,6 +33,9 @@ export class SimulationApi {
   }
   risk(runId: string): Promise<{ risk_before: number | null; risk_after: number | null; risk_delta: number | null }> {
     return this.client.request(`/api/v1/simulations/${runId}/risk`);
+  }
+  exposure(runId: string): Promise<ExposureReport> {
+    return this.client.request(`/api/v1/simulations/${runId}/exposure`);
   }
   result<T>(runId: string, section: "attack-paths" | "blast-radius" | "remediations" | "verification" | "report"): Promise<T> {
     return this.client.request(`/api/v1/simulations/${runId}/${section}`);

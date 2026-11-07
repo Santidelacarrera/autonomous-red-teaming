@@ -22,6 +22,10 @@ All notable changes to this project are documented here. The format is based on
   - `GET /api/v1/simulations/{run_id}/exposure`: Choke Points, minimum cut, single points of failure
     and dangerous trusts for the run's Shadow topology, through the same organization-scoped
     mediation as every run route (cross-tenant -> 404, indistinguishable from unknown).
+  - Command Center: new **Choke points** tab on the run detail page (ranked mitigations with risk
+    reduction, residual risk, alternative routes, betweenness rank beside the real reduction,
+    minimum cut, single points of failure, greedy plan). Unknown cost/time render as "not available",
+    never as zero; the data source and methodology are always shown.
   - 51 new unit tests (hand-computed centrality values, min-cut, bypass and betweenness-vs-reduction
     scenarios, exact cost conservation).
 

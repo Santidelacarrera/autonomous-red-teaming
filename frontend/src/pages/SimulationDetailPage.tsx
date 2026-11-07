@@ -7,6 +7,7 @@ import type {
   SimulationStatus,
 } from "../api/types";
 import { Panel } from "../components/Panel";
+import { ExposurePanel } from "../components/ExposurePanel";
 import { ResultPanel, type ResultSection } from "../components/ResultPanel";
 import { RiskCard } from "../components/RiskCard";
 import { ErrorState, LoadingState } from "../components/States";
@@ -18,12 +19,13 @@ import {
   shouldRetryPolling,
 } from "./simulationPolling";
 
-type DetailTab = "overview" | "risk" | ResultSection | "approval";
+type DetailTab = "overview" | "risk" | "exposure" | ResultSection | "approval";
 
 const tabs: ReadonlyArray<{ readonly key: DetailTab; readonly label: string }> = [
   { key: "overview", label: "Overview" },
   { key: "risk", label: "Risk" },
   { key: "attack-paths", label: "Attack paths" },
+  { key: "exposure", label: "Choke points" },
   { key: "blast-radius", label: "Blast radius" },
   { key: "remediations", label: "Remediations" },
   { key: "approval", label: "Approval" },
@@ -148,6 +150,8 @@ export function SimulationDetailPage({
         ? <Overview run={run} events={events} />
         : tab === "risk"
           ? <RiskCard before={risk?.risk_before ?? null} after={risk?.risk_after ?? null} />
+          : tab === "exposure"
+            ? <ExposurePanel api={api} runId={runId} />
           : tab === "approval"
             ? <Approval api={api} run={run} canApprove={canApprove} error={actionError} onDecision={decide} />
             : <ResultPanel api={api} runId={runId} section={tab} />}

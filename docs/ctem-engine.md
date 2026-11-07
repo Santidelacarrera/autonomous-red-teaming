@@ -90,7 +90,8 @@ one they are `None` and reported as unknown.
 | Asset discovery connectors (K8s API, cloud), incremental sync, change history | Pending — needs credentials/permissions; contracts exist in `adapters/` |
 | Exposure REST endpoint (tenant-scoped, computed on demand from the Shadow scenario topology) | **Implemented and validated** (incl. cross-tenant 404) |
 | Persisting results, endpoints for intel / FinOps / ATT&CK coverage | Pending |
-| CISO dashboard, graph visualisation of choke points, FinOps panel | Pending |
+| Choke Points panel in the Command Center | **Implemented and validated** (component tests, typecheck, lint, build) |
+| CISO dashboard, interactive graph visualisation, FinOps panel | Pending |
 | SOC 2 / ISO 27001 / NIST / CIS evidence mapping and PDF reports | Pending |
 | Plans, licensing, metering, billing, subscriptions | Pending |
 | Production readiness | **Unchanged: NOT READY** until `docs/go-live-checklist.md` is closed |

@@ -1,0 +1,71 @@
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { ApiClientError } from "../api/client";
+import type { SimulationApi } from "../api/simulations";
+import type { ExposureReport } from "../api/types";
+import { formatCost } from "../utils/exposure";
+import { ExposurePanel } from "./ExposurePanel";
+
+const report: ExposureReport = {
+  data_source: "shadow-scenario-fixture",
+  graph_version: "v1",
+  methodology: "Edge weights are an ordinal ease index (not a probability of compromise).",
+  routes_total: 2,
+  routes_truncated: false,
+  choke_points: [
+    {
+      rank: 1, kind: "node", label: "api-gateway", routes_total: 2, routes_interrupted: 2,
+      risk_reduction: 1, residual_risk: 0, targets_isolated: ["central-db"], targets_still_reachable: [],
+      alternative_routes_remaining: 0, betweenness: 0.4, betweenness_rank: 3,
+      mitigation: { additional_infra_cost_usd: null, effort_minutes: null, source: "unknown" },
+      explanation: "Fixing 'api-gateway' interrupts 2 of 2 attack routes.",
+    },
+    {
+      rank: 2, kind: "edge", label: "app -[TRUSTS]-> db", routes_total: 2, routes_interrupted: 1,
+      risk_reduction: 0.5, residual_risk: 0.5, targets_isolated: [], targets_still_reachable: ["central-db"],
+      alternative_routes_remaining: 1, betweenness: 0, betweenness_rank: 9,
+      mitigation: { additional_infra_cost_usd: "0", effort_minutes: 3, source: "operator-catalog" },
+      explanation: "partial",
+    },
+  ],
+  mitigation_plan: [{ label: "api-gateway", cumulative_risk_reduction: 1, routes_remaining: 0 }],
+  min_cut: { feasible: true, size: 1, assets: ["api-gateway"] },
+  single_points_of_failure: ["api-gateway"],
+  unreachable_targets: [],
+  dangerous_trusts: [],
+  escalation_relationships: [],
+  notes: ["No mitigation cost/time catalog supplied: cost and effort are UNKNOWN, not zero."],
+};
+
+const apiWith = (exposure: () => Promise<ExposureReport>) => ({ exposure }) as unknown as SimulationApi;
+
+describe("ExposurePanel", () => {
+  afterEach(cleanup);
+
+  it("shows ranked choke points, labels the data source and never renders unknown cost as zero", async () => {
+    render(<ExposurePanel api={apiWith(() => Promise.resolve(report))} runId="r1" />);
+    expect(await screen.findByText("api-gateway", { selector: "strong" })).toBeTruthy();
+    expect(screen.getByText(/SHADOW-SCENARIO-FIXTURE · SIMULATION ONLY/)).toBeTruthy();
+    expect(screen.getByText(/not a probability of compromise/)).toBeTruthy();
+    expect(screen.getByText("not available · not available")).toBeTruthy();
+    expect(screen.getByText("$0 USD · 3 min")).toBeTruthy();
+    expect(screen.getByText(/UNKNOWN, not zero/)).toBeTruthy();
+    expect(screen.getByText("1 alt route(s)", { exact: false })).toBeTruthy();
+  });
+
+  it("formats cost honestly", () => {
+    expect(formatCost(report.choke_points[0]!)).toBe("not available · not available");
+  });
+
+  it("renders a pending/permission error through the shared error state", async () => {
+    const failing = () => Promise.reject(new ApiClientError("x", 403, "FORBIDDEN", "req-9"));
+    render(<ExposurePanel api={apiWith(failing)} runId="r1" />);
+    await waitFor(() => expect(screen.getByText(/do not have permission/)).toBeTruthy());
+  });
+
+  it("explains an empty result instead of inventing choke points", async () => {
+    const empty = { ...report, routes_total: 0, choke_points: [], mitigation_plan: [], single_points_of_failure: [] };
+    render(<ExposurePanel api={apiWith(() => Promise.resolve(empty))} runId="r1" />);
+    expect(await screen.findByText(/No choke points/)).toBeTruthy();
+  });
+});

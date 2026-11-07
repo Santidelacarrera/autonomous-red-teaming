@@ -86,6 +86,39 @@ export interface Page<T> { items: T[]; limit: number; offset: number; }
 
 export interface Scenario { scenario_id: string; }
 
+export interface ChokePoint {
+  rank: number;
+  kind: "node" | "edge";
+  label: string;
+  routes_total: number;
+  routes_interrupted: number;
+  risk_reduction: number;
+  residual_risk: number;
+  targets_isolated: string[];
+  targets_still_reachable: string[];
+  alternative_routes_remaining: number;
+  betweenness: number;
+  betweenness_rank: number;
+  mitigation: { additional_infra_cost_usd: string | null; effort_minutes: number | null; source: string };
+  explanation: string;
+}
+
+export interface ExposureReport {
+  data_source: string;
+  graph_version: string;
+  methodology: string;
+  routes_total: number;
+  routes_truncated: boolean;
+  choke_points: ChokePoint[];
+  mitigation_plan: { label: string; cumulative_risk_reduction: number; routes_remaining: number }[];
+  min_cut: { feasible: boolean; size: number | null; assets: string[] };
+  single_points_of_failure: string[];
+  unreachable_targets: string[];
+  dangerous_trusts: { source: string; target: string; relationship: string }[];
+  escalation_relationships: { source: string; target: string; relationship: string }[];
+  notes: string[];
+}
+
 export interface SimulationReview {
   run_id: string;
   generated_at: string;
