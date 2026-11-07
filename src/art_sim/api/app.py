@@ -48,6 +48,7 @@ from art_sim.security.audit import (
     SecurityAuditSink,
     SecurityEventType,
 )
+from art_sim.security.client_ip import client_address
 from art_sim.security.config import SecuritySettings
 from art_sim.security.permissions import Permission, authorize
 from art_sim.security.rate_limit import (
@@ -284,6 +285,7 @@ def create_app(
             SecurityAuditEvent(
                 event_type=event_type,
                 subject=identity.subject if identity else None,
+                organization_id=identity.organization_id if identity else None,
                 issuer=identity.issuer if identity else None,
                 request_id=request.state.request_id,
                 run_id=run_id,
@@ -317,7 +319,11 @@ def create_app(
             raise
 
     async def principal(request: Request, authorization: str | None = Header(default=None)) -> Principal:
-        host = request.client.host if request.client else "unknown"
+        host = client_address(
+            request.client.host if request.client else None,
+            request.headers.get("x-forwarded-for"),
+            security.trusted_proxy_hops,
+        )
         network_key = sha256(host.encode("utf-8")).hexdigest()[:24]
         await limit(
             request,
@@ -332,6 +338,13 @@ def create_app(
             raise HTTPException(status_code=401, detail="Authentication is required") from exc
         metrics.increment("authentication_success_total")
         await emit(request, SecurityEventType.AUTHENTICATION_SUCCESS, "succeeded", identity)
+        # Per-user budget, keyed by tenant + subject so it is independent of the network address
+        # (shared NAT, proxies) and one tenant's user can never spend another tenant's budget.
+        await limit(
+            request,
+            f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("user", security.user_requests_per_minute),
+        )
         return identity
 
     def require(permission: Permission) -> Callable[..., Awaitable[Principal]]:
@@ -690,7 +703,7 @@ def create_app(
             "rate_limiting": "enabled" if security.rate_limit_enabled else "disabled",
             "audit_logging": "configured" if not isinstance(audit, NullSecurityAuditSink) else "not_configured",
             "cors_origins_configured": len(security.cors_allowed_origins),
-            "recent_events": [event.model_dump(mode="json") for event in await audit.recent(limit=20)],
+            "recent_events": [event.model_dump(mode="json") for event in await audit.recent(limit=20, organization_id=identity.organization_id)],
             "metrics": metrics.snapshot(),
         }
 

@@ -52,8 +52,11 @@ class FakeAuditSink:
     async def append(self, event: SecurityAuditEvent) -> None:
         self.events.append(event)
 
-    async def recent(self, limit: int = 50) -> tuple[SecurityAuditEvent, ...]:
-        return tuple(self.events[-limit:])
+    async def recent(
+        self, limit: int = 50, *, organization_id: str | None = None
+    ) -> tuple[SecurityAuditEvent, ...]:
+        events = [e for e in self.events if organization_id in (None, e.organization_id)]
+        return tuple(events[-limit:])
 
 
 def _settings(**overrides: int) -> DataRetentionSettings:

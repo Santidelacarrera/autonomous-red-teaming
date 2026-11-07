@@ -33,6 +33,10 @@ class SecuritySettings(BaseModel):
     simulation_creates_per_minute: int = Field(default=10, ge=1, le=1000)
     approval_requests_per_minute: int = Field(default=10, ge=1, le=1000)
     admin_requests_per_minute: int = Field(default=30, ge=1, le=1000)
+    # Per authenticated user (organization + subject), independent of the network address.
+    user_requests_per_minute: int = Field(default=120, ge=1, le=10_000)
+    # Reverse proxies that append to X-Forwarded-For in front of the service; 0 = none trusted.
+    trusted_proxy_hops: int = Field(default=0, ge=0, le=10)
     mfa_required_for_sensitive_actions: bool = False
     hsts_enabled: bool = False
 
@@ -123,6 +127,8 @@ class SecuritySettings(BaseModel):
                 simulation_creates_per_minute=_int_env("ART_SIMULATION_CREATES_PER_MINUTE", 10),
                 approval_requests_per_minute=_int_env("ART_APPROVAL_REQUESTS_PER_MINUTE", 10),
                 admin_requests_per_minute=_int_env("ART_ADMIN_REQUESTS_PER_MINUTE", 30),
+                user_requests_per_minute=_int_env("ART_USER_REQUESTS_PER_MINUTE", 120),
+                trusted_proxy_hops=_int_env("ART_TRUSTED_PROXY_HOPS", 0),
                 mfa_required_for_sensitive_actions=_bool_env("ART_MFA_REQUIRED_FOR_SENSITIVE_ACTIONS", False),
                 hsts_enabled=_bool_env("ART_HSTS_ENABLED", environment is RuntimeEnvironment.PRODUCTION),
             )

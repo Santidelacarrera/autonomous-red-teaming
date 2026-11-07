@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+- **Cross-tenant disclosure in the admin security view (audit A1).** `GET /api/v1/security/status`
+  returned the recent security events of *all* tenants (subjects, run ids) to any organization's
+  administrator, because audit events carried no tenant. Events now record `organization_id` and
+  every sink (`InMemory`, JSONL, SIEM-forwarding) filters by it; the JSONL read scans the whole log so
+  a noisy neighbour cannot push a quiet tenant's events out. Unauthenticated/system events have no
+  tenant and are shown to no tenant. Old log lines still parse and the hash chain still verifies.
+- **Per-address rate limiting was keyed on the proxy (audit A2).** `ART_TRUSTED_PROXY_HOPS` was
+  validated but never used, so behind an ingress every user shared one per-address bucket (60/min):
+  one noisy client could lock out all others. The limiter now uses the N-th `X-Forwarded-For` entry
+  from the right (forged left entries ignored, peer fallback when the header is absent or malformed)
+  and a new per-user budget (`ART_USER_REQUESTS_PER_MINUTE`, default 120, keyed by tenant + subject)
+  no longer depends on the address. Reverting either fix makes the new tests fail.
+
 ### Added
 - **Hypothetical launch plans and pricing mechanics** (`art_sim.billing.examples`, not loaded by default):
   Starter / Team (299 / 499 USD per month, -20% annual) and a per-asset Enterprise plan with volume tiers

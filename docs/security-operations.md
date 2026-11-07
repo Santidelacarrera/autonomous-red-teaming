@@ -11,8 +11,20 @@
   BFF uses cookies, it must add Secure, HttpOnly, SameSite and anti-CSRF controls.
 - Rate policies are explicit: `ART_AUTH_REQUESTS_PER_MINUTE`,
   `ART_SIMULATION_CREATES_PER_MINUTE`, `ART_APPROVAL_REQUESTS_PER_MINUTE`, and
-  `ART_ADMIN_REQUESTS_PER_MINUTE`. Development uses an in-process limiter. Production
-  must inject a distributed implementation and edge controls.
+  `ART_ADMIN_REQUESTS_PER_MINUTE`, plus a per-authenticated-user budget
+  `ART_USER_REQUESTS_PER_MINUTE` (default 120, keyed by organization + subject, independent of the
+  network address). Development uses an in-process limiter. Production must inject a distributed
+  implementation and edge controls.
+- **Client address behind proxies.** The per-address limit keys on the real client: with
+  `ART_TRUSTED_PROXY_HOPS=N` the address is the N-th entry from the right of `X-Forwarded-For`
+  (each trusted proxy appends the address it saw); entries further left are client-supplied and
+  ignored. Fewer entries than hops, or a non-IP entry, falls back to the TCP peer. `0` (the
+  development default) ignores the header. This is sound only if the service is reachable solely
+  through those proxies (NetworkPolicy / private network): a direct connection could forge the
+  whole header.
+- **Audit visibility is per tenant.** Every audit event records the caller's `organization_id`
+  (none for unauthenticated or system events). `GET /api/v1/security/status` returns only the
+  caller's own tenant's events; events without a tenant are shown to no tenant administrator.
 - Security counters are aggregate only: authentication success/failure, authorization
   denial, MFA failure, rate-limit excess, and approval denial. They contain no token or
   secret labels.

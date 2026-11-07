@@ -406,8 +406,11 @@ class _DurableAudit:
     async def append(self, event: SecurityAuditEvent) -> None:
         self.events.append(event)
 
-    async def recent(self, limit: int = 50) -> tuple[SecurityAuditEvent, ...]:
-        return tuple(reversed(self.events[-limit:]))
+    async def recent(
+        self, limit: int = 50, *, organization_id: str | None = None
+    ) -> tuple[SecurityAuditEvent, ...]:
+        events = [e for e in self.events if organization_id in (None, e.organization_id)]
+        return tuple(reversed(events[-limit:]))
 
     async def health_check(self) -> None:
         return None
