@@ -39,7 +39,12 @@ None of these means "compliant". Every report carries disclaimers saying so.
 ### API
 
 `GET /api/v1/compliance/report?framework=<soc2-tsc|iso27001-2022|nist-csf-2.0|cis-v8>&format=<json|markdown>`
-— `compliance:read` (admin). `409 RESULT_NOT_AVAILABLE` when not composed (production composition
+— `compliance:read`, held **only by the `platform_admin` role**, and only when the caller's organization is the
+configured platform organization (`ART_PLATFORM_ORGANIZATION_ID`; unset = nobody can read it, fail closed;
+development defaults it to `default`). The report describes the platform (attestations, owners, references), not a
+tenant, so a tenant administrator is refused (`403`, audited). A role claim inside any other organization is not
+enough. `platform_admin` carries no tenant-administration capability and tenant runs stay mediated by organization.
+A tenant-facing compliance report would need tenant-scoped evidence, which is **not built**. `409 RESULT_NOT_AVAILABLE` when not composed (production composition
 leaves it off: the runtime image does not contain the repository's docs/tests to inspect).
 Markdown only: **PDF output is not implemented** (print the Markdown/HTML from your own tooling).
 
@@ -68,17 +73,17 @@ them with real prospects and their own cost to serve.
 
 | Plan | Price | Quotas (hypothesis) | Features |
 |---|---|---|---|
-| Starter | 299 USD / month; annual billing -20% (2,870.40 / year) | 20 runs, 20 analyses, 50 assets | none (no Choke points, no compliance report) |
-| Team | 499 USD / month; annual billing -20% (4,790.40 / year) | 100 runs, 100 analyses, 250 assets | `choke_points`, `compliance_report` |
-| Enterprise | per asset per year, volume tier: <=500 assets 30 USD, <=1,500 assets 25 USD, above 20 USD (every asset at the tier price); quote-based | unlimited | all, plus `oidc_sso`, `audit_forwarding` |
+| Starter | 299 USD / month; annual billing -20% (2,870.40 / year) | 20 runs, 20 analyses, 50 assets | none (no Choke points) |
+| Team | 499 USD / month; annual billing -20% (4,790.40 / year) | 100 runs, 100 analyses, 250 assets | `choke_points` |
+| Enterprise | per asset per year, volume tier: <=500 assets 30 USD, <=1,500 assets 25 USD, above 20 USD (every asset at the tier price); quote-based | unlimited | `choke_points`, `oidc_sso`, `audit_forwarding` |
 
 Mechanics added for them: a `Subscription` can carry a **negotiated `discount_percent`** (early-access /
 design-partner pricing, applied on top of the annual discount) and a billing interval; `compute_invoice_preview`
 returns the amount **and the arithmetic behind it** (`basis`). The **`assets_monitored` gauge** is a cap, not a
 counter: `EntitlementService.report_assets()` is the only way to set it and nothing in the platform calls it yet
 (no discovery connectors), so a per-asset price reads **unknown ("not measured")**, never 0. Features are enforced
-at the API: a plan without `choke_points` gets `402 FEATURE_NOT_IN_PLAN` on the exposure endpoint, without
-`compliance_report` on the compliance report, and neither consumes quota.
+at the API: a plan without `choke_points` gets `402 FEATURE_NOT_IN_PLAN` on the exposure endpoint, which does not
+consume quota. (The compliance report is no longer a plan feature: it is platform-level.)
 
 ### What is NOT built (do not read this as done)
 

@@ -32,7 +32,7 @@ function NotConfigured({ what, error }: { readonly what: string; readonly error:
 
 export function GovernancePage({ api, canCompliance, canBilling }: { readonly api: SimulationApi; readonly canCompliance: boolean; readonly canBilling: boolean }) {
   return <>
-    <section className="page-hero compact"><div><span className="eyebrow">ADMINISTRATIVE READ-ONLY VIEW</span><h2>Governance</h2><p>Control-evidence availability and plan usage for your organization. Nothing here is an audit opinion, a certification or an invoice.</p></div></section>
+    <section className="page-hero compact"><div><span className="eyebrow">ADMINISTRATIVE READ-ONLY VIEW</span><h2>Governance</h2><p>Plan usage for your organization and, for platform operators, control-evidence availability for the platform. Nothing here is an audit opinion, a certification or an invoice.</p></div></section>
     {canCompliance ? <CompliancePanel api={api} /> : null}
     {canBilling ? <BillingPanel api={api} /> : null}
   </>;

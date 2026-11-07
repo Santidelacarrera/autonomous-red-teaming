@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Security
+- **Compliance report readable by any tenant administrator (audit M2).** The report describes the platform
+  (attestation owners and references), not a tenant. `compliance:read` moved from the tenant `admin` role to a
+  new `platform_admin` role that is honoured only inside `ART_PLATFORM_ORGANIZATION_ID` (unset = nobody; a role
+  claim in another organization is refused and audited). `compliance_report` is no longer a plan feature.
+- **The image started the development composition by default (audit M1).** The Dockerfile `CMD` was
+  `uvicorn art_sim.api.main:app`, whose `Bearer development:admin:x` tokens are forgeable. It is now the
+  fail-closed production entrypoint; docker-compose.yml, the README `docker run` and `scripts/reproduce.sh`
+  request the development composition explicitly. A test guards the Dockerfile, Compose and Helm commands.
+  Verified on a freshly built image: started with no override it exits 1 with a configuration error; with the
+  explicit development command it runs hardened (read-only, no capabilities) and answers 401 anonymously.
 - **Cross-tenant disclosure in the admin security view (audit A1).** `GET /api/v1/security/status`
   returned the recent security events of *all* tenants (subjects, run ids) to any organization's
   administrator, because audit events carried no tenant. Events now record `organization_id` and

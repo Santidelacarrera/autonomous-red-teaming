@@ -25,7 +25,7 @@ TEAM = Plan(
     "team",
     "Team (hypothetical)",
     {Metric.SIMULATION_RUN: 100, Metric.EXPOSURE_ANALYSIS: 100, Metric.ASSETS_MONITORED: 250},
-    frozenset({"choke_points", "compliance_report"}),
+    frozenset({"choke_points"}),
     monthly_price=Decimal(499),
     annual_discount_percent=Decimal(20),
 )
@@ -35,7 +35,7 @@ ENTERPRISE = Plan(
     "enterprise",
     "Enterprise (hypothetical, quote-based)",
     {Metric.SIMULATION_RUN: None, Metric.EXPOSURE_ANALYSIS: None, Metric.ASSETS_MONITORED: None},
-    frozenset({"choke_points", "compliance_report", "oidc_sso", "audit_forwarding"}),
+    frozenset({"choke_points", "oidc_sso", "audit_forwarding"}),
     asset_price_tiers=(
         AssetPriceTier(500, Decimal(30)),
         AssetPriceTier(1500, Decimal(25)),

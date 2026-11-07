@@ -22,6 +22,13 @@
   development default) ignores the header. This is sound only if the service is reachable solely
   through those proxies (NetworkPolicy / private network): a direct connection could forge the
   whole header.
+- **Platform operator role.** `platform_admin` (OIDC `roles` claim or `Bearer development:platform_admin:<subject>#<org>`)
+  reads platform-level reports (`GET /api/v1/compliance/report`) and nothing tenant-administrative. It is honoured only
+  inside `ART_PLATFORM_ORGANIZATION_ID`; configure the IdP to issue it exclusively to platform operators. Tenant
+  `admin` no longer holds `compliance:read`.
+- **Container default.** The image's default command is the fail-closed production entrypoint
+  (`python -m art_sim.api.serve`); the development composition (forgeable bearer tokens) must be requested explicitly,
+  as `docker-compose.yml` does. `tests/security/test_platform_role_and_container_defaults.py` guards this.
 - **Audit visibility is per tenant.** Every audit event records the caller's `organization_id`
   (none for unauthenticated or system events). `GET /api/v1/security/status` returns only the
   caller's own tenant's events; events without a tenant are shown to no tenant administrator.

@@ -547,8 +547,13 @@ docker run --rm --read-only `
   --tmpfs /app/var:rw,noexec,nosuid,nodev,size=64m,uid=10001,gid=10001 `
   --cap-drop ALL --security-opt no-new-privileges:true `
   --pids-limit 128 --memory 512m --cpus 1 `
-  -p 127.0.0.1:8080:8080 art-sim:local
+  -e ART_ENV=development -p 127.0.0.1:8080:8080 art-sim:local `
+  uvicorn art_sim.api.main:app --host 0.0.0.0 --port 8080
 ```
+
+The image's default command is the fail-closed production entrypoint (`python -m art_sim.api.serve`), which
+refuses to start without a complete production configuration. The development composition, whose
+`Bearer development:<role>:<subject>` tokens are forgeable by design, must be requested explicitly as above.
 
 The multi-stage image installs the runtime lock only, runs as UID/GID 10001, excludes
 `.env`, defines `/health`, and uses `SIGTERM`. Python 3.13.18/Trixie is pinned by immutable

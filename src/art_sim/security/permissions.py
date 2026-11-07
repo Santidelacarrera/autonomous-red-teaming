@@ -60,9 +60,11 @@ ROLE_PERMISSIONS: dict[ApiRole, frozenset[Permission]] = {
             Permission.SECURITY_ADMIN,
             Permission.IDENTITY_ADMIN,
             Permission.BILLING_READ,
-            Permission.COMPLIANCE_READ,
         }
     ),
+    # Platform-level capability only: it grants no tenant data beyond what its own organization holds
+    # (every run route is still mediated by organization).
+    ApiRole.PLATFORM_ADMIN: frozenset({Permission.SIMULATION_READ, Permission.COMPLIANCE_READ}),
 }
 
 

@@ -98,7 +98,8 @@ def test_asset_gauge_is_unknown_until_measured_and_capped_by_the_plan() -> None:
 def test_feature_gating_follows_the_hypothetical_plans() -> None:
     svc = _service(_sub("starter"), Subscription("t", "team", ANCHOR))
     assert not svc.feature_enabled("acme", "choke_points")
-    assert svc.feature_enabled("t", "choke_points") and svc.feature_enabled("t", "compliance_report")
+    assert svc.feature_enabled("t", "choke_points")
+    assert not svc.feature_enabled("t", "compliance_report")  # platform-level report, not a tenant feature
 
 
 def test_hypothetical_plans_are_clearly_marked_and_not_the_default() -> None:

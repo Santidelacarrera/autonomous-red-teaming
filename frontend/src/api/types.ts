@@ -1,4 +1,4 @@
-export type ApiRole = "viewer" | "operator" | "admin";
+export type ApiRole = "viewer" | "operator" | "admin" | "platform_admin";
 
 export interface AuthenticationContext {
   method: "development" | "oidc";

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from art_sim.domain.exceptions import ConfigurationError
 from art_sim.platform.config import RuntimeEnvironment
+from art_sim.security.identity import DEFAULT_ORGANIZATION_ID, ORGANIZATION_ID_PATTERN
 from art_sim.security.providers.oidc import OidcSettings
 
 
@@ -37,6 +38,9 @@ class SecuritySettings(BaseModel):
     user_requests_per_minute: int = Field(default=120, ge=1, le=10_000)
     # Reverse proxies that append to X-Forwarded-For in front of the service; 0 = none trusted.
     trusted_proxy_hops: int = Field(default=0, ge=0, le=10)
+    # The one organization whose platform_admin may read platform-level reports. Unset = nobody can
+    # (fail closed): a token that merely carries the role in some tenant is not enough.
+    platform_organization_id: str | None = Field(default=None, pattern=ORGANIZATION_ID_PATTERN)
     mfa_required_for_sensitive_actions: bool = False
     hsts_enabled: bool = False
 
@@ -129,6 +133,8 @@ class SecuritySettings(BaseModel):
                 admin_requests_per_minute=_int_env("ART_ADMIN_REQUESTS_PER_MINUTE", 30),
                 user_requests_per_minute=_int_env("ART_USER_REQUESTS_PER_MINUTE", 120),
                 trusted_proxy_hops=_int_env("ART_TRUSTED_PROXY_HOPS", 0),
+                platform_organization_id=os.getenv("ART_PLATFORM_ORGANIZATION_ID")
+                or (DEFAULT_ORGANIZATION_ID if environment is RuntimeEnvironment.DEVELOPMENT else None),
                 mfa_required_for_sensitive_actions=_bool_env("ART_MFA_REQUIRED_FOR_SENSITIVE_ACTIONS", False),
                 hsts_enabled=_bool_env("ART_HSTS_ENABLED", environment is RuntimeEnvironment.PRODUCTION),
             )

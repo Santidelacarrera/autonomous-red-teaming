@@ -27,6 +27,7 @@ from art_sim.billing import (
 from art_sim.compliance import ComplianceEngine, FilesystemInspector
 from art_sim.platform.health import HealthService
 from art_sim.platform.sqlite import SqliteOperationalStore
+from art_sim.security.config import SecuritySettings
 from art_sim.worker.fixtures import shadow_scenario_catalog
 
 REPO = Path(__file__).resolve().parents[2]
@@ -36,7 +37,8 @@ ADMIN_B = {"Authorization": "Bearer development:admin:root#org-b"}
 ADMIN_C = {"Authorization": "Bearer development:admin:root#org-c"}
 OWNER_C = {"Authorization": "Bearer development:operator:carol#org-c"}
 VIEWER = {"Authorization": "Bearer development:viewer:bob#org-a"}
-_FEATURES = frozenset({"choke_points", "compliance_report"})
+PLATFORM = {"Authorization": "Bearer development:platform_admin:ops#platform"}
+_FEATURES = frozenset({"choke_points"})
 
 
 async def _healthy() -> None:
@@ -68,6 +70,7 @@ async def _client(tmp_path: Path, *, billing: bool = True, compliance: bool = Tr
         ApprovalService(store),
         HealthService({"store": _healthy}),
         DevelopmentHeaderAuthenticator(enabled=True),
+        security_settings=SecuritySettings(platform_organization_id="platform"),
         exposure_service=ExposureService(scenarios),
         entitlements=entitlements if billing else None,
         compliance_service=ComplianceService(ComplianceEngine(FilesystemInspector(REPO))) if compliance else None,
@@ -132,8 +135,8 @@ async def test_billing_usage_is_admin_only_tenant_scoped_and_labels_unknown_pric
 
 async def test_billing_and_compliance_unconfigured_answer_409(tmp_path: Path) -> None:
     client = await _client(tmp_path, billing=False, compliance=False)
-    for path in ("/api/v1/billing/usage", "/api/v1/compliance/report"):
-        response = client.get(path, headers=ADMIN_A)
+    for path, headers in (("/api/v1/billing/usage", ADMIN_A), ("/api/v1/compliance/report", PLATFORM)):
+        response = client.get(path, headers=headers)
         assert response.status_code == 409 and response.json()["error"]["code"] == "RESULT_NOT_AVAILABLE"
     # with billing disabled nothing is metered or blocked
     assert _create(client, OWNER).status_code == 202
@@ -143,16 +146,16 @@ async def test_compliance_report_contract(tmp_path: Path) -> None:
     client = await _client(tmp_path)
     assert client.get("/api/v1/compliance/report").status_code == 401
     assert client.get("/api/v1/compliance/report", headers=OWNER).status_code == 403
-    body = client.get("/api/v1/compliance/report?framework=soc2-tsc", headers=ADMIN_A).json()
+    body = client.get("/api/v1/compliance/report?framework=soc2-tsc", headers=PLATFORM).json()
     assert body["data_source"] == "repository-artifacts+operator-attestations"
     assert {c["framework"] for c in body["controls"]} == {"soc2-tsc"}
     assert any("not an audit opinion" in d for d in body["disclaimers"])
     assert body["test_results_supplied"] is False
     statuses = {c["control_id"]: c["status"] for c in body["controls"]}
     assert statuses["CC7.4"] == "out_of_platform_scope" and statuses["CC6.7"] == "partial_evidence"
-    assert client.get("/api/v1/compliance/report?framework=nope", headers=ADMIN_A).status_code == 422
-    assert client.get("/api/v1/compliance/report?format=pdf", headers=ADMIN_A).status_code == 422
-    md = client.get("/api/v1/compliance/report?format=markdown", headers=ADMIN_A).json()
+    assert client.get("/api/v1/compliance/report?framework=nope", headers=PLATFORM).status_code == 422
+    assert client.get("/api/v1/compliance/report?format=pdf", headers=PLATFORM).status_code == 422
+    md = client.get("/api/v1/compliance/report?format=markdown", headers=PLATFORM).json()
     assert md["format"] == "markdown" and md["content"].startswith("# Control evidence report")
 
 
@@ -161,7 +164,5 @@ async def test_features_not_in_the_plan_answer_402_without_consuming_quota(tmp_p
     run_id = _create(client, OWNER_C).json()["run_id"]
     blocked = client.get(f"/api/v1/simulations/{run_id}/exposure", headers=OWNER_C)
     assert blocked.status_code == 402 and blocked.json()["error"]["code"] == "FEATURE_NOT_IN_PLAN"
-    report = client.get("/api/v1/compliance/report", headers=ADMIN_C)
-    assert report.status_code == 402 and report.json()["error"]["code"] == "FEATURE_NOT_IN_PLAN"
     usage = client.get("/api/v1/billing/usage", headers=ADMIN_C).json()
     assert usage["usage"]["exposure_analysis"]["used"] == 0

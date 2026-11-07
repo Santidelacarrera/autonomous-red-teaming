@@ -124,7 +124,7 @@ def create_local_app() -> FastAPI:
                     "development",
                     "Development (unlimited, unpriced)",
                     {Metric.SIMULATION_RUN: None, Metric.EXPOSURE_ANALYSIS: None},
-                    frozenset({"choke_points", "compliance_report"}),
+                    frozenset({"choke_points"}),
                 ),
             ),
             SubscriptionRegistry(development_default_plan_id="development"),

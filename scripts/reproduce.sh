@@ -276,7 +276,7 @@ if [ "${WITH_DOCKER}" = 1 ]; then
       NAME="art-sim-repro-app-$$"; PORT="$(free_port)"
       docker run -d --name "${NAME}" --read-only --cap-drop ALL --security-opt no-new-privileges \
         --tmpfs /tmp --tmpfs /app/var:uid=10001,gid=10001 -e ART_SIM_OPERATIONAL_DB=/app/var/ops.sqlite3 \
-        -p "127.0.0.1:${PORT}:8080" art-sim:repro >/dev/null 2>&1 && STARTED_CONTAINERS+=("${NAME}")
+        -e ART_ENV=development -p "127.0.0.1:${PORT}:8080" art-sim:repro \n        uvicorn art_sim.api.main:app --host 0.0.0.0 --port 8080 >/dev/null 2>&1 && STARTED_CONTAINERS+=("${NAME}")
       sleep 6
       HEALTH="$(curl -s -m 5 "http://127.0.0.1:${PORT}/health" || true)"
       UNAUTH="$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/api/v1/simulations" || true)"

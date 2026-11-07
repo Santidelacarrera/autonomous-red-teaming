@@ -675,13 +675,17 @@ def create_app(
         format: str = "json",
         identity: Principal = Depends(require(Permission.COMPLIANCE_READ)),  # noqa: B008
     ) -> dict[str, object]:
-        """Control-evidence report. It states evidence availability, never certification."""
+        """Platform control-evidence report (platform operators only); never a certification."""
+        if security.platform_organization_id is None or identity.organization_id != security.platform_organization_id:
+            # The report describes the platform, not a tenant: a role claim inside any other
+            # organization (or no configured platform organization at all) is refused.
+            metrics.increment("authorization_denied_total")
+            await emit(request, SecurityEventType.AUTHORIZATION_DENIED, "denied", identity)
+            raise HTTPException(status_code=403, detail="Authorization is insufficient")
         if compliance_service is None:
             raise ResultNotAvailableError("Compliance reporting is not configured")
         if format not in {"json", "markdown"}:
             raise HTTPException(status_code=422, detail="Unsupported report format")
-        if entitlements is not None:
-            entitlements.require_feature(identity.organization_id, "compliance_report")
         await limit(request, identity.subject, RateLimitPolicy("admin", security.admin_requests_per_minute))
         await emit(request, SecurityEventType.ADMIN_READ, "succeeded", identity)
         try:
