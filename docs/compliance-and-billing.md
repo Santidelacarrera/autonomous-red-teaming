@@ -58,6 +58,8 @@ Markdown only: **PDF output is not implemented** (print the Markdown/HTML from y
 * `GET /api/v1/billing/usage` (`billing:read`, admin) returns the caller's organization only: plan,
   period, used/limit/remaining per metric, features and a **non-binding invoice preview**.
 
+Market price research to help the operator choose prices: [pricing-benchmark](pricing-benchmark.md).
+
 ### What is NOT built (do not read this as done)
 
 * **No payment provider** (Stripe etc.): nothing is charged, invoiced or sent anywhere. That needs

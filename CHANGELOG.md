@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- **Pricing benchmark** ([docs/pricing-benchmark.md](docs/pricing-benchmark.md)): sourced market research on what
+  Tenable, Rapid7, Pentera, BAS vendors, XM Cyber, Intruder and Kubecost charge, with confidence levels
+  (most vendors publish no list price) and the gaps it exposes in the billing model. No prices were
+  added to the code.
 - **Compliance evidence and SaaS metering** ([docs/compliance-and-billing.md](docs/compliance-and-billing.md)):
   - `art_sim.compliance`: 56 controls across SOC 2, ISO 27001:2022, NIST CSF 2.0 and CIS v8 mapped to
     17 platform capabilities. Statuses are evidence availability (`evidence_available`,
