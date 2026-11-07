@@ -37,6 +37,7 @@ OpenAPI is available at `/openapi.json`; interactive docs are provided by FastAP
 | GET | `/api/v1/simulations/{run_id}/events` | `audit:read` | Safe lifecycle timeline without metadata payloads or ownership internals. |
 | GET | `/api/v1/simulations/{run_id}/risk` | `risk:read` | Exposes persisted before/after values only. |
 | GET | analysis/remediation/verification/report paths | corresponding read permission | Reads immutable persisted results; returns `409` until success. |
+| GET | `/api/v1/simulations/{run_id}/exposure` | `attack_path:read` | Choke Points, minimum cut, single points of failure over the run's Shadow topology ([ctem-engine](ctem-engine.md)). Labelled `data_source: shadow-scenario-fixture`; unknown mitigation cost/time are `null`. Cross-tenant runs answer `404`. |
 | GET | `/api/v1/security/status` | `security:admin` | Safe posture, counters and redacted recent events. |
 
 The concrete result paths are `/risk`, `/attack-paths`, `/blast-radius`,

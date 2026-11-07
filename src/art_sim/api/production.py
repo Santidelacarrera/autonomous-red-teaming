@@ -13,6 +13,7 @@ from art_sim.api.app import create_app
 from art_sim.api.services import (
     ApprovalService,
     CancellationService,
+    ExposureService,
     ScenarioCatalog,
     SimulationResultService,
     SimulationReviewService,
@@ -41,6 +42,7 @@ from art_sim.security.secrets import (
     ExternalSecretProvider,
     SecretProviderCapability,
 )
+from art_sim.worker.fixtures import shadow_scenario_catalog
 from art_sim.worker.ports import DispatcherScope, DistributedSimulationDispatcher
 
 
@@ -195,4 +197,5 @@ def create_production_app(
         result_service=SimulationResultService(store),
         review_service=SimulationReviewService(store),
         cancellation_service=CancellationService(store, dispatcher),
+        exposure_service=ExposureService(shadow_scenario_catalog()),
     )

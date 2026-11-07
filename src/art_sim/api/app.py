@@ -19,6 +19,7 @@ from art_sim.api.security import Authenticator, Principal
 from art_sim.api.services import (
     ApprovalService,
     CancellationService,
+    ExposureService,
     SimulationResultService,
     SimulationReviewService,
     SimulationService,
@@ -112,6 +113,7 @@ def create_app(
     result_service: SimulationResultService | None = None,
     review_service: SimulationReviewService | None = None,
     cancellation_service: CancellationService | None = None,
+    exposure_service: ExposureService | None = None,
 ) -> FastAPI:
     """Compose the HTTP layer entirely from injected application services."""
     security = security_settings or SecuritySettings()
@@ -557,6 +559,18 @@ def create_app(
         await own_run(request, identity, run_id)
         result = await load_result(run_id)
         return {"items": [path.model_dump(mode="json") for path in result.attack_paths]}
+
+    @app.get("/api/v1/simulations/{run_id}/exposure", tags=["analysis"])
+    async def exposure(
+        request: Request,
+        run_id: UUID,
+        identity: Principal = Depends(require(Permission.ATTACK_PATH_READ)),  # noqa: B008
+    ) -> dict[str, object]:
+        """Choke Points, minimum cut and single points of failure for the run's topology."""
+        run = await own_run(request, identity, run_id)
+        if exposure_service is None:
+            raise ResultNotAvailableError("Exposure analysis is not configured")
+        return exposure_service.analyse(run.scenario_id)
 
     @app.get("/api/v1/simulations/{run_id}/blast-radius", tags=["analysis"])
     async def blast_radius(request: Request, run_id: UUID, identity: Principal = Depends(require(Permission.BLAST_RADIUS_READ))) -> dict[str, object]:  # noqa: B008

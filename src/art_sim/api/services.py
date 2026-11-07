@@ -6,12 +6,14 @@ from hashlib import sha256
 from uuid import UUID
 
 from art_sim.domain.exceptions import ResultNotAvailableError
+from art_sim.exposure import ChokePointEngine, ExposureGraph, analyse_exposure
+from art_sim.exposure.serialize import exposure_dict
 from art_sim.platform.models import AuditEvent, SimulationRun, SimulationRunStatus
 from art_sim.platform.ports import OperationalStore
 from art_sim.platform.sqlite import CrossOrganizationAccessError
 from art_sim.remediation.models import ApprovalDecision
 from art_sim.security.identity import DEFAULT_ORGANIZATION_ID
-from art_sim.worker.models import SimulationArtifacts, SimulationReview
+from art_sim.worker.models import SimulationArtifacts, SimulationReview, SimulationScenario
 from art_sim.worker.ports import SimulationDispatcher
 
 
@@ -227,3 +229,27 @@ class SimulationReviewService:
         if not run.review_ready:
             raise ResultNotAvailableError("Simulation review is not available")
         return await self._store.get_review(run_id)
+
+
+class ExposureService:
+    """Compute Choke Points and exposure analytics over a run's Shadow scenario topology.
+
+    The analysis is pure and offline; the topology comes from the operator-configured scenario
+    catalog (synthetic fixtures), never from the request. Tenant mediation is enforced by the
+    caller loading the run through the organization-scoped path first.
+    """
+
+    DATA_SOURCE = "shadow-scenario-fixture"
+
+    def __init__(self, scenarios: tuple[SimulationScenario, ...]) -> None:
+        self._scenarios = {scenario.scenario_id: scenario for scenario in scenarios}
+
+    def analyse(self, scenario_id: str) -> dict[str, object]:
+        """Return the exposure report for one configured scenario, labelled with its data source."""
+        scenario = self._scenarios.get(scenario_id)
+        if scenario is None:
+            raise ResultNotAvailableError("No topology is configured for this scenario")
+        graph = ExposureGraph.build(scenario.graph, entry_points=[scenario.source_asset_id])
+        report = ChokePointEngine().analyse(graph)
+        body = exposure_dict(graph, report, analyse_exposure(graph))
+        return {"data_source": self.DATA_SOURCE, "graph_version": scenario.graph_version, **body}

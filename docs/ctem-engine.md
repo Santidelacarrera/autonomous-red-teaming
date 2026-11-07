@@ -88,7 +88,8 @@ one they are `None` and reported as unknown.
 | Kubecost parsing, attribution, impact statement | **Implemented and validated against fixtures; live Kubecost not exercised** |
 | NVD/CVE ingestion, MITRE STIX bundle import, feed downloader | Pending (parsers for KEV/EPSS only) |
 | Asset discovery connectors (K8s API, cloud), incremental sync, change history | Pending — needs credentials/permissions; contracts exist in `adapters/` |
-| REST endpoints / persistence of these results, tenant-scoped | Pending |
+| Exposure REST endpoint (tenant-scoped, computed on demand from the Shadow scenario topology) | **Implemented and validated** (incl. cross-tenant 404) |
+| Persisting results, endpoints for intel / FinOps / ATT&CK coverage | Pending |
 | CISO dashboard, graph visualisation of choke points, FinOps panel | Pending |
 | SOC 2 / ISO 27001 / NIST / CIS evidence mapping and PDF reports | Pending |
 | Plans, licensing, metering, billing, subscriptions | Pending |

@@ -15,6 +15,7 @@ from art_sim.api.security import DevelopmentHeaderAuthenticator
 from art_sim.api.services import (
     ApprovalService,
     CancellationService,
+    ExposureService,
     ScenarioCatalog,
     SimulationResultService,
     SimulationReviewService,
@@ -103,6 +104,7 @@ def create_local_app() -> FastAPI:
         result_service=SimulationResultService(store),
         review_service=SimulationReviewService(store),
         cancellation_service=CancellationService(store, dispatcher),
+        exposure_service=ExposureService(configured_scenarios),
     )
 
 

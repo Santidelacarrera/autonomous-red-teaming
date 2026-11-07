@@ -55,8 +55,9 @@ explicitly still pending).
 explainable decisions: which single fix interrupts the most attack routes to the crown jewels, how
 much risk remains via alternative routes, and what that means in money - using only measured,
 projected or operator-supplied figures (anything else is reported as unknown). Methodology,
-formulas and an honest status table: [docs/ctem-engine.md](docs/ctem-engine.md). These engines are
-not yet exposed through the REST API or the dashboard.
+formulas and an honest status table: [docs/ctem-engine.md](docs/ctem-engine.md). The Choke Point analysis is exposed at
+`GET /api/v1/simulations/{run_id}/exposure` (tenant-scoped, over the run's Shadow topology); the
+intel and FinOps engines are not yet exposed through the API or the dashboard.
 
 ### Breach-and-attack simulation (lab only, written authorization required)
 
@@ -294,6 +295,7 @@ data is limited to the controlled scenario catalog and persisted run identifiers
 | POST | `/api/v1/simulations/{run_id}/cancel` | Cooperative cancellation | `simulation:cancel`; non-terminal run |
 | GET | `/api/v1/simulations/{run_id}/risk` | Risk evidence | `risk:read`; result available |
 | GET | `/api/v1/simulations/{run_id}/attack-paths` | Simulated paths | `attack_path:read`; result available |
+| GET | `/api/v1/simulations/{run_id}/exposure` | Choke Points, min-cut, single points of failure | `attack_path:read`; tenant-scoped |
 | GET | `/api/v1/simulations/{run_id}/blast-radius` | Simulated impact | `blast_radius:read`; result available |
 | GET | `/api/v1/simulations/{run_id}/remediations` | Review-only candidates | `remediation:read`; result available |
 | GET | `/api/v1/simulations/{run_id}/review` | Countermeasure, digest and simulated before/after evidence | `remediation:read`; persisted review available |

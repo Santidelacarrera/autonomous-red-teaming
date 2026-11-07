@@ -19,7 +19,10 @@ All notable changes to this project are documented here. The format is based on
   - `art_sim.finops`: Kubecost allocation parser, MEASURED/PROJECTED/ESTIMATED cost kinds,
     attribution that cannot double-count shared spend, and a business-impact statement where every
     unknown prints as "no disponible". Kubecost is fixture-verified only.
-  - 47 new unit tests (hand-computed centrality values, min-cut, bypass and betweenness-vs-reduction
+  - `GET /api/v1/simulations/{run_id}/exposure`: Choke Points, minimum cut, single points of failure
+    and dangerous trusts for the run's Shadow topology, through the same organization-scoped
+    mediation as every run route (cross-tenant -> 404, indistinguishable from unknown).
+  - 51 new unit tests (hand-computed centrality values, min-cut, bypass and betweenness-vs-reduction
     scenarios, exact cost conservation).
 
 ### Security
