@@ -23,9 +23,9 @@ const usage: BillingUsage = {
   organization_id: "org-a",
   subscription: { plan_id: "tiny", status: "active" },
   period: { start: "2026-11-01T00:00:00+00:00", end: "2026-12-01T00:00:00+00:00" },
-  usage: { simulation_run: { used: 2, limit: 2, remaining: 0 }, exposure_analysis: { used: 1, limit: null, remaining: null } },
+  usage: { simulation_run: { used: 2, limit: 2, remaining: 0 }, exposure_analysis: { used: 1, limit: null, remaining: null }, assets_monitored: { used: null, limit: 50, remaining: null } },
   features: [],
-  invoice_preview: { amount: null, currency: "USD", note: "no price configured for this plan: amount is unknown, not zero" },
+  invoice_preview: { amount: null, currency: "USD", interval: "monthly", basis: ["no price configured for this plan: amount is unknown, not zero"], note: "preview only: nothing was billed" },
   ledger_durable: false,
 };
 
@@ -50,9 +50,12 @@ describe("Governance", () => {
   });
 
   it("shows an unconfigured price as not configured, never zero, and warns the ledger is volatile", () => {
-    expect(formatPrice(null, "USD")).toBe("not configured");
+    expect(formatPrice(null, "USD")).toBe("unknown");
+    expect(formatPrice("299.00", "USD", "monthly")).toBe("299.00 USD / month");
+    expect(formatPrice("2870.40", "USD", "annual")).toBe("2870.40 USD / year");
     render(<BillingView usage={usage} />);
-    expect(screen.getByText("not configured")).toBeTruthy();
+    expect(screen.getByText("unknown")).toBeTruthy();
+    expect(screen.getByText("not measured")).toBeTruthy();
     expect(screen.getByText(/unknown, not zero/)).toBeTruthy();
     expect(screen.getByText(/lost on restart/)).toBeTruthy();
     expect(screen.getAllByText("unlimited").length).toBeGreaterThan(0);

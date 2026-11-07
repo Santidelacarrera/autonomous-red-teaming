@@ -10,6 +10,7 @@ from typing import Protocol
 from art_sim.billing.models import (
     DecisionReason,
     EntitlementDecision,
+    FeatureNotInPlanError,
     InvoicePreview,
     Metric,
     Plan,
@@ -18,6 +19,7 @@ from art_sim.billing.models import (
     SubscriptionStatus,
     UsageEvent,
 )
+from art_sim.billing.pricing import compute_invoice_preview
 
 
 class UsageLedger(Protocol):
@@ -122,6 +124,7 @@ class EntitlementService:
         self._ledger = ledger
         self._clock = clock
         self._lock = Lock()
+        self._assets: dict[str, int] = {}  # latest measured gauge per organization (not durable)
 
     # ------------------------------------------------------------------ decisions
     def check(self, organization_id: str, metric: Metric, quantity: int = 1) -> EntitlementDecision:
@@ -166,6 +169,41 @@ class EntitlementService:
         plan = self._plans.get(sub.plan_id) if sub else None
         return bool(sub and plan and sub.status is SubscriptionStatus.ACTIVE and feature in plan.features)
 
+    def require_feature(self, organization_id: str, feature: str) -> None:
+        """Raise :class:`FeatureNotInPlanError` unless an active plan includes ``feature``."""
+        if not self.feature_enabled(organization_id, feature):
+            raise FeatureNotInPlanError(feature)
+
+    # ------------------------------------------------------------------ assets gauge
+    def report_assets(self, organization_id: str, count: int) -> None:
+        """Record how many assets the organization monitors now. Only a discovery component may call this."""
+        if count < 0:
+            raise ValueError("asset count must not be negative")
+        with self._lock:
+            self._assets[organization_id] = count
+
+    def assets_monitored(self, organization_id: str) -> int | None:
+        """Latest measured asset count, or ``None`` when nothing has measured it (unknown, not 0)."""
+        return self._assets.get(organization_id)
+
+    def check_assets(self, organization_id: str) -> EntitlementDecision | None:
+        """Compare the measured asset count with the plan cap; ``None`` when it is not measured."""
+        count = self.assets_monitored(organization_id)
+        if count is None:
+            return None
+        base = self.check(organization_id, Metric.ASSETS_MONITORED, 1)
+        if base.reason in (DecisionReason.NO_SUBSCRIPTION, DecisionReason.SUBSCRIPTION_INACTIVE,
+                           DecisionReason.NOT_IN_PLAN):
+            return base
+        sub = self._subscriptions.get(organization_id)
+        plan = self._plans[sub.plan_id] if sub else None
+        limit = plan.limits.get(Metric.ASSETS_MONITORED) if plan else None
+        allowed = limit is None or count <= limit
+        return EntitlementDecision(
+            allowed, DecisionReason.ALLOWED if allowed else DecisionReason.QUOTA_EXCEEDED,
+            Metric.ASSETS_MONITORED, count, limit, 0, base.period_start, base.period_end,
+        )
+
     # ------------------------------------------------------------------ metering
     def record(self, organization_id: str, metric: Metric, event_id: str, quantity: int = 1) -> bool:
         """Record usage idempotently. Returns False when ``event_id`` was already counted."""
@@ -196,28 +234,37 @@ class EntitlementService:
                     "note": "No subscription: every metered action is denied."}
         plan = self._plans.get(sub.plan_id)
         window = self._period(organization_id)
-        usage: dict[str, dict[str, int | None]] = {}
+        usage: dict[str, dict[str, int | None]] = {}  # used is None for an unmeasured gauge
         if plan and window:
             for metric, limit in plan.limits.items():
-                used = self._ledger.total(organization_id, metric, *window)
+                used = (
+                    self._assets.get(organization_id)
+                    if metric is Metric.ASSETS_MONITORED
+                    else self._ledger.total(organization_id, metric, *window)
+                )
                 usage[metric.value] = {
                     "used": used,
                     "limit": limit,
-                    "remaining": None if limit is None else max(limit - used, 0),
+                    "remaining": None if limit is None or used is None else max(limit - used, 0),
                 }
-        preview = InvoicePreview(plan.monthly_price if plan else None, plan.currency if plan else "USD")
+        preview = (
+            compute_invoice_preview(plan, sub, self._assets.get(organization_id))
+            if plan
+            else InvoicePreview(None, "USD", basis=("subscription references an unknown plan",))
+        )
         return {
             "organization_id": organization_id,
             "subscription": {"plan_id": sub.plan_id, "status": sub.status.value},
             "period": {"start": window[0].isoformat(), "end": window[1].isoformat()} if window else None,
             "usage": usage,
             "features": sorted(plan.features) if plan else [],
+            "assets_monitored": self._assets.get(organization_id),
             "invoice_preview": {
                 "amount": None if preview.amount is None else str(preview.amount),
                 "currency": preview.currency,
-                "note": preview.note
-                if preview.amount is not None
-                else "no price configured for this plan: amount is unknown, not zero; " + preview.note,
+                "interval": preview.interval.value,
+                "basis": list(preview.basis),
+                "note": preview.note,
             },
             "ledger_durable": bool(getattr(self._ledger, "durable", False)),
         }

@@ -127,7 +127,7 @@ def test_summary_reports_unknown_price_as_unknown_and_never_zero() -> None:
     acme = svc.summary("acme")
     assert acme["usage"] == {"simulation_run": {"used": 1, "limit": 2, "remaining": 1}}  # type: ignore[comparison-overlap]
     preview = acme["invoice_preview"]
-    assert preview["amount"] is None and "unknown, not zero" in preview["note"]  # type: ignore[index]
+    assert preview["amount"] is None and "unknown, not zero" in preview["basis"][0]  # type: ignore[index]
     team = svc.summary("globex")["invoice_preview"]
     assert team["amount"] == "99.00" and team["currency"] == "EUR"  # type: ignore[index]
     assert "nothing was billed" in team["note"]  # type: ignore[index]

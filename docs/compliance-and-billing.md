@@ -60,6 +60,26 @@ Markdown only: **PDF output is not implemented** (print the Markdown/HTML from y
 
 Market price research to help the operator choose prices: [pricing-benchmark](pricing-benchmark.md).
 
+### Hypothetical launch plans (`art_sim.billing.examples`)
+
+Three plans derived from that research, **marked "hypothetical", never loaded by default and not referenced
+by the production composition**. They exist as a template and as test fixtures; the operator must validate
+them with real prospects and their own cost to serve.
+
+| Plan | Price | Quotas (hypothesis) | Features |
+|---|---|---|---|
+| Starter | 299 USD / month; annual billing -20% (2,870.40 / year) | 20 runs, 20 analyses, 50 assets | none (no Choke points, no compliance report) |
+| Team | 499 USD / month; annual billing -20% (4,790.40 / year) | 100 runs, 100 analyses, 250 assets | `choke_points`, `compliance_report` |
+| Enterprise | per asset per year, volume tier: <=500 assets 30 USD, <=1,500 assets 25 USD, above 20 USD (every asset at the tier price); quote-based | unlimited | all, plus `oidc_sso`, `audit_forwarding` |
+
+Mechanics added for them: a `Subscription` can carry a **negotiated `discount_percent`** (early-access /
+design-partner pricing, applied on top of the annual discount) and a billing interval; `compute_invoice_preview`
+returns the amount **and the arithmetic behind it** (`basis`). The **`assets_monitored` gauge** is a cap, not a
+counter: `EntitlementService.report_assets()` is the only way to set it and nothing in the platform calls it yet
+(no discovery connectors), so a per-asset price reads **unknown ("not measured")**, never 0. Features are enforced
+at the API: a plan without `choke_points` gets `402 FEATURE_NOT_IN_PLAN` on the exposure endpoint, without
+`compliance_report` on the compliance report, and neither consumes quota.
+
 ### What is NOT built (do not read this as done)
 
 * **No payment provider** (Stripe etc.): nothing is charged, invoiced or sent anywhere. That needs

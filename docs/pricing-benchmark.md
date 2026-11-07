@@ -43,12 +43,19 @@ so list prices at the level of Pentera/Tenable are not justified yet. A defensib
 3. Anchor the per-asset rate **below the Rapid7/Tenable range ($20–$90)** until connectors and a track
    record exist, and validate with 5–10 buyer conversations or vendor quotes.
 
+This hypothesis is implemented as **template plans** (Starter 299 USD/month and Team 499 USD/month, both -20% annual,
+mirroring the Intruder figures; Enterprise per asset 30/25/20 USD by volume tier, inside the Rapid7 band) in
+`art_sim.billing.examples`, described in [compliance-and-billing](compliance-and-billing.md). They are labelled
+hypothetical and are not loaded by default. Early-access pricing is a per-subscription negotiated discount, not a
+published price. Step 4 (validate with 5-10 buyers or vendor quotes) is a human task and is **not done**.
+
 Do **not** treat any number here as the price. Setting prices needs inputs this repository does not have:
 cost to serve per tenant, target gross margin, willingness-to-pay from real prospects.
 
 ## Gaps this exposes in the billing code
 
-* There is **no `assets_monitored` metric** (needs the discovery connectors first); only `simulation_run`
-  and `exposure_analysis` are metered.
-* No multi-year terms, volume tiers, annual vs monthly billing, or private offers.
+* `assets_monitored` now exists as a **cap and pricing input**, but nothing measures it until the discovery
+  connectors exist; per-asset amounts stay unknown until then.
+* Volume tiers, annual vs monthly billing and negotiated discounts are implemented; multi-year terms and
+  private marketplace offers are not.
 * Still no payment provider and no durable ledger ([compliance-and-billing](compliance-and-billing.md)).

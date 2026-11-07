@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- **Hypothetical launch plans and pricing mechanics** (`art_sim.billing.examples`, not loaded by default):
+  Starter / Team (299 / 499 USD per month, -20% annual) and a per-asset Enterprise plan with volume tiers
+  (30 / 25 / 20 USD per asset-year). New: annual billing interval, negotiated per-subscription discount,
+  volume asset tiers, `assets_monitored` gauge (unknown until a connector reports it), invoice preview with
+  its arithmetic, and API feature gating (`402 FEATURE_NOT_IN_PLAN` for Choke points / compliance report).
+  Admin Governance page shows the basis, interval and "not measured". Prices are a hypothesis from the
+  benchmark below, to be validated with real prospects.
 - **Pricing benchmark** ([docs/pricing-benchmark.md](docs/pricing-benchmark.md)): sourced market research on what
   Tenable, Rapid7, Pentera, BAS vendors, XM Cyber, Intruder and Kubecost charge, with confidence levels
   (most vendors publish no list price) and the gaps it exposes in the billing model. No prices were

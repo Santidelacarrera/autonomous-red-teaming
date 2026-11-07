@@ -26,6 +26,10 @@ export function totalsByStatus(summary: Record<string, Record<ControlStatus, num
 /** Unknown limits render as "unlimited" only when the API says null; the price is never defaulted to zero. */
 export function formatLimit(limit: number | null): string { return limit === null ? "unlimited" : String(limit); }
 
-export function formatPrice(amount: string | null, currency: string): string {
-  return amount === null ? "not configured" : `${amount} ${currency}`;
+/** An unconfigured or unmeasurable price is "unknown", never zero. */
+export function formatPrice(amount: string | null, currency: string, interval?: string): string {
+  return amount === null ? "unknown" : `${amount} ${currency}${interval ? ` / ${interval === "annual" ? "year" : "month"}` : ""}`;
 }
+
+/** A gauge nobody measured yet is "not measured", never zero. */
+export function formatUsed(used: number | null): string { return used === null ? "not measured" : String(used); }

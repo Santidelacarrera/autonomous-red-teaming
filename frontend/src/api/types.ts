@@ -182,8 +182,9 @@ export interface BillingUsage {
   subscription: { plan_id: string; status: string } | null;
   note?: string;
   period?: { start: string; end: string } | null;
-  usage?: Record<string, { used: number; limit: number | null; remaining: number | null }>;
+  usage?: Record<string, { used: number | null; limit: number | null; remaining: number | null }>;
+  assets_monitored?: number | null;
   features?: string[];
-  invoice_preview?: { amount: string | null; currency: string; note: string };
+  invoice_preview?: { amount: string | null; currency: string; interval: string; basis: string[]; note: string };
   ledger_durable?: boolean;
 }

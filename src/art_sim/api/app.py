@@ -25,7 +25,7 @@ from art_sim.api.services import (
     SimulationReviewService,
     SimulationService,
 )
-from art_sim.billing import EntitlementService, Metric, QuotaExceededError
+from art_sim.billing import EntitlementService, FeatureNotInPlanError, Metric, QuotaExceededError
 from art_sim.domain.exceptions import (
     ApprovalExpiredError,
     ApprovalRequiredError,
@@ -210,6 +210,10 @@ def create_app(
         # The precise reason (no subscription, not in plan, quota) is available to admins via
         # /api/v1/billing/usage; the error body stays generic.
         return error(request, 402, "QUOTA_EXCEEDED", "Your plan does not allow this action")
+
+    @app.exception_handler(FeatureNotInPlanError)
+    async def feature_not_in_plan(request: Request, _: FeatureNotInPlanError) -> JSONResponse:
+        return error(request, 402, "FEATURE_NOT_IN_PLAN", "Your plan does not include this feature")
 
     @app.exception_handler(TransientAdapterError)
     async def adapter_unavailable(
@@ -589,6 +593,7 @@ def create_app(
         if exposure_service is None:
             raise ResultNotAvailableError("Exposure analysis is not configured")
         if entitlements is not None:
+            entitlements.require_feature(identity.organization_id, "choke_points")
             # Counted once per run: re-opening the tab replays the same event and is not charged.
             entitlements.consume(identity.organization_id, Metric.EXPOSURE_ANALYSIS, f"exposure:{run.run_id}")
         return exposure_service.analyse(run.scenario_id)
@@ -662,6 +667,8 @@ def create_app(
             raise ResultNotAvailableError("Compliance reporting is not configured")
         if format not in {"json", "markdown"}:
             raise HTTPException(status_code=422, detail="Unsupported report format")
+        if entitlements is not None:
+            entitlements.require_feature(identity.organization_id, "compliance_report")
         await limit(request, identity.subject, RateLimitPolicy("admin", security.admin_requests_per_minute))
         await emit(request, SecurityEventType.ADMIN_READ, "succeeded", identity)
         try:

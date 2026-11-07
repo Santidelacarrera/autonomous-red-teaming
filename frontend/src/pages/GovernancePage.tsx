@@ -4,7 +4,7 @@ import type { SimulationApi } from "../api/simulations";
 import type { BillingUsage, ComplianceReport } from "../api/types";
 import { MetricCard, Panel } from "../components/Panel";
 import { ErrorState, LoadingState } from "../components/States";
-import { FRAMEWORKS, STATUS_LABEL, formatLimit, formatPrice, totalsByStatus } from "../utils/governance";
+import { FRAMEWORKS, STATUS_LABEL, formatLimit, formatPrice, formatUsed, totalsByStatus } from "../utils/governance";
 import { formatTimestamp } from "../utils/format";
 
 interface Loaded<T> { readonly loading: boolean; readonly error: unknown; readonly data: T | null; }
@@ -88,13 +88,13 @@ export function BillingView({ usage }: { readonly usage: BillingUsage }) {
     <div className="metrics-grid">
       <MetricCard label="Plan" value={usage.subscription.plan_id} detail={usage.subscription.status} accent="violet" />
       <MetricCard label="Period" value={usage.period ? formatTimestamp(usage.period.end) : "n/a"} detail="current period ends" />
-      <MetricCard label="Invoice preview" value={formatPrice(usage.invoice_preview?.amount ?? null, usage.invoice_preview?.currency ?? "USD")} detail="preview only, nothing is billed" accent="amber" />
+      <MetricCard label="Invoice preview" value={formatPrice(usage.invoice_preview?.amount ?? null, usage.invoice_preview?.currency ?? "USD", usage.invoice_preview?.interval)} detail="preview only, nothing is billed" accent="amber" />
     </div>
-    {usage.invoice_preview ? <p className="state">{usage.invoice_preview.note}</p> : null}
+    {usage.invoice_preview ? <ul className="exposure-notes" aria-label="Invoice basis">{usage.invoice_preview.basis.map((line) => <li key={line}>{line}</li>)}<li>{usage.invoice_preview.note}</li></ul> : null}
     {usage.ledger_durable === false ? <ul className="exposure-notes" aria-label="Billing notes"><li>Usage is held in memory and is lost on restart; do not use these figures for invoicing.</li></ul> : null}
     <div className="table-wrap"><table aria-label="Usage">
       <thead><tr><th>Metric</th><th>Used</th><th>Limit</th><th>Remaining</th></tr></thead>
-      <tbody>{rows.map(([metric, row]) => <tr key={metric}><td>{metric}</td><td>{row.used}</td><td>{formatLimit(row.limit)}</td><td>{row.remaining === null ? "unlimited" : row.remaining}</td></tr>)}</tbody>
+      <tbody>{rows.map(([metric, row]) => <tr key={metric}><td>{metric}</td><td>{formatUsed(row.used)}</td><td>{formatLimit(row.limit)}</td><td>{row.remaining === null ? "unlimited" : row.remaining}</td></tr>)}</tbody>
     </table></div>
   </>;
 }

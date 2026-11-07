@@ -33,7 +33,10 @@ REPO = Path(__file__).resolve().parents[2]
 OWNER = {"Authorization": "Bearer development:operator:alice#org-a"}
 ADMIN_A = {"Authorization": "Bearer development:admin:root#org-a"}
 ADMIN_B = {"Authorization": "Bearer development:admin:root#org-b"}
+ADMIN_C = {"Authorization": "Bearer development:admin:root#org-c"}
+OWNER_C = {"Authorization": "Bearer development:operator:carol#org-c"}
 VIEWER = {"Authorization": "Bearer development:viewer:bob#org-a"}
+_FEATURES = frozenset({"choke_points", "compliance_report"})
 
 
 async def _healthy() -> None:
@@ -47,10 +50,17 @@ async def _client(tmp_path: Path, *, billing: bool = True, compliance: bool = Tr
     anchor = datetime(2026, 1, 1, tzinfo=UTC)
     entitlements = EntitlementService(
         (
-            Plan("tiny", "Tiny", {Metric.SIMULATION_RUN: 2, Metric.EXPOSURE_ANALYSIS: 1}),
-            Plan("big", "Big", {Metric.SIMULATION_RUN: None, Metric.EXPOSURE_ANALYSIS: None}),
+            Plan("tiny", "Tiny", {Metric.SIMULATION_RUN: 2, Metric.EXPOSURE_ANALYSIS: 1}, _FEATURES),
+            Plan("big", "Big", {Metric.SIMULATION_RUN: None, Metric.EXPOSURE_ANALYSIS: None}, _FEATURES),
+            Plan("bare", "Bare", {Metric.SIMULATION_RUN: None, Metric.EXPOSURE_ANALYSIS: None}),
         ),
-        SubscriptionRegistry([Subscription("org-a", "tiny", anchor), Subscription("org-b", "big", anchor)]),
+        SubscriptionRegistry(
+            [
+                Subscription("org-a", "tiny", anchor),
+                Subscription("org-b", "big", anchor),
+                Subscription("org-c", "bare", anchor),
+            ]
+        ),
         InMemoryUsageLedger(),
     )
     app = create_app(
@@ -116,7 +126,7 @@ async def test_billing_usage_is_admin_only_tenant_scoped_and_labels_unknown_pric
     assert a["subscription"]["plan_id"] == "tiny" and a["usage"]["simulation_run"]["used"] == 1
     assert b["subscription"]["plan_id"] == "big" and b["usage"]["simulation_run"]["used"] == 0
     assert a["invoice_preview"]["amount"] is None  # no price configured: unknown, never 0
-    assert "unknown, not zero" in a["invoice_preview"]["note"]
+    assert any("unknown, not zero" in line for line in a["invoice_preview"]["basis"])
     assert a["ledger_durable"] is False
 
 
@@ -144,3 +154,14 @@ async def test_compliance_report_contract(tmp_path: Path) -> None:
     assert client.get("/api/v1/compliance/report?format=pdf", headers=ADMIN_A).status_code == 422
     md = client.get("/api/v1/compliance/report?format=markdown", headers=ADMIN_A).json()
     assert md["format"] == "markdown" and md["content"].startswith("# Control evidence report")
+
+
+async def test_features_not_in_the_plan_answer_402_without_consuming_quota(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    run_id = _create(client, OWNER_C).json()["run_id"]
+    blocked = client.get(f"/api/v1/simulations/{run_id}/exposure", headers=OWNER_C)
+    assert blocked.status_code == 402 and blocked.json()["error"]["code"] == "FEATURE_NOT_IN_PLAN"
+    report = client.get("/api/v1/compliance/report", headers=ADMIN_C)
+    assert report.status_code == 402 and report.json()["error"]["code"] == "FEATURE_NOT_IN_PLAN"
+    usage = client.get("/api/v1/billing/usage", headers=ADMIN_C).json()
+    assert usage["usage"]["exposure_analysis"]["used"] == 0
