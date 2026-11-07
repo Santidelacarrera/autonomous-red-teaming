@@ -42,3 +42,10 @@ fencing across regions) and is tracked as a separate project, not as a missing s
 
 The human approval states `aprobado_santiago` / `aprobado_sistema` are decided by a person; no
 automation in this repository sets them.
+
+## Added 2026-11-07: compliance evidence and billing
+
+| # | Item | Why it needs the operator | Evidence |
+|---|---|---|---|
+| 12 | Compose `ComplianceService` with **operator attestations** (production IdP, TLS edge, SIEM, restored backups, branch protection, secret manager, vulnerability triage) and CI **test results** | the repository cannot prove production facts | `GET /api/v1/compliance/report` shows each operational gap closed with an owner, date and reference |
+| 13 | If billing is used: a **durable, transactional `UsageLedger`** (PostgreSQL) and subscription registry, plan prices and a payment provider | needs credentials and commercial decisions; the shipped ledger is in-memory | `ledger_durable: true`; usage survives a restart and is consistent across replicas |

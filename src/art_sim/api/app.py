@@ -19,11 +19,13 @@ from art_sim.api.security import Authenticator, Principal
 from art_sim.api.services import (
     ApprovalService,
     CancellationService,
+    ComplianceService,
     ExposureService,
     SimulationResultService,
     SimulationReviewService,
     SimulationService,
 )
+from art_sim.billing import EntitlementService, Metric, QuotaExceededError
 from art_sim.domain.exceptions import (
     ApprovalExpiredError,
     ApprovalRequiredError,
@@ -114,6 +116,8 @@ def create_app(
     review_service: SimulationReviewService | None = None,
     cancellation_service: CancellationService | None = None,
     exposure_service: ExposureService | None = None,
+    entitlements: EntitlementService | None = None,
+    compliance_service: ComplianceService | None = None,
 ) -> FastAPI:
     """Compose the HTTP layer entirely from injected application services."""
     security = security_settings or SecuritySettings()
@@ -200,6 +204,12 @@ def create_app(
             "RESULT_NOT_AVAILABLE",
             "Simulation result is not available",
         )
+
+    @app.exception_handler(QuotaExceededError)
+    async def quota_exceeded(request: Request, _: QuotaExceededError) -> JSONResponse:
+        # The precise reason (no subscription, not in plan, quota) is available to admins via
+        # /api/v1/billing/usage; the error body stays generic.
+        return error(request, 402, "QUOTA_EXCEEDED", "Your plan does not allow this action")
 
     @app.exception_handler(TransientAdapterError)
     async def adapter_unavailable(
@@ -365,6 +375,8 @@ def create_app(
         identity: Principal = Depends(require(Permission.SIMULATION_CREATE)),  # noqa: B008
     ) -> dict[str, object]:
         await limit(request, identity.subject, RateLimitPolicy("simulation_create", security.simulation_creates_per_minute))
+        if entitlements is not None:
+            entitlements.require(identity.organization_id, Metric.SIMULATION_RUN)
         try:
             run, created = await simulation_service.create(
                 body.scenario_id,
@@ -375,6 +387,8 @@ def create_app(
             )
             if created:
                 metrics.increment("simulation_created_total")
+                if entitlements is not None:
+                    entitlements.record(identity.organization_id, Metric.SIMULATION_RUN, f"run:{run.run_id}")
             await emit(request, SecurityEventType.SIMULATION_CREATED, "succeeded", identity, run.run_id)
             return {**_run_response(run), "created": created}
         except ValueError as exc:
@@ -393,6 +407,8 @@ def create_app(
             identity.subject,
             RateLimitPolicy("simulation_create", security.simulation_creates_per_minute),
         )
+        if entitlements is not None:
+            entitlements.require(identity.organization_id, Metric.SIMULATION_RUN, body.count)
         try:
             runs = await simulation_service.create_batch(
                 body.scenario_ids,
@@ -406,6 +422,8 @@ def create_app(
             raise HTTPException(status_code=422, detail="Batch request is invalid") from exc
         for run in runs:
             metrics.increment("simulation_created_total")
+            if entitlements is not None:
+                entitlements.record(identity.organization_id, Metric.SIMULATION_RUN, f"run:{run.run_id}")
             await emit(
                 request,
                 SecurityEventType.SIMULATION_CREATED,
@@ -570,6 +588,9 @@ def create_app(
         run = await own_run(request, identity, run_id)
         if exposure_service is None:
             raise ResultNotAvailableError("Exposure analysis is not configured")
+        if entitlements is not None:
+            # Counted once per run: re-opening the tab replays the same event and is not charged.
+            entitlements.consume(identity.organization_id, Metric.EXPOSURE_ANALYSIS, f"exposure:{run.run_id}")
         return exposure_service.analyse(run.scenario_id)
 
     @app.get("/api/v1/simulations/{run_id}/blast-radius", tags=["analysis"])
@@ -616,6 +637,37 @@ def create_app(
         await own_run(request, identity, run_id)
         result = await load_result(run_id)
         return {"format": "markdown", "content": result.report_markdown}
+
+    @app.get("/api/v1/billing/usage", tags=["billing"])
+    async def billing_usage(
+        request: Request,
+        identity: Principal = Depends(require(Permission.BILLING_READ)),  # noqa: B008
+    ) -> dict[str, object]:
+        """Plan, usage and a non-binding invoice preview for the caller's organization only."""
+        if entitlements is None:
+            raise ResultNotAvailableError("Billing is not configured")
+        await limit(request, identity.subject, RateLimitPolicy("admin", security.admin_requests_per_minute))
+        await emit(request, SecurityEventType.ADMIN_READ, "succeeded", identity)
+        return entitlements.summary(identity.organization_id)
+
+    @app.get("/api/v1/compliance/report", tags=["compliance"])
+    async def compliance_report(
+        request: Request,
+        framework: str | None = None,
+        format: str = "json",
+        identity: Principal = Depends(require(Permission.COMPLIANCE_READ)),  # noqa: B008
+    ) -> dict[str, object]:
+        """Control-evidence report. It states evidence availability, never certification."""
+        if compliance_service is None:
+            raise ResultNotAvailableError("Compliance reporting is not configured")
+        if format not in {"json", "markdown"}:
+            raise HTTPException(status_code=422, detail="Unsupported report format")
+        await limit(request, identity.subject, RateLimitPolicy("admin", security.admin_requests_per_minute))
+        await emit(request, SecurityEventType.ADMIN_READ, "succeeded", identity)
+        try:
+            return compliance_service.report(framework, as_markdown=format == "markdown")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Unknown framework") from exc
 
     @app.get("/api/v1/security/status", tags=["security"])
     async def security_status(

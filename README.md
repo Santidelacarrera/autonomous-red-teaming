@@ -295,6 +295,8 @@ data is limited to the controlled scenario catalog and persisted run identifiers
 | POST | `/api/v1/simulations/{run_id}/cancel` | Cooperative cancellation | `simulation:cancel`; non-terminal run |
 | GET | `/api/v1/simulations/{run_id}/risk` | Risk evidence | `risk:read`; result available |
 | GET | `/api/v1/simulations/{run_id}/attack-paths` | Simulated paths | `attack_path:read`; result available |
+| GET | `/api/v1/billing/usage` | Plan, usage per billing period, non-binding invoice preview | `billing:read` (admin); own organization only |
+| GET | `/api/v1/compliance/report` | SOC 2 / ISO 27001 / NIST CSF / CIS control-evidence report | `compliance:read` (admin) |
 | GET | `/api/v1/simulations/{run_id}/exposure` | Choke Points, min-cut, single points of failure | `attack_path:read`; tenant-scoped |
 | GET | `/api/v1/simulations/{run_id}/blast-radius` | Simulated impact | `blast_radius:read`; result available |
 | GET | `/api/v1/simulations/{run_id}/remediations` | Review-only candidates | `remediation:read`; result available |

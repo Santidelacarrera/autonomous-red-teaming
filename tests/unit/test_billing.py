@@ -1,0 +1,152 @@
+"""Plans, entitlements and metering: fail closed, idempotent, tenant-scoped, no invented prices."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+
+import pytest
+
+from art_sim.billing import (
+    DecisionReason,
+    EntitlementService,
+    InMemoryUsageLedger,
+    Metric,
+    Plan,
+    QuotaExceededError,
+    Subscription,
+    SubscriptionRegistry,
+    SubscriptionStatus,
+    UsageEvent,
+    billing_period,
+)
+
+ANCHOR = datetime(2026, 1, 15, 9, 30, tzinfo=UTC)
+
+
+class _Clock:
+    def __init__(self, now: datetime) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def _service(clock: _Clock, *, registry: SubscriptionRegistry | None = None, plans: tuple[Plan, ...] | None = None):  # type: ignore[no-untyped-def]
+    starter = Plan("starter", "Starter", {Metric.SIMULATION_RUN: 2}, frozenset({"choke_points"}))
+    team = Plan("team", "Team", {Metric.SIMULATION_RUN: None, Metric.EXPOSURE_ANALYSIS: 5},
+                frozenset(), Decimal("99.00"), "EUR")
+    reg = registry or SubscriptionRegistry(
+        [Subscription("acme", "starter", ANCHOR), Subscription("globex", "team", ANCHOR)]
+    )
+    return EntitlementService(plans or (starter, team), reg, InMemoryUsageLedger(), clock)
+
+
+def test_billing_period_anchors_on_day_and_rolls_over_year_end() -> None:
+    assert billing_period(ANCHOR, datetime(2026, 1, 15, 9, 30, tzinfo=UTC)) == (
+        ANCHOR, datetime(2026, 2, 15, 9, 30, tzinfo=UTC))
+    # one second before the boundary is still the previous period
+    assert billing_period(ANCHOR, datetime(2026, 2, 15, 9, 29, 59, tzinfo=UTC))[0] == ANCHOR
+    start, end = billing_period(ANCHOR, datetime(2026, 12, 20, tzinfo=UTC))
+    assert (start, end) == (datetime(2026, 12, 15, 9, 30, tzinfo=UTC), datetime(2027, 1, 15, 9, 30, tzinfo=UTC))
+    with pytest.raises(ValueError, match="precedes"):
+        billing_period(ANCHOR, datetime(2025, 1, 1, tzinfo=UTC))
+
+
+def test_quota_is_a_hard_cap_per_period_and_resets_next_period() -> None:
+    clock = _Clock(datetime(2026, 3, 20, tzinfo=UTC))
+    svc = _service(clock)
+    assert svc.consume("acme", Metric.SIMULATION_RUN, "run-1")
+    assert svc.consume("acme", Metric.SIMULATION_RUN, "run-2")
+    decision = svc.check("acme", Metric.SIMULATION_RUN)
+    assert not decision.allowed and decision.reason is DecisionReason.QUOTA_EXCEEDED
+    assert decision.used == 2 and decision.limit == 2 and decision.remaining == 0
+    with pytest.raises(QuotaExceededError):
+        svc.consume("acme", Metric.SIMULATION_RUN, "run-3")
+    clock.now = datetime(2026, 4, 16, tzinfo=UTC)  # next billing period
+    assert svc.consume("acme", Metric.SIMULATION_RUN, "run-3")
+
+
+def test_a_batch_that_would_exceed_the_quota_is_refused_whole() -> None:
+    svc = _service(_Clock(datetime(2026, 3, 20, tzinfo=UTC)))
+    assert not svc.check("acme", Metric.SIMULATION_RUN, 3).allowed
+    assert svc.check("acme", Metric.SIMULATION_RUN, 2).allowed
+    assert svc.check("acme", Metric.SIMULATION_RUN, 2).used == 0  # check never records
+
+
+def test_replayed_event_is_idempotent_even_when_the_quota_is_exhausted() -> None:
+    svc = _service(_Clock(datetime(2026, 3, 20, tzinfo=UTC)))
+    assert svc.consume("acme", Metric.SIMULATION_RUN, "run-1") is True
+    assert svc.consume("acme", Metric.SIMULATION_RUN, "run-2") is True
+    assert svc.consume("acme", Metric.SIMULATION_RUN, "run-1") is False  # not charged, not refused
+    assert svc.check("acme", Metric.SIMULATION_RUN).used == 2
+
+
+def test_tenants_are_isolated_and_event_ids_are_scoped_per_organization() -> None:
+    svc = _service(_Clock(datetime(2026, 3, 20, tzinfo=UTC)))
+    assert svc.consume("acme", Metric.SIMULATION_RUN, "shared-id")
+    assert svc.consume("globex", Metric.SIMULATION_RUN, "shared-id")  # same id, different tenant
+    assert svc.check("acme", Metric.SIMULATION_RUN).used == 1
+    assert svc.check("globex", Metric.SIMULATION_RUN).used == 1
+
+
+def test_fail_closed_without_subscription_or_plan_coverage() -> None:
+    clock = _Clock(datetime(2026, 3, 20, tzinfo=UTC))
+    svc = _service(clock)
+    assert svc.check("nobody", Metric.SIMULATION_RUN).reason is DecisionReason.NO_SUBSCRIPTION
+    not_in_plan = svc.check("acme", Metric.EXPOSURE_ANALYSIS)
+    assert not not_in_plan.allowed and not_in_plan.reason is DecisionReason.NOT_IN_PLAN
+    unlimited = svc.check("globex", Metric.SIMULATION_RUN, 10_000)
+    assert unlimited.allowed and unlimited.remaining is None
+    reg = SubscriptionRegistry([Subscription("acme", "ghost-plan", ANCHOR)])
+    assert _service(clock, registry=reg).check("acme", Metric.SIMULATION_RUN).reason is (
+        DecisionReason.SUBSCRIPTION_INACTIVE)
+    reg = SubscriptionRegistry([Subscription("acme", "starter", ANCHOR, SubscriptionStatus.SUSPENDED)])
+    assert not _service(clock, registry=reg).check("acme", Metric.SIMULATION_RUN).allowed
+    reg = SubscriptionRegistry([Subscription("acme", "starter", datetime(2027, 1, 1, tzinfo=UTC))])
+    assert not _service(clock, registry=reg).check("acme", Metric.SIMULATION_RUN).allowed  # not started
+
+
+def test_development_default_plan_is_opt_in_only() -> None:
+    clock = _Clock(datetime(2026, 3, 20, tzinfo=UTC))
+    assert not _service(clock).check("anyone", Metric.SIMULATION_RUN).allowed
+    dev = SubscriptionRegistry(development_default_plan_id="team")
+    assert _service(clock, registry=dev).check("anyone", Metric.SIMULATION_RUN).allowed
+
+
+def test_features_follow_the_plan_and_status() -> None:
+    svc = _service(_Clock(datetime(2026, 3, 20, tzinfo=UTC)))
+    assert svc.feature_enabled("acme", "choke_points")
+    assert not svc.feature_enabled("globex", "choke_points")
+    assert not svc.feature_enabled("nobody", "choke_points")
+
+
+def test_summary_reports_unknown_price_as_unknown_and_never_zero() -> None:
+    svc = _service(_Clock(datetime(2026, 3, 20, tzinfo=UTC)))
+    svc.consume("acme", Metric.SIMULATION_RUN, "run-1")
+    acme = svc.summary("acme")
+    assert acme["usage"] == {"simulation_run": {"used": 1, "limit": 2, "remaining": 1}}  # type: ignore[comparison-overlap]
+    preview = acme["invoice_preview"]
+    assert preview["amount"] is None and "unknown, not zero" in preview["note"]  # type: ignore[index]
+    team = svc.summary("globex")["invoice_preview"]
+    assert team["amount"] == "99.00" and team["currency"] == "EUR"  # type: ignore[index]
+    assert "nothing was billed" in team["note"]  # type: ignore[index]
+    assert acme["ledger_durable"] is False
+    assert "No subscription" in svc.summary("nobody")["note"]  # type: ignore[operator]
+
+
+def test_invalid_inputs_are_rejected() -> None:
+    with pytest.raises(ValueError):
+        Plan("", "x", {})
+    with pytest.raises(ValueError):
+        Plan("p", "x", {Metric.SIMULATION_RUN: -1})
+    with pytest.raises(ValueError):
+        Plan("p", "x", {}, monthly_price=Decimal(-1))
+    with pytest.raises(ValueError):
+        UsageEvent("e", "o", Metric.SIMULATION_RUN, 0, ANCHOR)
+    with pytest.raises(ValueError):
+        UsageEvent("e", "o", Metric.SIMULATION_RUN, 1, datetime(2026, 1, 1))  # noqa: DTZ001 - naive on purpose: it must be rejected
+    with pytest.raises(ValueError):
+        Subscription("o", "p", datetime(2026, 1, 31, tzinfo=UTC))  # day > 28
+    with pytest.raises(ValueError):
+        _service(_Clock(ANCHOR)).check("acme", Metric.SIMULATION_RUN, 0)

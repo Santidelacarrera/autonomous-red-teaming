@@ -1,0 +1,72 @@
+# Compliance evidence and SaaS metering
+
+Two small engines, both honest about what they do **not** do. Neither claims certification,
+neither calls an external service, neither invents a number.
+
+## Compliance evidence (`art_sim.compliance`)
+
+Maps platform capabilities to control identifiers of **SOC 2 (TSC), ISO/IEC 27001:2022 Annex A,
+NIST CSF 2.0 and CIS Controls v8** (56 controls, 17 capabilities) and reports whether *evidence is
+available*. Control identifiers are the frameworks' own; the titles are short paraphrases (the
+standards' text is not reproduced, consult the official documents).
+
+### How a status is decided
+
+Every capability lists the artifacts that back it (design docs, tests, configuration/pipelines) and
+the **operational requirements** only an operator can attest (production TLS edge, SIEM, backups
+actually restored, a production IdP...). The engine checks each artifact on disk (existence + SHA-256;
+paths escaping the repository root count as absent) and each attestation.
+
+| Status | Meaning |
+|---|---|
+| `evidence_available` | every artifact exists, no test run failed, every operational requirement has a valid attestation |
+| `partial_evidence` | some evidence exists but there are named gaps (missing file, failed test, missing/stale attestation) |
+| `no_evidence` | nothing usable, **or** no platform capability evidences the control (e.g. encryption at rest, delegated to the operator's storage) |
+| `out_of_platform_scope` | organizational controls (policies, people, incident-response plans) that software cannot evidence |
+
+None of these means "compliant". Every report carries disclaimers saying so.
+
+### Attestations and test results
+
+* An **attestation** is `(requirement_id, attested_by, attested_at, reference)`. It does not count if
+  it is future-dated, older than 365 days, or lacks an owner or reference.
+* **Test evidence** proves a test *exists*. Pass `test_results={path: bool}` (e.g. from CI) to record
+  that it ran; a failed result becomes a gap. Without results the report says so
+  (`test_results_supplied: false`, `test_evidence_without_execution_result: N`).
+* With default composition **no control that needs an operational fact is `evidence_available`**:
+  that is intended.
+
+### API
+
+`GET /api/v1/compliance/report?framework=<soc2-tsc|iso27001-2022|nist-csf-2.0|cis-v8>&format=<json|markdown>`
+— `compliance:read` (admin). `409 RESULT_NOT_AVAILABLE` when not composed (production composition
+leaves it off: the runtime image does not contain the repository's docs/tests to inspect).
+Markdown only: **PDF output is not implemented** (print the Markdown/HTML from your own tooling).
+
+## Plans, entitlements and metering (`art_sim.billing`)
+
+* A **plan** is operator-defined: per-period hard caps per metric (`None` = unlimited, absent metric =
+  not included), feature flags, and an optional `monthly_price`. **No prices ship with the code.** A
+  plan without a price reports its charge as unknown, never as 0.
+* A **subscription** ties an organization to a plan with a monthly billing anchor (day ≤ 28).
+* **Metering** is an append-only, idempotent ledger: `event_id` is unique *per organization* (tenant B
+  cannot collide with or replay tenant A's ids). Metrics: `simulation_run` (counted when a run is
+  actually created; an idempotent replay is not charged) and `exposure_analysis` (counted once per run).
+* **Fail closed:** no subscription, a suspended/unknown plan, a metric not in the plan or an exhausted
+  quota → denied. Over quota the API answers `402 QUOTA_EXCEEDED` with a generic body; the exact reason
+  is visible to admins at `GET /api/v1/billing/usage`.
+* `GET /api/v1/billing/usage` (`billing:read`, admin) returns the caller's organization only: plan,
+  period, used/limit/remaining per metric, features and a **non-binding invoice preview**.
+
+### What is NOT built (do not read this as done)
+
+* **No payment provider** (Stripe etc.): nothing is charged, invoiced or sent anywhere. That needs
+  real credentials and a decision by a person.
+* **The ledger and subscription registry are in-memory** (`ledger_durable: false` in the response):
+  usage is lost on restart and not shared across replicas. A production deployment needs a transactional
+  store (PostgreSQL) behind the `UsageLedger` protocol; the quota check and the record are separate
+  steps, so concurrent requests can overshoot a cap by the number of in-flight requests.
+* Production composition (`api/production.py`) leaves billing unconfigured on purpose; the development
+  composition (`api/main.py`) wires an unlimited, unpriced `development` plan so local use is unaffected.
+* No self-service plan changes, no admin API to manage subscriptions or attestations, no dunning, tax or
+  proration.

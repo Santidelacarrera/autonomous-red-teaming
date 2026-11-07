@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
+from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import UUID
 
+from art_sim.compliance import (
+    Attestation,
+    ComplianceEngine,
+    Framework,
+    render_markdown,
+    report_dict,
+)
 from art_sim.domain.exceptions import ResultNotAvailableError
 from art_sim.exposure import ChokePointEngine, ExposureGraph, analyse_exposure
 from art_sim.exposure.serialize import exposure_dict
@@ -253,3 +262,34 @@ class ExposureService:
         report = ChokePointEngine().analyse(graph)
         body = exposure_dict(graph, report, analyse_exposure(graph))
         return {"data_source": self.DATA_SOURCE, "graph_version": scenario.graph_version, **body}
+
+
+class ComplianceService:
+    """Evidence reports for the supported frameworks (never a certification verdict).
+
+    Attestations and test results are supplied by the operator's composition root; the report is
+    platform-level, not tenant data, so it is gated by the admin-only ``compliance:read``.
+    """
+
+    def __init__(
+        self,
+        engine: ComplianceEngine,
+        attestations: Iterable[Attestation] = (),
+        test_results: Mapping[str, bool] | None = None,
+    ) -> None:
+        self._engine = engine
+        self._attestations = tuple(attestations)
+        self._test_results = test_results
+
+    def report(self, framework: str | None = None, *, as_markdown: bool = False) -> dict[str, object]:
+        """Assess one framework (or all). Raises ValueError for an unknown framework name."""
+        frameworks = [Framework(framework)] if framework else None
+        result = self._engine.assess(
+            frameworks=frameworks,
+            attestations=self._attestations,
+            test_results=self._test_results,
+            now=datetime.now(UTC),
+        )
+        if as_markdown:
+            return {"format": "markdown", "content": render_markdown(result)}
+        return report_dict(result)

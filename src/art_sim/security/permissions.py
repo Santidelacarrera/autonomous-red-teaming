@@ -26,6 +26,8 @@ class Permission(StrEnum):
     AUDIT_READ = "audit:read"
     SECURITY_ADMIN = "security:admin"
     IDENTITY_ADMIN = "identity:admin"
+    BILLING_READ = "billing:read"
+    COMPLIANCE_READ = "compliance:read"
 
 
 _VIEWER = frozenset(
@@ -57,6 +59,8 @@ ROLE_PERMISSIONS: dict[ApiRole, frozenset[Permission]] = {
             Permission.AUDIT_READ,
             Permission.SECURITY_ADMIN,
             Permission.IDENTITY_ADMIN,
+            Permission.BILLING_READ,
+            Permission.COMPLIANCE_READ,
         }
     ),
 }
