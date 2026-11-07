@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from hashlib import sha256
@@ -57,6 +58,7 @@ from art_sim.security.rate_limit import (
     RateLimitPolicy,
     UnlimitedRateLimiter,
 )
+from art_sim.security.revocation import RevocationScope, TokenRevocationStore
 from art_sim.security.sessions import SessionLifecycle, StatelessBearerSession
 from art_sim.worker.models import SimulationArtifacts
 from art_sim.worker.retry import TransientAdapterError
@@ -119,6 +121,7 @@ def create_app(
     exposure_service: ExposureService | None = None,
     entitlements: EntitlementService | None = None,
     compliance_service: ComplianceService | None = None,
+    token_revocations: TokenRevocationStore | None = None,
 ) -> FastAPI:
     """Compose the HTTP layer entirely from injected application services."""
     security = security_settings or SecuritySettings()
@@ -135,6 +138,11 @@ def create_app(
             or getattr(security_audit, "durability", None) is not AuditDurability.DURABLE
         ):
             raise ConfigurationError("Production requires a durable security audit sink")
+        if (
+            token_revocations is None
+            or getattr(token_revocations, "scope", None) is not RevocationScope.DISTRIBUTED
+        ):
+            raise ConfigurationError("Production requires a shared token revocation store")
     limiter = rate_limiter or UnlimitedRateLimiter()
     audit = security_audit or NullSecurityAuditSink()
     metrics = security_metrics or MetricsRegistry()
@@ -336,6 +344,16 @@ def create_app(
             metrics.increment("authentication_failure_total")
             await emit(request, SecurityEventType.AUTHENTICATION_FAILURE, "failed")
             raise HTTPException(status_code=401, detail="Authentication is required") from exc
+        # A logged-out token is refused even though its signature and expiry are still valid.
+        # A store failure raises (HTTP 503): fail closed rather than accept a possibly revoked token.
+        if (
+            token_revocations is not None
+            and identity.token_id is not None
+            and await token_revocations.is_revoked(identity.token_id)
+        ):
+            metrics.increment("authentication_failure_total")
+            await emit(request, SecurityEventType.AUTHENTICATION_FAILURE, "failed", identity)
+            raise HTTPException(status_code=401, detail="Authentication is required")
         metrics.increment("authentication_success_total")
         await emit(request, SecurityEventType.AUTHENTICATION_SUCCESS, "succeeded", identity)
         # Per-user budget, keyed by tenant + subject so it is independent of the network address
@@ -605,11 +623,18 @@ def create_app(
         run = await own_run(request, identity, run_id)
         if exposure_service is None:
             raise ResultNotAvailableError("Exposure analysis is not configured")
+        await limit(
+            request,
+            f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("analysis", security.analysis_requests_per_minute),
+        )
         if entitlements is not None:
             entitlements.require_feature(identity.organization_id, "choke_points")
             # Counted once per run: re-opening the tab replays the same event and is not charged.
             entitlements.consume(identity.organization_id, Metric.EXPOSURE_ANALYSIS, f"exposure:{run.run_id}")
-        return exposure_service.analyse(run.scenario_id)
+        # CPU-bound graph analysis: run it off the event loop so health checks and every other
+        # request keep being served while it computes.
+        return await asyncio.to_thread(exposure_service.analyse, run.scenario_id)
 
     @app.get("/api/v1/simulations/{run_id}/blast-radius", tags=["analysis"])
     async def blast_radius(request: Request, run_id: UUID, identity: Principal = Depends(require(Permission.BLAST_RADIUS_READ))) -> dict[str, object]:  # noqa: B008

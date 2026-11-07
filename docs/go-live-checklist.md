@@ -43,6 +43,13 @@ fencing across regions) and is tracked as a separate project, not as a missing s
 The human approval states `aprobado_santiago` / `aprobado_sistema` are decided by a person; no
 automation in this repository sets them.
 
+## Added 2026-11-07: identity hardening
+
+| # | Item | Why it needs the operator | Evidence |
+|---|---|---|---|
+| 14 | Set the production IdP's **access-token lifetime to at most `ART_OIDC_MAX_TOKEN_LIFETIME_SECONDS`** (default 3600 s) and issue the `platform_admin` role only to platform operators, inside `ART_PLATFORM_ORGANIZATION_ID` | only the IdP owner can configure it; a longer lifetime makes every login fail closed | a real login succeeds; a token with `exp - iat` above the cap is refused |
+| 15 | Confirm the Redis behind `ART_RATE_LIMIT_ENDPOINT` is shared by every replica (it now also holds revoked token ids) | topology is the operator's call | log in on one replica, log out, reuse the token against another replica: 401 |
+
 ## Added 2026-11-07: compliance evidence and billing
 
 | # | Item | Why it needs the operator | Evidence |

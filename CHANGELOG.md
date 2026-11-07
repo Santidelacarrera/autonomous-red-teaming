@@ -7,6 +7,21 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Security
+- **Logout did not revoke the token (audit B2).** Access tokens stayed valid until `exp` after logout. Logout
+  now records the token id (`jti`, or a SHA-256 fingerprint when absent) in a revocation store checked on every
+  authenticated request; production requires a shared store (new Redis adapter, an unreachable store answers 503).
+  The OIDC adapter also rejects tokens issued for longer than `ART_OIDC_MAX_TOKEN_LIFETIME_SECONDS` (default
+  3600). **Operational note:** an IdP issuing longer-lived access tokens must be reconfigured, or logins fail.
+  Verified against a real Redis 7 container as well as fakeredis.
+- **CPU-bound analysis ran on the event loop (audit B3).** The exposure analysis blocked every other request
+  while it computed. It now runs in a worker thread and has its own per-user budget
+  (`ART_ANALYSIS_REQUESTS_PER_MINUTE`, default 30). The new test measures event-loop gaps and fails if the
+  analysis is moved back onto the loop.
+- **Generated Kubernetes objects used a third party's domain (audit B1).** Labels/annotations used
+  `ctem.openai.com`. They now use `ctem.art-sim.invalid` (reserved TLD, one constant in
+  `remediation/annotations.py`). **Breaking for generated artifacts:** their content (and hash) changes, and a
+  NetworkPolicy generated earlier selects pods by the old label key, so workloads labelled for an old policy must
+  be relabelled when the new policy is applied. Runs already persisted keep their original artifacts.
 - **Compliance report readable by any tenant administrator (audit M2).** The report describes the platform
   (attestation owners and references), not a tenant. `compliance:read` moved from the tenant `admin` role to a
   new `platform_admin` role that is honoured only inside `ART_PLATFORM_ORGANIZATION_ID` (unset = nobody; a role

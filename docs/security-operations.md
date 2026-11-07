@@ -29,6 +29,16 @@
 - **Container default.** The image's default command is the fail-closed production entrypoint
   (`python -m art_sim.api.serve`); the development composition (forgeable bearer tokens) must be requested explicitly,
   as `docker-compose.yml` does. `tests/security/test_platform_role_and_container_defaults.py` guards this.
+- **Logout revokes the token on the server.** `POST /api/v1/logout` records the access token's id (`jti`, or a
+  SHA-256 fingerprint when the IdP issues none; never the token) in a revocation store, and every authenticated
+  request checks it, so a logged-out or stolen token stops working before `exp`. Production requires a *shared*
+  store (the Redis adapter reuses `ART_RATE_LIMIT_ENDPOINT`, key prefix `art-sim:revoked`); an unreachable store
+  answers 503 rather than accepting a possibly revoked token. Entries live `max token lifetime + clock skew`.
+- **Token lifetime cap.** Tokens whose `exp - iat` exceeds `ART_OIDC_MAX_TOKEN_LIFETIME_SECONDS` (default 3600,
+  range 60-86400) are rejected. **Configure the IdP's access-token lifetime at or below this value**, otherwise
+  every login fails; Keycloak's default (5 minutes) is well inside it.
+- **Expensive analysis.** The Choke Point / exposure analysis runs off the event loop and has its own per-user
+  budget `ART_ANALYSIS_REQUESTS_PER_MINUTE` (default 30; the UI requests it once per opened tab).
 - **Audit visibility is per tenant.** Every audit event records the caller's `organization_id`
   (none for unauthenticated or system events). `GET /api/v1/security/status` returns only the
   caller's own tenant's events; events without a tenant are shown to no tenant administrator.

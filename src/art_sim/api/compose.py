@@ -23,6 +23,7 @@ from art_sim.adapters.otlp_telemetry import OtlpTelemetrySink
 from art_sim.adapters.postgres_store import PostgresOperationalStore, create_coordinator_pool
 from art_sim.adapters.redis_rate_limiter import RedisRateLimiter
 from art_sim.adapters.redis_streams_broker import RedisStreamsBrokerTransport, RedisStreamsSettings
+from art_sim.adapters.redis_token_revocation import RedisTokenRevocationStore
 from art_sim.api.production import create_production_app
 from art_sim.domain.exceptions import ConfigurationError
 from art_sim.platform.config import (
@@ -83,6 +84,8 @@ async def build_production_app() -> FastAPI:
     )
     dispatcher = BrokerSimulationDispatcher(store, transport)
     rate_limiter = RedisRateLimiter.from_url(_required_env("ART_RATE_LIMIT_ENDPOINT"))
+    # Revoked tokens share the limiter's Redis (distinct key prefix): one dependency, visible to every replica.
+    token_revocations = RedisTokenRevocationStore.from_url(_required_env("ART_RATE_LIMIT_ENDPOINT"))
     telemetry = OtlpTelemetrySink.from_endpoint(
         _required_env("ART_OTLP_ENDPOINT"),
         # Optional: the collector's own health endpoint (e.g. the `health_check` extension,
@@ -99,6 +102,7 @@ async def build_production_app() -> FastAPI:
     return create_production_app(
         authenticator=authenticator,
         rate_limiter=rate_limiter,
+        token_revocations=token_revocations,
         security_audit=audit,
         secret_provider=secret_provider,
         store=store,
