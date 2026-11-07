@@ -16,5 +16,11 @@ main { min-width: 0; }.topbar { min-height: 94px; display: flex; align-items: ce
 .exposure-notes { margin: 0 0 16px; padding: 12px 16px 12px 32px; border: 1px solid #705426; border-radius: 8px; color: #d9b56b; font-size: 12px; }
 .exposure meter { width: 90px; vertical-align: middle; }
 .exposure details p { margin: 6px 0 0; color: #8ca0ad; font-size: 11px; line-height: 1.5; max-width: 520px; }
-.exposure caption { padding: 10px 20px; text-align: left; }
+.exposure-label { display: block; margin: 4px 0 8px; }
+.exposure table { min-width: 0; table-layout: auto; }
+.exposure th, .exposure td { padding: 10px 12px; vertical-align: top; }
+.exposure th:first-child, .exposure td:first-child { width: 1%; white-space: nowrap; }
+.exposure td strong { overflow-wrap: anywhere; }
+.exposure td:nth-child(2) { min-width: 150px; }
+.exposure td:last-child { min-width: 96px; }
 .exposure section ol, .exposure section ul { color: #bccbd3; font-size: 12px; line-height: 1.7; }

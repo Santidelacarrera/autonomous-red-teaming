@@ -189,6 +189,8 @@ def test_gateway_is_the_choke_point_with_evidence() -> None:
     assert "interrupts 2 of 2" in top.explanation and "100.0%" in top.explanation
     assert report.min_cut_labels == ("gateway",)
     assert report.greedy_plan[0].cumulative_risk_reduction == 1.0
+    # the plan never contradicts the ranking: same first pick when the evidence ties
+    assert report.greedy_plan[0].label == top.label
     # one app only covers half the routes: strictly worse than the gateway
     app = next(c for c in report.ranking if c.label == "app1")
     assert math.isclose(app.risk_reduction, 0.5) and app.alternative_routes_remaining == 1

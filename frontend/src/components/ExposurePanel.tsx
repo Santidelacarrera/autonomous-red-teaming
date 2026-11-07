@@ -32,8 +32,7 @@ export function ExposureView({ report }: { readonly report: ExposureReport }) {
       <div className="metric-card amber"><span>Single points of failure</span><strong>{report.single_points_of_failure.length}</strong><small>{report.single_points_of_failure.join(", ") || "none"}</small></div>
     </div>
     {report.notes.length > 0 ? <ul className="exposure-notes" aria-label="Analysis notes">{report.notes.map((note) => <li key={note}>{note}</li>)}</ul> : null}
-    {report.choke_points.length === 0 ? <p className="state">No choke points: no entry point reaches a protected target.</p> : <div className="table-wrap"><table>
-      <caption className="eyebrow">RANKED MITIGATIONS</caption>
+    {report.choke_points.length === 0 ? <p className="state">No choke points: no entry point reaches a protected target.</p> : <><span className="eyebrow exposure-label">RANKED MITIGATIONS</span><div className="table-wrap"><table aria-label="Ranked mitigations">
       <thead><tr><th>#</th><th>Mitigation</th><th>Routes cut</th><th>Risk reduction</th><th>Residual</th><th>Betweenness rank</th><th>Cost · time</th></tr></thead>
       <tbody>{report.choke_points.map((point) => <tr key={`${point.kind}:${point.label}`}>
         <td>{point.rank}</td>
@@ -44,7 +43,7 @@ export function ExposureView({ report }: { readonly report: ExposureReport }) {
         <td>{point.kind === "node" ? `#${point.betweenness_rank}` : "—"}</td>
         <td>{formatCost(point)}</td>
       </tr>)}</tbody>
-    </table></div>}
+    </table></div></>}
     {report.mitigation_plan.length > 0 ? <section aria-label="Mitigation plan"><span className="eyebrow">GREEDY MITIGATION PLAN</span><ol>{report.mitigation_plan.map((step) => <li key={step.label}>{step.label} — cumulative reduction {formatPercent(step.cumulative_risk_reduction)}, {step.routes_remaining} route(s) left</li>)}</ol></section> : null}
     {report.dangerous_trusts.length > 0 ? <section aria-label="Dangerous trust relationships"><span className="eyebrow">TRUST RELATIONSHIPS CROSSING ZONES</span><ul>{report.dangerous_trusts.map((t) => <li key={`${t.source}${t.target}${t.relationship}`}>{t.source} —{t.relationship}→ {t.target}</li>)}</ul></section> : null}
   </div>;

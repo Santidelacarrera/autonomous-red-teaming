@@ -41,6 +41,11 @@ All notable changes to this project are documented here. The format is based on
   `latest` ranges replaced by caret ranges pinned to the audited versions.
 
 ### Fixed
+- **The Choke points tab was only checked by unit tests; a real browser pass found two defects.**
+  The mitigation table overflowed and hid the "Betweenness rank" and "Cost · time" columns (a
+  `<caption>` stretched the first column), and the greedy plan broke ties by label alone, so it could
+  start with a relationship while the ranking's best single fix was an asset. The plan now uses the
+  ranking's tie-break (gain, known cost, asset before relationship, label).
 - **The OIDC adapter rejected every token a genuine IdP issues.** It required the `nbf` claim, which
   RFC 9068 access tokens do not carry and Keycloak omits. Found by the new suite that runs the
   adapter against a real Keycloak over TLS (`deploy/dev-idp/`, `tests/integration/test_oidc_keycloak.py`,

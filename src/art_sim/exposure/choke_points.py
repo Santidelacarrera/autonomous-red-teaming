@@ -347,23 +347,31 @@ class ChokePointEngine:
         plan: list[MitigationStep] = []
         covered = 0.0
         for _ in range(steps):
-            best: tuple[float, str, Candidate, set[int]] | None = None
+            best: tuple[tuple[object, ...], float, str, Candidate, set[int]] | None = None
             for c in candidates:
                 hits = {i for i in alive if self._hits(c, routes[i])}
                 gain = sum(mass[i] for i in hits)
                 if gain <= 0:
                     continue
-                key = (gain, self._label(graph, c))
-                if best is None or (-key[0], key[1]) < (-best[0], best[1]):
-                    best = (gain, key[1], c, hits)
+                label = self._label(graph, c)
+                # Same tie-break as the ranking, so the plan never contradicts it:
+                # larger gain, known/cheaper cost, asset before relationship, label.
+                key = (
+                    -round(gain, 9),
+                    self._cost_key(self._catalog.estimate(c)),
+                    c.kind is CandidateKind.EDGE,
+                    label,
+                )
+                if best is None or key < best[0]:
+                    best = (key, gain, label, c, hits)
             if best is None:
                 break
-            alive -= best[3]
-            covered += best[0]
+            alive -= best[4]
+            covered += best[1]
             plan.append(
                 MitigationStep(
-                    candidate=best[2],
-                    label=best[1],
+                    candidate=best[3],
+                    label=best[2],
                     cumulative_risk_reduction=covered / total_mass if total_mass else 0.0,
                     routes_remaining=len(alive),
                 )
