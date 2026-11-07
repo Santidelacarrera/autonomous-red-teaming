@@ -84,3 +84,17 @@ The previous Python 3.12.12/Bookworm base produced 16 Critical and 124 High matc
 comparative migration to the current digest-pinned Python 3.13.18/Trixie base eliminated
 all Critical matches and reduced High matches to 50. The remaining findings have not been
 accepted or suppressed, so supply-chain promotion remains blocked.
+
+## While the repository is private
+
+GitHub offers two of these controls only on public repositories (or with GitHub Advanced Security / Enterprise
+Cloud). The workflows detect it with `github.event.repository.private` instead of failing:
+
+| Control | Public repository | Private repository |
+|---|---|---|
+| Build-provenance attestation of the release artifacts and the container image (`attest-release`, `attest-container`) | runs | **skipped: no attestation is produced**, so `verify-container-provenance` is skipped too |
+| CodeQL analysis | runs and uploads to code scanning (Security tab) | runs; the SARIF is kept as the workflow artifact `codeql-sarif-<language>` (30 days) instead of being uploaded |
+
+A skipped job is not a pass: while the repository is private there is **no signed provenance** for the image, and
+the CodeQL findings are not visible in the Security tab. Making the repository public (or enabling Advanced
+Security) turns both back on with no workflow change.

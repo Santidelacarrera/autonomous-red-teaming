@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Security
+- **CI failed on a private repository for reasons unrelated to the code.** Build-provenance attestations and
+  the code-scanning SARIF upload exist only for public repositories (or with Advanced Security), so
+  `attest-release`, `attest-container` and both `Analyze` jobs failed with "Feature not available" / "Code scanning
+  is not enabled". The attestation jobs now run only when `github.event.repository.private == false` (skipped, not
+  green, while private), and CodeQL still analyses but keeps the SARIF as a workflow artifact instead of
+  uploading it. Nothing was removed: making the repository public re-enables both with no change. While private
+  there is **no signed provenance** (`docs/supply-chain.md`).
 - **Logout did not revoke the token (audit B2).** Access tokens stayed valid until `exp` after logout. Logout
   now records the token id (`jti`, or a SHA-256 fingerprint when absent) in a revocation store checked on every
   authenticated request; production requires a shared store (new Redis adapter, an unreachable store answers 503).

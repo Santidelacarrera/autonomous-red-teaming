@@ -196,7 +196,11 @@ jobs:
             dist/SHA256SUMS
 
   attest-release:
-    if: github.event_name == 'push'
+    # Build-provenance attestations are only available on public repositories (or with GitHub
+    # Enterprise Cloud); on a private user-owned repository the API answers "Feature not available".
+    # The job therefore runs only when the repository is public. It is NOT silently green while
+    # private: the job shows as skipped and docs/supply-chain.md says no attestation exists then.
+    if: github.event_name == 'push' && github.event.repository.private == false
     needs: validate
     runs-on: ubuntu-latest
     permissions:
@@ -292,7 +296,11 @@ jobs:
     # own minimal permission grant, that attests provenance for the exact digest `container`
     # pushed — it does not re-build the image, so the attestation is bound to the artifact
     # that was actually scanned and pushed, not to a second, possibly-different build.
-    if: github.event_name == 'push'
+    # Build-provenance attestations are only available on public repositories (or with GitHub
+    # Enterprise Cloud); on a private user-owned repository the API answers "Feature not available".
+    # The job therefore runs only when the repository is public. It is NOT silently green while
+    # private: the job shows as skipped and docs/supply-chain.md says no attestation exists then.
+    if: github.event_name == 'push' && github.event.repository.private == false
     needs: container
     runs-on: ubuntu-latest
     permissions:
