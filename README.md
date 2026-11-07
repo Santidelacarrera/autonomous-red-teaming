@@ -49,6 +49,15 @@ See [docs/demo.md](docs/demo.md), [docs/reproducibility.md](docs/reproducibility
 [docs/integrations.md](docs/integrations.md) (what is verified against real services, and what is
 explicitly still pending).
 
+### Exposure analysis, Choke Points and business impact (offline engines)
+
+`art_sim.exposure`, `art_sim.intel` and `art_sim.finops` turn the modelled topology into ranked,
+explainable decisions: which single fix interrupts the most attack routes to the crown jewels, how
+much risk remains via alternative routes, and what that means in money - using only measured,
+projected or operator-supplied figures (anything else is reported as unknown). Methodology,
+formulas and an honest status table: [docs/ctem-engine.md](docs/ctem-engine.md). These engines are
+not yet exposed through the REST API or the dashboard.
+
 ### Breach-and-attack simulation (lab only, written authorization required)
 
 *Nexus Security & AI Lab.* 34 reproducible attacks in 10 scenarios (tenant isolation, injection,

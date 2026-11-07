@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **CTEM analytical core** ([docs/ctem-engine.md](docs/ctem-engine.md)), pure Python and offline:
+  - `art_sim.exposure`: weighted exposure graph (ease index, not a probability), Dijkstra/BFS,
+    Brandes betweenness, degree/closeness, Dinic min-cut, CNM communities, replacement-path
+    critical paths, single points of failure, bounded route enumeration, a **Choke Point engine**
+    (route-mass risk reduction, residual risk, alternative routes, greedy plan, what-if simulation,
+    betweenness reported but never used alone). Mitigation cost/time are never invented.
+  - `art_sim.intel`: strict CISA KEV / EPSS parsers, DETECTED/CONFIRMED/INFERRED finding status,
+    configurable explainable prioritisation (missing factors excluded, not assumed), and an ATT&CK
+    coverage matrix that requires recorded evaluation evidence.
+  - `art_sim.finops`: Kubecost allocation parser, MEASURED/PROJECTED/ESTIMATED cost kinds,
+    attribution that cannot double-count shared spend, and a business-impact statement where every
+    unknown prints as "no disponible". Kubecost is fixture-verified only.
+  - 47 new unit tests (hand-computed centrality values, min-cut, bypass and betweenness-vs-reduction
+    scenarios, exact cost conservation).
+
 ### Security
 - **Database-enforced tenant isolation (closes `DS-RLS-POSTURE`).** Migration `0003` adds a real
   `organization_id` column and forced row-level security with a policy on all seven operational
