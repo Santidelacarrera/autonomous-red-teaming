@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Security
+- **The Helm chart could not start the API (found by comparing it with the application, not by linting).**
+  The production composition requires 10 variables the chart never set (`ART_BROKER_ENDPOINT`, `ART_BROKER_QUEUE`,
+  `ART_TLS_TERMINATED_UPSTREAM`, `ART_TRUSTED_PROXY_HOPS` and the six `*_RETENTION_DAYS`), so every pod would have
+  failed its configuration check. `helm lint` and `helm template` pass on such a chart. The chart now sets them
+  (retention values are the documented starting points and still need operator sign-off) and
+  `tests/unit/test_helm_required_env.py` fails if the application gains a requirement the chart or
+  `docker-compose.prod.yml` does not provide.
 - **CI failed on a private repository for reasons unrelated to the code.** Build-provenance attestations and
   the code-scanning SARIF upload exist only for public repositories (or with Advanced Security), so
   `attest-release`, `attest-container` and both `Analyze` jobs failed with "Feature not available" / "Code scanning
