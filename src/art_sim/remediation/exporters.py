@@ -6,6 +6,7 @@ import json
 from abc import ABC, abstractmethod
 
 from art_sim.domain.exceptions import RemediationExportError
+from art_sim.remediation.annotations import ANNOTATION_DOMAIN
 from art_sim.remediation.models import ExportedRemediation, ExportFormat, NormalizedRemediation
 
 
@@ -129,7 +130,7 @@ class GatekeeperExporter(RemediationExporter):
                 "      rego: |",
                 "        package ctem.gatekeeper",
                 "        violation[{\"msg\": msg}] {",
-                f"          input.review.object.metadata.labels[\"ctem.openai.com/relation\"] == \"{remediation.relationship_type.value}\"",
+                f"          input.review.object.metadata.labels[\"{ANNOTATION_DOMAIN}/relation\"] == \"{remediation.relationship_type.value}\"",
                 f"          msg := \"{remediation.action.value} required\"",
                 "        }",
                 "",

@@ -49,6 +49,32 @@ config:
   ART_RATE_LIMIT_PROVIDER: "redis"
   ART_RATE_LIMIT_ENDPOINT: "rediss://redis:6379/0"
   ART_OTLP_ENDPOINT: "http://otel-collector:4318"
+  # Required by the production composition: without every key below the API refuses to start
+  # (tests/unit/test_helm_required_env.py compares this list with the application's required
+  # variables, so a new requirement cannot silently miss the chart again).
+  ART_BROKER_ENDPOINT: "rediss://redis:6379"
+  ART_BROKER_QUEUE: "art-sim"
+  # The service never terminates TLS itself; the ingress/edge does, and it appends to X-Forwarded-For.
+  # ART_TRUSTED_PROXY_HOPS is how many such proxies sit in front (the rate limiter takes the client
+  # address from that many entries from the right of X-Forwarded-For; see docs/tls-edge.md).
+  ART_TLS_TERMINATED_UPSTREAM: "true"
+  ART_TRUSTED_PROXY_HOPS: "1"
+  # Retention windows, in days. These are POLICY: the values below match docs/data-retention.md and
+  # docker-compose.prod.yml as safe starting points, and must be reviewed and signed off by the
+  # operator (go-live checklist item 8).
+  ART_AUDIT_RETENTION_DAYS: "365"
+  ART_SIMULATION_RETENTION_DAYS: "90"
+  ART_RESULT_RETENTION_DAYS: "90"
+  ART_CHECKPOINT_RETENTION_DAYS: "30"
+  ART_DEAD_LETTER_RETENTION_DAYS: "30"
+  ART_TELEMETRY_RETENTION_DAYS: "30"
+  # Optional hardening knobs (defaults shown).
+  # ART_USER_REQUESTS_PER_MINUTE: "120"
+  # ART_ANALYSIS_REQUESTS_PER_MINUTE: "30"
+  # Reject access tokens issued for longer than this; keep the IdP access-token lifetime at or below it.
+  # ART_OIDC_MAX_TOKEN_LIFETIME_SECONDS: "3600"
+  # Organization whose platform_admin may read platform-level reports. Unset = nobody can.
+  # ART_PLATFORM_ORGANIZATION_ID: "platform"
 
 # Secret names resolved from the mounted secret volume (one file per name).
 secrets:

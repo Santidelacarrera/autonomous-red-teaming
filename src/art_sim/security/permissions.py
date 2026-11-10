@@ -26,6 +26,8 @@ class Permission(StrEnum):
     AUDIT_READ = "audit:read"
     SECURITY_ADMIN = "security:admin"
     IDENTITY_ADMIN = "identity:admin"
+    BILLING_READ = "billing:read"
+    COMPLIANCE_READ = "compliance:read"
 
 
 _VIEWER = frozenset(
@@ -57,8 +59,12 @@ ROLE_PERMISSIONS: dict[ApiRole, frozenset[Permission]] = {
             Permission.AUDIT_READ,
             Permission.SECURITY_ADMIN,
             Permission.IDENTITY_ADMIN,
+            Permission.BILLING_READ,
         }
     ),
+    # Platform-level capability only: it grants no tenant data beyond what its own organization holds
+    # (every run route is still mediated by organization).
+    ApiRole.PLATFORM_ADMIN: frozenset({Permission.SIMULATION_READ, Permission.COMPLIANCE_READ}),
 }
 
 

@@ -21,7 +21,7 @@ from pydantic import SecretStr
 from art_sim.api.app import create_app
 from art_sim.api.production import create_production_app
 from art_sim.api.services import ApprovalService, ScenarioCatalog, SimulationService
-from art_sim.domain.exceptions import ConfigurationError
+from art_sim.domain.exceptions import AuthenticationError, ConfigurationError
 from art_sim.observability.sink import (
     MetricEvent,
     TelemetryCapability,
@@ -54,6 +54,7 @@ from art_sim.security.rate_limit import (
     RateLimiterScope,
     RateLimitPolicy,
 )
+from art_sim.security.revocation import InMemoryTokenRevocationStore, RevocationScope
 from art_sim.security.secrets import (
     EnvironmentSecretProvider,
     SecretManagerProvider,
@@ -386,6 +387,10 @@ class _DistributedDispatcher:
         return None
 
 
+class _DistributedRevocations(InMemoryTokenRevocationStore):
+    scope: ClassVar[RevocationScope] = RevocationScope.DISTRIBUTED
+
+
 class _ProcessDispatcher:
     deployment_scope: ClassVar[DispatcherScope] = DispatcherScope.PROCESS
 
@@ -406,8 +411,11 @@ class _DurableAudit:
     async def append(self, event: SecurityAuditEvent) -> None:
         self.events.append(event)
 
-    async def recent(self, limit: int = 50) -> tuple[SecurityAuditEvent, ...]:
-        return tuple(reversed(self.events[-limit:]))
+    async def recent(
+        self, limit: int = 50, *, organization_id: str | None = None
+    ) -> tuple[SecurityAuditEvent, ...]:
+        events = [e for e in self.events if organization_id in (None, e.organization_id)]
+        return tuple(reversed(events[-limit:]))
 
     async def health_check(self) -> None:
         return None
@@ -681,6 +689,7 @@ def test_valid_production_composition_is_created(tmp_path: Path) -> None:
         store=_ServerStore(tmp_path / "production.sqlite3"),
         dispatcher=_DistributedDispatcher(),
         telemetry=_ExternalTelemetry(),
+        token_revocations=_DistributedRevocations(),
         security_settings=_production_settings(issuer),
         operational_settings=_operational_settings(tmp_path),
         dependency_settings=_dependency_settings(),
@@ -701,6 +710,7 @@ def test_production_startup_rejects_invalid_approval_secret(tmp_path: Path) -> N
         store=_ServerStore(tmp_path / "production.sqlite3"),
         dispatcher=_DistributedDispatcher(),
         telemetry=_ExternalTelemetry(),
+        token_revocations=_DistributedRevocations(),
         security_settings=_production_settings(issuer),
         operational_settings=_operational_settings(tmp_path),
         dependency_settings=_dependency_settings(),
@@ -754,3 +764,51 @@ async def test_rate_limit_returns_429_and_retry_after(tmp_path: Path) -> None:
     )
     assert response.status_code == 429
     assert int(response.headers["Retry-After"]) >= 1
+
+
+# ---------------------------------------------------------------- audit B2: lifetime cap, revocation
+async def test_token_lifetime_above_the_configured_cap_is_rejected() -> None:
+    issuer = _Issuer()
+    provider = issuer.provider()  # default cap: 3600 s
+    now = datetime.now(UTC)
+    ok = issuer.token(overrides={"iat": now, "exp": now + timedelta(minutes=59)})
+    assert (await provider.validate_token(ok)).subject == "oidc-user"
+    too_long = issuer.token(overrides={"iat": now, "exp": now + timedelta(hours=2)})
+    with pytest.raises(AuthenticationError):
+        await provider.validate_token(too_long)
+    custom = issuer.provider(issuer.settings().model_copy(update={"max_token_lifetime_seconds": 120}))
+    with pytest.raises(AuthenticationError):
+        await custom.validate_token(issuer.token(overrides={"iat": now, "exp": now + timedelta(minutes=5)}))
+
+
+async def test_token_id_is_the_jti_or_a_fingerprint_never_the_token() -> None:
+    issuer = _Issuer()
+    provider = issuer.provider()
+    with_jti = await provider.validate_token(issuer.token(overrides={"jti": "abc-123"}))
+    assert with_jti.token_id == "abc-123"
+    token = issuer.token()  # no jti
+    fingerprint = (await provider.validate_token(token)).token_id
+    assert fingerprint is not None and fingerprint.startswith("sha256:") and len(fingerprint) == 71
+    assert token not in fingerprint
+    assert (await provider.validate_token(token)).token_id == fingerprint  # stable per token
+    assert (await provider.validate_token(issuer.token(overrides={"sub": "other"}))).token_id != fingerprint
+
+
+def test_production_rejects_a_missing_or_process_local_revocation_store(tmp_path: Path) -> None:
+    issuer = _Issuer()
+    for store in (None, InMemoryTokenRevocationStore()):
+        with pytest.raises(ConfigurationError, match="shared token revocation store"):
+            create_production_app(
+                authenticator=issuer.provider(),
+                rate_limiter=_DistributedLimiter(),
+                security_audit=_DurableAudit(),
+                secret_provider=_SecretProvider(),
+                store=_ServerStore(tmp_path / "production.sqlite3"),
+                dispatcher=_DistributedDispatcher(),
+                telemetry=_ExternalTelemetry(),
+                token_revocations=store,
+                security_settings=_production_settings(issuer),
+                operational_settings=_operational_settings(tmp_path),
+                dependency_settings=_dependency_settings(),
+                scenario_ids=("shadow-demo",),
+            )

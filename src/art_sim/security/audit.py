@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from art_sim.security.identity import ORGANIZATION_ID_PATTERN
 from art_sim.security.redaction import redact_security_text
 
 
@@ -80,6 +81,9 @@ class SecurityAuditEvent(BaseModel):
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
     event_type: SecurityEventType
     subject: str | None = Field(default=None, max_length=128)
+    # Tenant of the authenticated caller. ``None`` means the event has no tenant (unauthenticated or
+    # system events) and is therefore never shown to any tenant administrator.
+    organization_id: str | None = Field(default=None, pattern=ORGANIZATION_ID_PATTERN)
     issuer: str | None = Field(default=None, max_length=512)
     request_id: str = Field(min_length=1, max_length=64)
     run_id: UUID | None = None
@@ -101,7 +105,11 @@ class SecurityAuditSink(Protocol):
 
     async def append(self, event: SecurityAuditEvent) -> None: ...
 
-    async def recent(self, limit: int = 50) -> tuple[SecurityAuditEvent, ...]: ...
+    async def recent(
+        self, limit: int = 50, *, organization_id: str | None = None
+    ) -> tuple[SecurityAuditEvent, ...]:
+        """Newest-first events; with ``organization_id`` only that tenant's events (never others')."""
+        ...
 
 
 class DurableSecurityAuditSink(SecurityAuditSink, Protocol):
@@ -139,12 +147,19 @@ class InMemorySecurityAuditSink:
             if len(self._events) > self._capacity:
                 del self._events[: len(self._events) - self._capacity]
 
-    async def recent(self, limit: int = 50) -> tuple[SecurityAuditEvent, ...]:
-        """Return a newest-first immutable snapshot."""
+    async def recent(
+        self, limit: int = 50, *, organization_id: str | None = None
+    ) -> tuple[SecurityAuditEvent, ...]:
+        """Return a newest-first immutable snapshot, optionally restricted to one tenant."""
         if not 1 <= limit <= 200:
             raise ValueError("Audit limit must be 1..200")
         async with self._lock:
-            return tuple(reversed(self._events[-limit:]))
+            events = (
+                self._events
+                if organization_id is None
+                else [e for e in self._events if e.organization_id == organization_id]
+            )
+            return tuple(reversed(events[-limit:]))
 
 
 class NullSecurityAuditSink:
@@ -155,6 +170,8 @@ class NullSecurityAuditSink:
     async def append(self, event: SecurityAuditEvent) -> None:
         del event
 
-    async def recent(self, limit: int = 50) -> tuple[SecurityAuditEvent, ...]:
-        del limit
+    async def recent(
+        self, limit: int = 50, *, organization_id: str | None = None
+    ) -> tuple[SecurityAuditEvent, ...]:
+        del limit, organization_id
         return ()

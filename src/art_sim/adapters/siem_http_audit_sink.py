@@ -112,9 +112,11 @@ class SiemForwardAuditSink:
                 pass
             self._queue.put_nowait(event)
 
-    async def recent(self, limit: int = 50) -> tuple[SecurityAuditEvent, ...]:
+    async def recent(
+        self, limit: int = 50, *, organization_id: str | None = None
+    ) -> tuple[SecurityAuditEvent, ...]:
         """Delegate to the durable sink, the system of record for prior events."""
-        return await self._durable.recent(limit)
+        return await self._durable.recent(limit, organization_id=organization_id)
 
     async def _run_forwarder(self) -> None:
         while True:

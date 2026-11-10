@@ -49,6 +49,16 @@ See [docs/demo.md](docs/demo.md), [docs/reproducibility.md](docs/reproducibility
 [docs/integrations.md](docs/integrations.md) (what is verified against real services, and what is
 explicitly still pending).
 
+### Exposure analysis, Choke Points and business impact (offline engines)
+
+`art_sim.exposure`, `art_sim.intel` and `art_sim.finops` turn the modelled topology into ranked,
+explainable decisions: which single fix interrupts the most attack routes to the crown jewels, how
+much risk remains via alternative routes, and what that means in money - using only measured,
+projected or operator-supplied figures (anything else is reported as unknown). Methodology,
+formulas and an honest status table: [docs/ctem-engine.md](docs/ctem-engine.md). The Choke Point analysis is exposed at
+`GET /api/v1/simulations/{run_id}/exposure` (tenant-scoped, over the run's Shadow topology); the
+intel and FinOps engines are not yet exposed through the API or the dashboard.
+
 ### Breach-and-attack simulation (lab only, written authorization required)
 
 *Nexus Security & AI Lab.* 34 reproducible attacks in 10 scenarios (tenant isolation, injection,
@@ -285,6 +295,9 @@ data is limited to the controlled scenario catalog and persisted run identifiers
 | POST | `/api/v1/simulations/{run_id}/cancel` | Cooperative cancellation | `simulation:cancel`; non-terminal run |
 | GET | `/api/v1/simulations/{run_id}/risk` | Risk evidence | `risk:read`; result available |
 | GET | `/api/v1/simulations/{run_id}/attack-paths` | Simulated paths | `attack_path:read`; result available |
+| GET | `/api/v1/billing/usage` | Plan, usage per billing period, non-binding invoice preview | `billing:read` (admin); own organization only |
+| GET | `/api/v1/compliance/report` | SOC 2 / ISO 27001 / NIST CSF / CIS control-evidence report | `compliance:read` (admin) |
+| GET | `/api/v1/simulations/{run_id}/exposure` | Choke Points, min-cut, single points of failure | `attack_path:read`; tenant-scoped |
 | GET | `/api/v1/simulations/{run_id}/blast-radius` | Simulated impact | `blast_radius:read`; result available |
 | GET | `/api/v1/simulations/{run_id}/remediations` | Review-only candidates | `remediation:read`; result available |
 | GET | `/api/v1/simulations/{run_id}/review` | Countermeasure, digest and simulated before/after evidence | `remediation:read`; persisted review available |
@@ -534,8 +547,13 @@ docker run --rm --read-only `
   --tmpfs /app/var:rw,noexec,nosuid,nodev,size=64m,uid=10001,gid=10001 `
   --cap-drop ALL --security-opt no-new-privileges:true `
   --pids-limit 128 --memory 512m --cpus 1 `
-  -p 127.0.0.1:8080:8080 art-sim:local
+  -e ART_ENV=development -p 127.0.0.1:8080:8080 art-sim:local `
+  uvicorn art_sim.api.main:app --host 0.0.0.0 --port 8080
 ```
+
+The image's default command is the fail-closed production entrypoint (`python -m art_sim.api.serve`), which
+refuses to start without a complete production configuration. The development composition, whose
+`Bearer development:<role>:<subject>` tokens are forgeable by design, must be requested explicitly as above.
 
 The multi-stage image installs the runtime lock only, runs as UID/GID 10001, excludes
 `.env`, defines `/health`, and uses `SIGTERM`. Python 3.13.18/Trixie is pinned by immutable

@@ -10,6 +10,8 @@ services:
     build:
       context: .
     image: art-sim:local
+    # Explicit development composition (the image default is the fail-closed production entrypoint).
+    command: ["uvicorn", "art_sim.api.main:app", "--host", "0.0.0.0", "--port", "8080"]
     environment:
       ART_ENV: development
       ART_RATE_LIMIT_ENABLED: "true"

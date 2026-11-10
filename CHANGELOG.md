@@ -7,6 +7,110 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Security
+- **The Helm chart could not start the API (found by comparing it with the application, not by linting).**
+  The production composition requires 10 variables the chart never set (`ART_BROKER_ENDPOINT`, `ART_BROKER_QUEUE`,
+  `ART_TLS_TERMINATED_UPSTREAM`, `ART_TRUSTED_PROXY_HOPS` and the six `*_RETENTION_DAYS`), so every pod would have
+  failed its configuration check. `helm lint` and `helm template` pass on such a chart. The chart now sets them
+  (retention values are the documented starting points and still need operator sign-off) and
+  `tests/unit/test_helm_required_env.py` fails if the application gains a requirement the chart or
+  `docker-compose.prod.yml` does not provide.
+- **CI failed on a private repository for reasons unrelated to the code.** Build-provenance attestations and
+  the code-scanning SARIF upload exist only for public repositories (or with Advanced Security), so
+  `attest-release`, `attest-container` and both `Analyze` jobs failed with "Feature not available" / "Code scanning
+  is not enabled". The attestation jobs now run only when `github.event.repository.private == false` (skipped, not
+  green, while private), and CodeQL still analyses but keeps the SARIF as a workflow artifact instead of
+  uploading it. Nothing was removed: making the repository public re-enables both with no change. While private
+  there is **no signed provenance** (`docs/supply-chain.md`).
+- **Logout did not revoke the token (audit B2).** Access tokens stayed valid until `exp` after logout. Logout
+  now records the token id (`jti`, or a SHA-256 fingerprint when absent) in a revocation store checked on every
+  authenticated request; production requires a shared store (new Redis adapter, an unreachable store answers 503).
+  The OIDC adapter also rejects tokens issued for longer than `ART_OIDC_MAX_TOKEN_LIFETIME_SECONDS` (default
+  3600). **Operational note:** an IdP issuing longer-lived access tokens must be reconfigured, or logins fail.
+  Verified against a real Redis 7 container as well as fakeredis.
+- **CPU-bound analysis ran on the event loop (audit B3).** The exposure analysis blocked every other request
+  while it computed. It now runs in a worker thread and has its own per-user budget
+  (`ART_ANALYSIS_REQUESTS_PER_MINUTE`, default 30). The new test measures event-loop gaps and fails if the
+  analysis is moved back onto the loop.
+- **Generated Kubernetes objects used a third party's domain (audit B1).** Labels/annotations used
+  `ctem.openai.com`. They now use `ctem.art-sim.invalid` (reserved TLD, one constant in
+  `remediation/annotations.py`). **Breaking for generated artifacts:** their content (and hash) changes, and a
+  NetworkPolicy generated earlier selects pods by the old label key, so workloads labelled for an old policy must
+  be relabelled when the new policy is applied. Runs already persisted keep their original artifacts.
+- **Compliance report readable by any tenant administrator (audit M2).** The report describes the platform
+  (attestation owners and references), not a tenant. `compliance:read` moved from the tenant `admin` role to a
+  new `platform_admin` role that is honoured only inside `ART_PLATFORM_ORGANIZATION_ID` (unset = nobody; a role
+  claim in another organization is refused and audited). `compliance_report` is no longer a plan feature.
+- **The image started the development composition by default (audit M1).** The Dockerfile `CMD` was
+  `uvicorn art_sim.api.main:app`, whose `Bearer development:admin:x` tokens are forgeable. It is now the
+  fail-closed production entrypoint; docker-compose.yml, the README `docker run` and `scripts/reproduce.sh`
+  request the development composition explicitly. A test guards the Dockerfile, Compose and Helm commands.
+  Verified on a freshly built image: started with no override it exits 1 with a configuration error; with the
+  explicit development command it runs hardened (read-only, no capabilities) and answers 401 anonymously.
+- **Cross-tenant disclosure in the admin security view (audit A1).** `GET /api/v1/security/status`
+  returned the recent security events of *all* tenants (subjects, run ids) to any organization's
+  administrator, because audit events carried no tenant. Events now record `organization_id` and
+  every sink (`InMemory`, JSONL, SIEM-forwarding) filters by it; the JSONL read scans the whole log so
+  a noisy neighbour cannot push a quiet tenant's events out. Unauthenticated/system events have no
+  tenant and are shown to no tenant. Old log lines still parse and the hash chain still verifies.
+- **Per-address rate limiting was keyed on the proxy (audit A2).** `ART_TRUSTED_PROXY_HOPS` was
+  validated but never used, so behind an ingress every user shared one per-address bucket (60/min):
+  one noisy client could lock out all others. The limiter now uses the N-th `X-Forwarded-For` entry
+  from the right (forged left entries ignored, peer fallback when the header is absent or malformed)
+  and a new per-user budget (`ART_USER_REQUESTS_PER_MINUTE`, default 120, keyed by tenant + subject)
+  no longer depends on the address. Reverting either fix makes the new tests fail.
+
+### Added
+- **Hypothetical launch plans and pricing mechanics** (`art_sim.billing.examples`, not loaded by default):
+  Starter / Team (299 / 499 USD per month, -20% annual) and a per-asset Enterprise plan with volume tiers
+  (30 / 25 / 20 USD per asset-year). New: annual billing interval, negotiated per-subscription discount,
+  volume asset tiers, `assets_monitored` gauge (unknown until a connector reports it), invoice preview with
+  its arithmetic, and API feature gating (`402 FEATURE_NOT_IN_PLAN` for Choke points / compliance report).
+  Admin Governance page shows the basis, interval and "not measured". Prices are a hypothesis from the
+  benchmark below, to be validated with real prospects.
+- **Pricing benchmark** ([docs/pricing-benchmark.md](docs/pricing-benchmark.md)): sourced market research on what
+  Tenable, Rapid7, Pentera, BAS vendors, XM Cyber, Intruder and Kubecost charge, with confidence levels
+  (most vendors publish no list price) and the gaps it exposes in the billing model. No prices were
+  added to the code.
+- **Compliance evidence and SaaS metering** ([docs/compliance-and-billing.md](docs/compliance-and-billing.md)):
+  - `art_sim.compliance`: 56 controls across SOC 2, ISO 27001:2022, NIST CSF 2.0 and CIS v8 mapped to
+    17 platform capabilities. Statuses are evidence availability (`evidence_available`,
+    `partial_evidence`, `no_evidence`, `out_of_platform_scope`), never "compliant". Artifacts are
+    checked on disk (SHA-256); production facts need dated, owned, non-stale operator attestations;
+    test evidence is disclosed as "exists, not proven run" unless CI results are supplied. Gaps such
+    as encryption at rest are reported, not hidden.
+  - `art_sim.billing`: operator-defined plans (no prices shipped; unknown price is unknown, not zero),
+    per-period hard quotas, idempotent per-tenant usage ledger, fail-closed entitlements, `402
+    QUOTA_EXCEEDED`, non-binding invoice preview. No payment provider; the ledger is in-memory
+    (`ledger_durable: false`) and production composition leaves billing unconfigured.
+  - Command Center: admin-only **Governance** page (framework selector, evidence status counts with the
+    disclaimers always visible, per-control gaps, plan/period/usage and the invoice preview showing
+    "not configured" for an unpriced plan). Verified in a real browser against the running API.
+  - `GET /api/v1/compliance/report` and `GET /api/v1/billing/usage` (admin-only, new permissions
+    `compliance:read` / `billing:read`); simulation create/batch and exposure analysis are metered when
+    billing is configured. 30 new tests.
+- **CTEM analytical core** ([docs/ctem-engine.md](docs/ctem-engine.md)), pure Python and offline:
+  - `art_sim.exposure`: weighted exposure graph (ease index, not a probability), Dijkstra/BFS,
+    Brandes betweenness, degree/closeness, Dinic min-cut, CNM communities, replacement-path
+    critical paths, single points of failure, bounded route enumeration, a **Choke Point engine**
+    (route-mass risk reduction, residual risk, alternative routes, greedy plan, what-if simulation,
+    betweenness reported but never used alone). Mitigation cost/time are never invented.
+  - `art_sim.intel`: strict CISA KEV / EPSS parsers, DETECTED/CONFIRMED/INFERRED finding status,
+    configurable explainable prioritisation (missing factors excluded, not assumed), and an ATT&CK
+    coverage matrix that requires recorded evaluation evidence.
+  - `art_sim.finops`: Kubecost allocation parser, MEASURED/PROJECTED/ESTIMATED cost kinds,
+    attribution that cannot double-count shared spend, and a business-impact statement where every
+    unknown prints as "no disponible". Kubecost is fixture-verified only.
+  - `GET /api/v1/simulations/{run_id}/exposure`: Choke Points, minimum cut, single points of failure
+    and dangerous trusts for the run's Shadow topology, through the same organization-scoped
+    mediation as every run route (cross-tenant -> 404, indistinguishable from unknown).
+  - Command Center: new **Choke points** tab on the run detail page (ranked mitigations with risk
+    reduction, residual risk, alternative routes, betweenness rank beside the real reduction,
+    minimum cut, single points of failure, greedy plan). Unknown cost/time render as "not available",
+    never as zero; the data source and methodology are always shown.
+  - 51 new unit tests (hand-computed centrality values, min-cut, bypass and betweenness-vs-reduction
+    scenarios, exact cost conservation).
+
+### Security
 - **Database-enforced tenant isolation (closes `DS-RLS-POSTURE`).** Migration `0003` adds a real
   `organization_id` column and forced row-level security with a policy on all seven operational
   tables; an unscoped connection with the application's own credentials now sees zero rows and
@@ -18,6 +122,11 @@ All notable changes to this project are documented here. The format is based on
   `latest` ranges replaced by caret ranges pinned to the audited versions.
 
 ### Fixed
+- **The Choke points tab was only checked by unit tests; a real browser pass found two defects.**
+  The mitigation table overflowed and hid the "Betweenness rank" and "Cost · time" columns (a
+  `<caption>` stretched the first column), and the greedy plan broke ties by label alone, so it could
+  start with a relationship while the ranking's best single fix was an asset. The plan now uses the
+  ranking's tie-break (gain, known cost, asset before relationship, label).
 - **The OIDC adapter rejected every token a genuine IdP issues.** It required the `nbf` claim, which
   RFC 9068 access tokens do not carry and Keycloak omits. Found by the new suite that runs the
   adapter against a real Keycloak over TLS (`deploy/dev-idp/`, `tests/integration/test_oidc_keycloak.py`,

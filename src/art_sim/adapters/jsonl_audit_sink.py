@@ -107,21 +107,34 @@ class JsonlDurableSecurityAuditSink:
             handle.flush()
             os.fsync(handle.fileno())
 
-    async def recent(self, limit: int = 50) -> tuple[SecurityAuditEvent, ...]:
-        """Return the newest-first events from the tail of the durable log."""
+    async def recent(
+        self, limit: int = 50, *, organization_id: str | None = None
+    ) -> tuple[SecurityAuditEvent, ...]:
+        """Return the newest-first events from the durable log, optionally for one tenant only.
+
+        With ``organization_id`` the whole log is scanned (not just its tail) so a busy neighbour
+        cannot push a quiet tenant's events out of its own view.
+        """
         if not 1 <= limit <= 200:
             raise ValueError("Audit limit must be 1..200")
         async with self._lock:
             try:
-                raw = await asyncio.to_thread(self._read_tail_sync, limit)
+                raw = await asyncio.to_thread(self._read_tail_sync, limit, organization_id)
             except OSError as error:
                 raise DependencyUnavailableError("Audit storage is unavailable") from error
         events = [_event_from_line(entry) for entry in raw]
+        if organization_id is not None:
+            events = [event for event in events if event.organization_id == organization_id]
         return tuple(reversed(events))
 
-    def _read_tail_sync(self, limit: int) -> list[str]:
+    def _read_tail_sync(self, limit: int, organization_id: str | None = None) -> list[str]:
         with self._path.open("r", encoding="utf-8") as handle:
             lines = [line.strip() for line in handle if line.strip() and _is_json_object(line)]
+        if organization_id is not None:
+            # Cheap pre-filter on the serialized id (the id pattern cannot contain quotes); the
+            # exact comparison happens after parsing in ``recent``.
+            marker = f'"organization_id":"{organization_id}"'
+            lines = [line for line in lines if marker in line]
         return lines[-limit:]
 
     async def health_check(self) -> None:

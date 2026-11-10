@@ -55,7 +55,7 @@ async def seed_database() -> None:
             environment=Environment.SHADOW,
             provider="aws",
             region="us-east-1",
-            tags={"ctem.openai.com/scenario": "shadow-e2e"},
+            tags={"ctem.art-sim.invalid/scenario": "shadow-e2e"},
         )
         role = Asset(
             asset_id=IAM_ROLE_ASSET_ID,

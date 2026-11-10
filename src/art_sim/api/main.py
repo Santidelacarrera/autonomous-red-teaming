@@ -15,11 +15,21 @@ from art_sim.api.security import DevelopmentHeaderAuthenticator
 from art_sim.api.services import (
     ApprovalService,
     CancellationService,
+    ComplianceService,
+    ExposureService,
     ScenarioCatalog,
     SimulationResultService,
     SimulationReviewService,
     SimulationService,
 )
+from art_sim.billing import (
+    EntitlementService,
+    InMemoryUsageLedger,
+    Metric,
+    Plan,
+    SubscriptionRegistry,
+)
+from art_sim.compliance import ComplianceEngine, FilesystemInspector
 from art_sim.domain.exceptions import ConfigurationError
 from art_sim.platform.checkpoint import sqlite_langgraph_checkpointer
 from art_sim.platform.config import (
@@ -37,6 +47,8 @@ from art_sim.worker.fixtures import shadow_scenario_catalog
 from art_sim.worker.shadow import InMemoryScenarioRepository
 from art_sim.worker.worker import SimulationWorker
 from art_sim.worker.workflow import DurableSimulationWorkflow
+
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 
 
 def create_local_app() -> FastAPI:
@@ -103,6 +115,22 @@ def create_local_app() -> FastAPI:
         result_service=SimulationResultService(store),
         review_service=SimulationReviewService(store),
         cancellation_service=CancellationService(store, dispatcher),
+        exposure_service=ExposureService(configured_scenarios),
+        # Development only: an unlimited, unpriced plan for every organization and an in-memory
+        # (non-durable) usage ledger. Production composition leaves billing unconfigured.
+        entitlements=EntitlementService(
+            (
+                Plan(
+                    "development",
+                    "Development (unlimited, unpriced)",
+                    {Metric.SIMULATION_RUN: None, Metric.EXPOSURE_ANALYSIS: None},
+                    frozenset({"choke_points"}),
+                ),
+            ),
+            SubscriptionRegistry(development_default_plan_id="development"),
+            InMemoryUsageLedger(),
+        ),
+        compliance_service=ComplianceService(ComplianceEngine(FilesystemInspector(_REPOSITORY_ROOT))),
     )
 
 

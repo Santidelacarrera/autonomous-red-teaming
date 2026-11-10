@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from datetime import UTC, datetime
 from time import monotonic
@@ -42,6 +43,9 @@ class OidcSettings(BaseModel):
     algorithms: tuple[str, ...] = ("RS256",)
     jwks_cache_seconds: int = Field(default=300, ge=30, le=86_400)
     clock_skew_seconds: int = Field(default=30, ge=0, le=300)
+    # Longest accepted ``exp - iat``. Bounds how long a stolen or logged-out token could matter and
+    # how long a revocation entry must be kept. Tokens issued for longer are rejected.
+    max_token_lifetime_seconds: int = Field(default=3600, ge=60, le=86_400)
     mfa_claim: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_.:/-]{0,127}$")
     mfa_values: frozenset[str] = Field(default_factory=frozenset, max_length=32)
     # Tenant isolation: the verified claim naming the caller's organization. A token without
@@ -135,7 +139,9 @@ class OidcIdentityProvider:
                 # and real IdPs (Keycloak, Auth0) omit it, so requiring it rejected every genuine token.
                 options={"require": ["exp", "iat", "iss", "aud", "sub"]},
             )
-            return self._identity(claims)
+            if float(claims["exp"]) - float(claims["iat"]) > self._settings.max_token_lifetime_seconds:
+                raise AuthenticationError("Authentication credential is invalid")
+            return self._identity(claims, token)
         except AuthenticationError:
             raise
         except (jwt.PyJWTError, KeyError, TypeError, ValueError) as error:
@@ -207,7 +213,7 @@ class OidcIdentityProvider:
             raise TypeError("JWKS response is invalid")
         return payload
 
-    def _identity(self, claims: dict[str, Any]) -> Identity:
+    def _identity(self, claims: dict[str, Any], token: str) -> Identity:
         if not isinstance(claims.get("sub"), str):
             raise AuthenticationError("Authentication credential is invalid")
         raw_roles = claims.get("roles", claims.get("role", []))
@@ -233,7 +239,13 @@ class OidcIdentityProvider:
                 authenticated_at=datetime.fromtimestamp(float(auth_time), tz=UTC),
                 mfa_satisfied=mfa,
             ),
-            token_id=str(claims["jti"]) if claims.get("jti") is not None else None,
+            # ``jti`` when the IdP issues one, else a SHA-256 fingerprint (never the token itself) so
+            # logout can still revoke it.
+            token_id=(
+                str(claims["jti"])
+                if claims.get("jti") is not None
+                else "sha256:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
+            ),
             session_id=str(claims["sid"]) if claims.get("sid") is not None else None,
         )
 

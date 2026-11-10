@@ -30,7 +30,8 @@ This requires [cert-manager](https://cert-manager.io/) (or an equivalent) with a
 `ClusterIssuer`/`Issuer` named by the annotation already installed in the cluster — that
 installation is cluster-operator-owned and out of this chart's scope, matching
 `docs/production-readiness.md`'s "TLS/API gateway/WAF: READY WITH EXTERNAL DEPENDENCY" row.
-`ART_TRUSTED_PROXY_HOPS=1` matches a single ingress-controller hop; add one per additional
+`ART_TRUSTED_PROXY_HOPS=1` matches a single ingress-controller hop (the rate limiter takes the client
+address from the N-th `X-Forwarded-For` entry from the right; see `docs/security-operations.md`); add one per additional
 load balancer/proxy actually in front of it (e.g. a cloud L7 load balancer ahead of the
 ingress controller is a second hop).
 

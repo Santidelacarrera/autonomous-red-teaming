@@ -20,6 +20,9 @@ class ApiRole(StrEnum):
     VIEWER = "viewer"
     OPERATOR = "operator"
     ADMIN = "admin"
+    # Operator of the platform itself (not of a tenant): reads platform-level reports. Only honoured
+    # for the configured platform organization (see SecuritySettings.platform_organization_id).
+    PLATFORM_ADMIN = "platform_admin"
 
 
 class AuthenticationMethod(StrEnum):
@@ -71,7 +74,7 @@ class Identity(BaseModel):
     @property
     def primary_role(self) -> ApiRole:
         """Return the highest-privilege role for presentation only."""
-        for role in (ApiRole.ADMIN, ApiRole.OPERATOR, ApiRole.VIEWER):
+        for role in (ApiRole.PLATFORM_ADMIN, ApiRole.ADMIN, ApiRole.OPERATOR, ApiRole.VIEWER):
             if role in self.roles:
                 return role
         raise ValueError("Identity has no supported role")

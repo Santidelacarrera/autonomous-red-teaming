@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from hashlib import sha256
 
+from art_sim.remediation.annotations import ANNOTATION_DOMAIN
 from art_sim.remediation.models import RemediationArtifact, RemediationKind, RemediationPrompt
 from art_sim.remediation.ports import RemediationGenerator
 
@@ -56,11 +57,11 @@ metadata:
   namespace: shadow
   labels:
     app.kubernetes.io/managed-by: ctem
-    ctem.openai.com/idempotency-key: {idempotency_key[:16]}
+    {ANNOTATION_DOMAIN}/idempotency-key: {idempotency_key[:16]}
 spec:
   podSelector:
     matchLabels:
-      ctem.openai.com/egress-remediation: {target_token}
+      {ANNOTATION_DOMAIN}/egress-remediation: {target_token}
   policyTypes:
     - Egress
   egress:

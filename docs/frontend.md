@@ -52,6 +52,13 @@ audited logout. Production builds default to OIDC mode and accept a deployment-i
 `BrowserOidcAdapter` for Authorization Code with PKCE; no IdP client secret is bundled.
 The admin-only Security view reads non-sensitive posture and typed events from the API.
 
+## Governance page
+
+Admin-only view (`compliance:read` / `billing:read`) at `#/governance`: control-evidence status per
+framework with the report disclaimers and the "tests exist, not proven run" notice, plus plan, usage and
+a non-binding invoice preview (an unpriced plan reads "not configured", never 0; the in-memory ledger is
+flagged as volatile). A `409` from either endpoint renders "not configured on this deployment".
+
 ## Data and safety model
 
 The interface renders only values returned by the versioned FastAPI endpoints.
@@ -97,3 +104,12 @@ npm audit --audit-level=high
 
 The CI workflow runs these checks in addition to backend Ruff, Mypy, pytest,
 dependency audit, wheel build, and Gitleaks.
+
+## Choke points tab
+
+The run detail page has a **Choke points** tab backed by `GET /api/v1/simulations/{run_id}/exposure`
+(`attack_path:read`). It always shows the data source (`shadow-scenario-fixture`), the methodology
+(ordinal ease index, not a probability) and any analysis notes; it ranks mitigations by risk
+reduction and shows residual risk, remaining alternative routes and the betweenness rank next to the
+real reduction. Mitigation cost/time that the operator has not supplied render as "not available",
+never as zero. Errors reuse the shared state components (403/409/429 handling).

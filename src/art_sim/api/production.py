@@ -13,6 +13,7 @@ from art_sim.api.app import create_app
 from art_sim.api.services import (
     ApprovalService,
     CancellationService,
+    ExposureService,
     ScenarioCatalog,
     SimulationResultService,
     SimulationReviewService,
@@ -37,10 +38,13 @@ from art_sim.security.config import AuthenticationProviderKind, SecuritySettings
 from art_sim.security.identity import IdentityProvider, IdentityProviderCapability
 from art_sim.security.providers.oidc import OidcSettings
 from art_sim.security.rate_limit import DistributedRateLimiter, RateLimiterScope
+from art_sim.security.revocation import RevocationScope, TokenRevocationStore
 from art_sim.security.secrets import (
     ExternalSecretProvider,
     SecretProviderCapability,
 )
+from art_sim.security.sessions import RevokingSession
+from art_sim.worker.fixtures import shadow_scenario_catalog
 from art_sim.worker.ports import DispatcherScope, DistributedSimulationDispatcher
 
 
@@ -53,6 +57,7 @@ def create_production_app(
     store: ServerOperationalStore | None,
     dispatcher: DistributedSimulationDispatcher | None,
     telemetry: ExternalOperationalTelemetrySink | None = None,
+    token_revocations: TokenRevocationStore | None = None,
     security_settings: SecuritySettings,
     operational_settings: OperationalSettings,
     dependency_settings: ProductionDependencySettings | None = None,
@@ -123,6 +128,12 @@ def create_production_app(
         is not TelemetryCapability.EXTERNAL
     ):
         raise ConfigurationError("Production requires external operational telemetry")
+    if (
+        token_revocations is None
+        or getattr(token_revocations, "scope", None) is not RevocationScope.DISTRIBUTED
+    ):
+        raise ConfigurationError("Production requires a shared token revocation store")
+    revocation_ttl = authenticator_settings.max_token_lifetime_seconds + authenticator_settings.clock_skew_seconds
 
     async def secret_ready() -> None:
         await secret_provider.health_check()
@@ -137,6 +148,7 @@ def create_production_app(
             "identity_provider": authenticator.health_check,
             "rate_limiter": rate_limiter.health_check,
             "audit": security_audit.health_check,
+            "token_revocation": token_revocations.health_check,
             "telemetry": telemetry.health_check,
         }
     )
@@ -172,6 +184,7 @@ def create_production_app(
                 telemetry.close(),
                 security_audit.close(),
                 rate_limiter.close(),
+                token_revocations.close(),
                 authenticator.close(),
                 secret_provider.close(),
                 store.close(),
@@ -192,7 +205,10 @@ def create_production_app(
         security_settings=security_settings,
         rate_limiter=rate_limiter,
         security_audit=security_audit,
+        session_lifecycle=RevokingSession(token_revocations, revocation_ttl),
+        token_revocations=token_revocations,
         result_service=SimulationResultService(store),
         review_service=SimulationReviewService(store),
         cancellation_service=CancellationService(store, dispatcher),
+        exposure_service=ExposureService(shadow_scenario_catalog()),
     )

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from art_sim.domain.exceptions import ConfigurationError
 from art_sim.platform.config import RuntimeEnvironment
+from art_sim.security.identity import DEFAULT_ORGANIZATION_ID, ORGANIZATION_ID_PATTERN
 from art_sim.security.providers.oidc import OidcSettings
 
 
@@ -33,6 +34,15 @@ class SecuritySettings(BaseModel):
     simulation_creates_per_minute: int = Field(default=10, ge=1, le=1000)
     approval_requests_per_minute: int = Field(default=10, ge=1, le=1000)
     admin_requests_per_minute: int = Field(default=30, ge=1, le=1000)
+    # Per authenticated user (organization + subject), independent of the network address.
+    user_requests_per_minute: int = Field(default=120, ge=1, le=10_000)
+    # Expensive graph analyses (CPU-bound), per authenticated user.
+    analysis_requests_per_minute: int = Field(default=30, ge=1, le=1000)
+    # Reverse proxies that append to X-Forwarded-For in front of the service; 0 = none trusted.
+    trusted_proxy_hops: int = Field(default=0, ge=0, le=10)
+    # The one organization whose platform_admin may read platform-level reports. Unset = nobody can
+    # (fail closed): a token that merely carries the role in some tenant is not enough.
+    platform_organization_id: str | None = Field(default=None, pattern=ORGANIZATION_ID_PATTERN)
     mfa_required_for_sensitive_actions: bool = False
     hsts_enabled: bool = False
 
@@ -110,6 +120,7 @@ class SecuritySettings(BaseModel):
                 mfa_values=mfa_values,
                 organization_claim=os.getenv("ART_OIDC_ORGANIZATION_CLAIM", "org_id"),
                 default_organization_id=os.getenv("ART_OIDC_DEFAULT_ORGANIZATION") or None,
+                max_token_lifetime_seconds=_int_env("ART_OIDC_MAX_TOKEN_LIFETIME_SECONDS", 3600),
             )
         origins = tuple(value.strip() for value in os.getenv("ART_CORS_ALLOWED_ORIGINS", "").split(",") if value.strip())
         try:
@@ -123,6 +134,11 @@ class SecuritySettings(BaseModel):
                 simulation_creates_per_minute=_int_env("ART_SIMULATION_CREATES_PER_MINUTE", 10),
                 approval_requests_per_minute=_int_env("ART_APPROVAL_REQUESTS_PER_MINUTE", 10),
                 admin_requests_per_minute=_int_env("ART_ADMIN_REQUESTS_PER_MINUTE", 30),
+                user_requests_per_minute=_int_env("ART_USER_REQUESTS_PER_MINUTE", 120),
+                analysis_requests_per_minute=_int_env("ART_ANALYSIS_REQUESTS_PER_MINUTE", 30),
+                trusted_proxy_hops=_int_env("ART_TRUSTED_PROXY_HOPS", 0),
+                platform_organization_id=os.getenv("ART_PLATFORM_ORGANIZATION_ID")
+                or (DEFAULT_ORGANIZATION_ID if environment is RuntimeEnvironment.DEVELOPMENT else None),
                 mfa_required_for_sensitive_actions=_bool_env("ART_MFA_REQUIRED_FOR_SENSITIVE_ACTIONS", False),
                 hsts_enabled=_bool_env("ART_HSTS_ENABLED", environment is RuntimeEnvironment.PRODUCTION),
             )

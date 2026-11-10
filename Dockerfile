@@ -66,4 +66,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 
 EXPOSE 8080
 STOPSIGNAL SIGTERM
-CMD ["uvicorn", "art_sim.api.main:app", "--host", "0.0.0.0", "--port", "8080"]
+# Fail-closed default: the production entrypoint. Without a complete production configuration it
+# refuses to start. The development composition (forgeable `Bearer development:...` tokens) must be
+# requested explicitly, as docker-compose.yml does; the image never starts it by accident.
+CMD ["python", "-m", "art_sim.api.serve"]

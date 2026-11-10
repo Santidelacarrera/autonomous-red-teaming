@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from hashlib import sha256
@@ -19,10 +20,13 @@ from art_sim.api.security import Authenticator, Principal
 from art_sim.api.services import (
     ApprovalService,
     CancellationService,
+    ComplianceService,
+    ExposureService,
     SimulationResultService,
     SimulationReviewService,
     SimulationService,
 )
+from art_sim.billing import EntitlementService, FeatureNotInPlanError, Metric, QuotaExceededError
 from art_sim.domain.exceptions import (
     ApprovalExpiredError,
     ApprovalRequiredError,
@@ -45,6 +49,7 @@ from art_sim.security.audit import (
     SecurityAuditSink,
     SecurityEventType,
 )
+from art_sim.security.client_ip import client_address
 from art_sim.security.config import SecuritySettings
 from art_sim.security.permissions import Permission, authorize
 from art_sim.security.rate_limit import (
@@ -53,6 +58,7 @@ from art_sim.security.rate_limit import (
     RateLimitPolicy,
     UnlimitedRateLimiter,
 )
+from art_sim.security.revocation import RevocationScope, TokenRevocationStore
 from art_sim.security.sessions import SessionLifecycle, StatelessBearerSession
 from art_sim.worker.models import SimulationArtifacts
 from art_sim.worker.retry import TransientAdapterError
@@ -112,6 +118,10 @@ def create_app(
     result_service: SimulationResultService | None = None,
     review_service: SimulationReviewService | None = None,
     cancellation_service: CancellationService | None = None,
+    exposure_service: ExposureService | None = None,
+    entitlements: EntitlementService | None = None,
+    compliance_service: ComplianceService | None = None,
+    token_revocations: TokenRevocationStore | None = None,
 ) -> FastAPI:
     """Compose the HTTP layer entirely from injected application services."""
     security = security_settings or SecuritySettings()
@@ -128,6 +138,11 @@ def create_app(
             or getattr(security_audit, "durability", None) is not AuditDurability.DURABLE
         ):
             raise ConfigurationError("Production requires a durable security audit sink")
+        if (
+            token_revocations is None
+            or getattr(token_revocations, "scope", None) is not RevocationScope.DISTRIBUTED
+        ):
+            raise ConfigurationError("Production requires a shared token revocation store")
     limiter = rate_limiter or UnlimitedRateLimiter()
     audit = security_audit or NullSecurityAuditSink()
     metrics = security_metrics or MetricsRegistry()
@@ -199,6 +214,16 @@ def create_app(
             "Simulation result is not available",
         )
 
+    @app.exception_handler(QuotaExceededError)
+    async def quota_exceeded(request: Request, _: QuotaExceededError) -> JSONResponse:
+        # The precise reason (no subscription, not in plan, quota) is available to admins via
+        # /api/v1/billing/usage; the error body stays generic.
+        return error(request, 402, "QUOTA_EXCEEDED", "Your plan does not allow this action")
+
+    @app.exception_handler(FeatureNotInPlanError)
+    async def feature_not_in_plan(request: Request, _: FeatureNotInPlanError) -> JSONResponse:
+        return error(request, 402, "FEATURE_NOT_IN_PLAN", "Your plan does not include this feature")
+
     @app.exception_handler(TransientAdapterError)
     async def adapter_unavailable(
         request: Request,
@@ -268,6 +293,7 @@ def create_app(
             SecurityAuditEvent(
                 event_type=event_type,
                 subject=identity.subject if identity else None,
+                organization_id=identity.organization_id if identity else None,
                 issuer=identity.issuer if identity else None,
                 request_id=request.state.request_id,
                 run_id=run_id,
@@ -301,7 +327,11 @@ def create_app(
             raise
 
     async def principal(request: Request, authorization: str | None = Header(default=None)) -> Principal:
-        host = request.client.host if request.client else "unknown"
+        host = client_address(
+            request.client.host if request.client else None,
+            request.headers.get("x-forwarded-for"),
+            security.trusted_proxy_hops,
+        )
         network_key = sha256(host.encode("utf-8")).hexdigest()[:24]
         await limit(
             request,
@@ -314,8 +344,25 @@ def create_app(
             metrics.increment("authentication_failure_total")
             await emit(request, SecurityEventType.AUTHENTICATION_FAILURE, "failed")
             raise HTTPException(status_code=401, detail="Authentication is required") from exc
+        # A logged-out token is refused even though its signature and expiry are still valid.
+        # A store failure raises (HTTP 503): fail closed rather than accept a possibly revoked token.
+        if (
+            token_revocations is not None
+            and identity.token_id is not None
+            and await token_revocations.is_revoked(identity.token_id)
+        ):
+            metrics.increment("authentication_failure_total")
+            await emit(request, SecurityEventType.AUTHENTICATION_FAILURE, "failed", identity)
+            raise HTTPException(status_code=401, detail="Authentication is required")
         metrics.increment("authentication_success_total")
         await emit(request, SecurityEventType.AUTHENTICATION_SUCCESS, "succeeded", identity)
+        # Per-user budget, keyed by tenant + subject so it is independent of the network address
+        # (shared NAT, proxies) and one tenant's user can never spend another tenant's budget.
+        await limit(
+            request,
+            f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("user", security.user_requests_per_minute),
+        )
         return identity
 
     def require(permission: Permission) -> Callable[..., Awaitable[Principal]]:
@@ -363,6 +410,8 @@ def create_app(
         identity: Principal = Depends(require(Permission.SIMULATION_CREATE)),  # noqa: B008
     ) -> dict[str, object]:
         await limit(request, identity.subject, RateLimitPolicy("simulation_create", security.simulation_creates_per_minute))
+        if entitlements is not None:
+            entitlements.require(identity.organization_id, Metric.SIMULATION_RUN)
         try:
             run, created = await simulation_service.create(
                 body.scenario_id,
@@ -373,6 +422,8 @@ def create_app(
             )
             if created:
                 metrics.increment("simulation_created_total")
+                if entitlements is not None:
+                    entitlements.record(identity.organization_id, Metric.SIMULATION_RUN, f"run:{run.run_id}")
             await emit(request, SecurityEventType.SIMULATION_CREATED, "succeeded", identity, run.run_id)
             return {**_run_response(run), "created": created}
         except ValueError as exc:
@@ -391,6 +442,8 @@ def create_app(
             identity.subject,
             RateLimitPolicy("simulation_create", security.simulation_creates_per_minute),
         )
+        if entitlements is not None:
+            entitlements.require(identity.organization_id, Metric.SIMULATION_RUN, body.count)
         try:
             runs = await simulation_service.create_batch(
                 body.scenario_ids,
@@ -404,6 +457,8 @@ def create_app(
             raise HTTPException(status_code=422, detail="Batch request is invalid") from exc
         for run in runs:
             metrics.increment("simulation_created_total")
+            if entitlements is not None:
+                entitlements.record(identity.organization_id, Metric.SIMULATION_RUN, f"run:{run.run_id}")
             await emit(
                 request,
                 SecurityEventType.SIMULATION_CREATED,
@@ -558,6 +613,29 @@ def create_app(
         result = await load_result(run_id)
         return {"items": [path.model_dump(mode="json") for path in result.attack_paths]}
 
+    @app.get("/api/v1/simulations/{run_id}/exposure", tags=["analysis"])
+    async def exposure(
+        request: Request,
+        run_id: UUID,
+        identity: Principal = Depends(require(Permission.ATTACK_PATH_READ)),  # noqa: B008
+    ) -> dict[str, object]:
+        """Choke Points, minimum cut and single points of failure for the run's topology."""
+        run = await own_run(request, identity, run_id)
+        if exposure_service is None:
+            raise ResultNotAvailableError("Exposure analysis is not configured")
+        await limit(
+            request,
+            f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("analysis", security.analysis_requests_per_minute),
+        )
+        if entitlements is not None:
+            entitlements.require_feature(identity.organization_id, "choke_points")
+            # Counted once per run: re-opening the tab replays the same event and is not charged.
+            entitlements.consume(identity.organization_id, Metric.EXPOSURE_ANALYSIS, f"exposure:{run.run_id}")
+        # CPU-bound graph analysis: run it off the event loop so health checks and every other
+        # request keep being served while it computes.
+        return await asyncio.to_thread(exposure_service.analyse, run.scenario_id)
+
     @app.get("/api/v1/simulations/{run_id}/blast-radius", tags=["analysis"])
     async def blast_radius(request: Request, run_id: UUID, identity: Principal = Depends(require(Permission.BLAST_RADIUS_READ))) -> dict[str, object]:  # noqa: B008
         await own_run(request, identity, run_id)
@@ -603,6 +681,43 @@ def create_app(
         result = await load_result(run_id)
         return {"format": "markdown", "content": result.report_markdown}
 
+    @app.get("/api/v1/billing/usage", tags=["billing"])
+    async def billing_usage(
+        request: Request,
+        identity: Principal = Depends(require(Permission.BILLING_READ)),  # noqa: B008
+    ) -> dict[str, object]:
+        """Plan, usage and a non-binding invoice preview for the caller's organization only."""
+        if entitlements is None:
+            raise ResultNotAvailableError("Billing is not configured")
+        await limit(request, identity.subject, RateLimitPolicy("admin", security.admin_requests_per_minute))
+        await emit(request, SecurityEventType.ADMIN_READ, "succeeded", identity)
+        return entitlements.summary(identity.organization_id)
+
+    @app.get("/api/v1/compliance/report", tags=["compliance"])
+    async def compliance_report(
+        request: Request,
+        framework: str | None = None,
+        format: str = "json",
+        identity: Principal = Depends(require(Permission.COMPLIANCE_READ)),  # noqa: B008
+    ) -> dict[str, object]:
+        """Platform control-evidence report (platform operators only); never a certification."""
+        if security.platform_organization_id is None or identity.organization_id != security.platform_organization_id:
+            # The report describes the platform, not a tenant: a role claim inside any other
+            # organization (or no configured platform organization at all) is refused.
+            metrics.increment("authorization_denied_total")
+            await emit(request, SecurityEventType.AUTHORIZATION_DENIED, "denied", identity)
+            raise HTTPException(status_code=403, detail="Authorization is insufficient")
+        if compliance_service is None:
+            raise ResultNotAvailableError("Compliance reporting is not configured")
+        if format not in {"json", "markdown"}:
+            raise HTTPException(status_code=422, detail="Unsupported report format")
+        await limit(request, identity.subject, RateLimitPolicy("admin", security.admin_requests_per_minute))
+        await emit(request, SecurityEventType.ADMIN_READ, "succeeded", identity)
+        try:
+            return compliance_service.report(framework, as_markdown=format == "markdown")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Unknown framework") from exc
+
     @app.get("/api/v1/security/status", tags=["security"])
     async def security_status(
         request: Request,
@@ -617,7 +732,7 @@ def create_app(
             "rate_limiting": "enabled" if security.rate_limit_enabled else "disabled",
             "audit_logging": "configured" if not isinstance(audit, NullSecurityAuditSink) else "not_configured",
             "cors_origins_configured": len(security.cors_allowed_origins),
-            "recent_events": [event.model_dump(mode="json") for event in await audit.recent(limit=20)],
+            "recent_events": [event.model_dump(mode="json") for event in await audit.recent(limit=20, organization_id=identity.organization_id)],
             "metrics": metrics.snapshot(),
         }
 

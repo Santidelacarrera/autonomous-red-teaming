@@ -7,6 +7,7 @@ import { useAuth } from "./auth/useAuth";
 import { AppShell, type AppView } from "./components/AppShell";
 import { ErrorState } from "./components/States";
 import { DashboardPage } from "./pages/DashboardPage";
+import { GovernancePage } from "./pages/GovernancePage";
 import { LoginPage } from "./pages/LoginPage";
 import { NewSimulationPage } from "./pages/NewSimulationPage";
 import { SecurityPage } from "./pages/SecurityPage";
@@ -55,6 +56,7 @@ function CommandCenter() {
   else if (route.view === "simulations") content = <SimulationListPage page={page} status={status} loading={loading} error={error} onStatus={selectStatus} onRefresh={() => void loadRuns(page?.offset ?? 0)} onSelect={openRun} onPageChange={(offset) => void loadRuns(offset)} onCreate={() => navigate("new-simulation")} canCreate={canCreate} />;
   else if (route.view === "new-simulation") content = canCreate ? <NewSimulationPage api={api} canCreate onCreated={openRun} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else if (route.view === "security") content = canAdmin ? <SecurityPage api={api} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
+  else if (route.view === "governance") content = auth.hasPermission("compliance:read") || auth.hasPermission("billing:read") ? <GovernancePage api={api} canCompliance={auth.hasPermission("compliance:read")} canBilling={auth.hasPermission("billing:read")} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else content = <SimulationDetailPage api={api} runId={route.runId ?? ""} canApprove={canApprove} canCancel={canCancel} canReadAudit={canReadAudit} onBack={() => navigate("simulations")} />;
   return <AppShell view={route.view} apiStatus={apiStatus} lastRequestId={lastRequestId} onNavigate={navigate} identity={identity} onLogout={() => void auth.logout()}>{content}</AppShell>;
 }
@@ -66,5 +68,6 @@ function readRoute(): Route {
   if (path === "/simulations") return { view: "simulations" };
   if (path === "/new-simulation") return { view: "new-simulation" };
   if (path === "/security") return { view: "security" };
+  if (path === "/governance") return { view: "governance" };
   return { view: "dashboard" };
 }

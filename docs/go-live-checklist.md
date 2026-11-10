@@ -25,7 +25,25 @@ closes it. Nothing here is a code defect.
 |---|---|---|
 | 9 | `ci`, `codeql`, `scorecard` and `disaster-recovery-drill` green on `main` after the 2026-11-05 changes | Actions run URLs recorded in the CHANGELOG release entry |
 | 10 | Container build + Grype `high` gate + provenance attestation + `verify-container-provenance` on the pushed digest | the `container`, `attest-container`, `verify-container-provenance` jobs succeed |
-| 11 | `helm lint` + `helm template` render of the chart (no `helm` binary was available locally) | rendered manifests reviewed; migration Job uses the owner DSN secret |
+| 11 | `helm lint` + `helm template` render of the chart | **Done locally 2026-11-10** (helm v3.16.3: lint clean, 8 resources rendered, migration Job reads the owner DSN secret). Still observe it once in the hosted CI. |
+
+## Verified against real services on 2026-11-10 (nothing mocked)
+
+Run on a workstation with Docker; this is what "verified here" means in the rest of this file.
+
+| Area | Evidence |
+|---|---|
+| Whole test suite against **real PostgreSQL 16 + Redis 7** | 891 passed, 9 skipped (the skips are meta-skips for installed libraries and the Keycloak cases that ran separately) |
+| OIDC adapter against a **real Keycloak 26** over TLS, with the new 1-hour token-lifetime cap | `tests/integration/test_oidc_keycloak.py`: 7 passed |
+| Production composition (`docker-compose.prod.yml`: PostgreSQL, Redis, OTLP collector, migrate -> db-roles -> api) | `/health` ok; `/readiness`: database, broker, secret_provider, rate_limiter, audit, **token_revocation**, telemetry all `ok`; only `identity_provider` is `unavailable` because the placeholder issuer does not exist |
+| Disaster-recovery drill | `DR_DRILL_RESULT=PASS`, schema at 0003, row-level security survived the restore (7/7 tables) |
+| Helm chart | `helm lint` clean; the chart now sets **every** variable the production composition requires (it was missing 10, so the pod would have crash-looped; `tests/unit/test_helm_required_env.py` keeps it complete) |
+| Dependencies | `pip-audit` on `requirements-runtime.lock` and `requirements.lock`: no known vulnerabilities |
+| Image | the default command is the fail-closed production entrypoint (exits 1 without configuration) |
+
+Not verifiable without the operator's accounts: items 1-8 above (production IdP tenant, managed database, secret
+manager, DNS/TLS/WAF, SIEM, monitoring backend, signed-off retention values), a real payment provider, and signed
+build provenance (needs a public repository or Advanced Security; see `docs/supply-chain.md`).
 
 ## Recurring
 
@@ -42,3 +60,17 @@ fencing across regions) and is tracked as a separate project, not as a missing s
 
 The human approval states `aprobado_santiago` / `aprobado_sistema` are decided by a person; no
 automation in this repository sets them.
+
+## Added 2026-11-07: identity hardening
+
+| # | Item | Why it needs the operator | Evidence |
+|---|---|---|---|
+| 14 | Set the production IdP's **access-token lifetime to at most `ART_OIDC_MAX_TOKEN_LIFETIME_SECONDS`** (default 3600 s) and issue the `platform_admin` role only to platform operators, inside `ART_PLATFORM_ORGANIZATION_ID` | only the IdP owner can configure it; a longer lifetime makes every login fail closed | a real login succeeds; a token with `exp - iat` above the cap is refused |
+| 15 | Confirm the Redis behind `ART_RATE_LIMIT_ENDPOINT` is shared by every replica (it now also holds revoked token ids) | topology is the operator's call | log in on one replica, log out, reuse the token against another replica: 401 |
+
+## Added 2026-11-07: compliance evidence and billing
+
+| # | Item | Why it needs the operator | Evidence |
+|---|---|---|---|
+| 12 | Compose `ComplianceService` with **operator attestations** (production IdP, TLS edge, SIEM, restored backups, branch protection, secret manager, vulnerability triage) and CI **test results** | the repository cannot prove production facts | `GET /api/v1/compliance/report` shows each operational gap closed with an owner, date and reference |
+| 13 | If billing is used: a **durable, transactional `UsageLedger`** (PostgreSQL) and subscription registry, plan prices and a payment provider | needs credentials and commercial decisions; the shipped ledger is in-memory | `ledger_durable: true`; usage survives a restart and is consistent across replicas |

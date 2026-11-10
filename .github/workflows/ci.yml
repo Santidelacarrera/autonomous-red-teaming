@@ -196,7 +196,11 @@ jobs:
             dist/SHA256SUMS
 
   attest-release:
-    if: github.event_name == 'push'
+    # Build-provenance attestations are only available on public repositories (or with GitHub
+    # Enterprise Cloud); on a private user-owned repository the API answers "Feature not available".
+    # The job therefore runs only when the repository is public. It is NOT silently green while
+    # private: the job shows as skipped and docs/supply-chain.md says no attestation exists then.
+    if: github.event_name == 'push' && github.event.repository.private == false
     needs: validate
     runs-on: ubuntu-latest
     permissions:
@@ -221,6 +225,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # gitleaks-action lists the PR's commits through the API on pull_request events; without this
+      # read-only scope it fails with "Resource not accessible by integration" (HTTP 403).
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -289,7 +296,11 @@ jobs:
     # own minimal permission grant, that attests provenance for the exact digest `container`
     # pushed — it does not re-build the image, so the attestation is bound to the artifact
     # that was actually scanned and pushed, not to a second, possibly-different build.
-    if: github.event_name == 'push'
+    # Build-provenance attestations are only available on public repositories (or with GitHub
+    # Enterprise Cloud); on a private user-owned repository the API answers "Feature not available".
+    # The job therefore runs only when the repository is public. It is NOT silently green while
+    # private: the job shows as skipped and docs/supply-chain.md says no attestation exists then.
+    if: github.event_name == 'push' && github.event.repository.private == false
     needs: container
     runs-on: ubuntu-latest
     permissions:
