@@ -167,3 +167,14 @@ retention:
   enabled: false
   schedule: "17 3 * * *"
   activeDeadlineSeconds: 1800
+
+# Threat-intelligence feeds (CISA KEV + FIRST EPSS) used to rank findings. Disabled by default: it needs
+# (1) egress HTTPS to www.cisa.gov and epss.empiricalsecurity.com for the fetch CronJob and (2) a
+# ReadWriteMany PersistentVolumeClaim, written by the CronJob and mounted read-only by the API pods.
+# Without it the API still works and says that EPSS/KEV are excluded from the ranking, not assumed.
+intel:
+  enabled: false
+  existingClaim: ""            # name of an existing RWX PVC (required when enabled)
+  schedule: "17 4 * * *"       # daily; both feeds publish once a day
+  activeDeadlineSeconds: 600
+

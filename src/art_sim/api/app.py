@@ -9,7 +9,7 @@ from hashlib import sha256
 from time import perf_counter
 from uuid import UUID, uuid4
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -36,6 +36,7 @@ from art_sim.domain.exceptions import (
     ExternalDependencyError,
     ResultNotAvailableError,
 )
+from art_sim.inventory import InventoryBundle, InventoryIntegrityError, InventoryService
 from art_sim.observability.telemetry import MetricsRegistry
 from art_sim.platform.config import RuntimeEnvironment
 from art_sim.platform.health import HealthService
@@ -122,6 +123,7 @@ def create_app(
     entitlements: EntitlementService | None = None,
     compliance_service: ComplianceService | None = None,
     token_revocations: TokenRevocationStore | None = None,
+    inventory_service: InventoryService | None = None,
 ) -> FastAPI:
     """Compose the HTTP layer entirely from injected application services."""
     security = security_settings or SecuritySettings()
@@ -153,7 +155,7 @@ def create_app(
             CORSMiddleware,
             allow_origins=list(security.cors_allowed_origins),
             allow_credentials=False,
-            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
             allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID"],
             expose_headers=["X-Request-ID", "X-Response-Time-Ms", "Retry-After"],
             max_age=600,
@@ -681,6 +683,77 @@ def create_app(
         result = await load_result(run_id)
         return {"format": "markdown", "content": result.report_markdown}
 
+    @app.post("/api/v1/inventory/import", status_code=201, tags=["inventory"], response_model=None)
+    async def inventory_import(
+        request: Request,
+        bundle: InventoryBundle,
+        identity: Principal = Depends(require(Permission.INVENTORY_WRITE)),  # noqa: B008
+    ) -> JSONResponse | dict[str, object]:
+        """Merge operator-supplied assets, relationships and findings into the caller's inventory."""
+        if inventory_service is None:
+            raise ResultNotAvailableError("Inventory is not configured")
+        await limit(
+            request,
+            f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("inventory_write", security.admin_requests_per_minute),
+        )
+        try:
+            receipt = await inventory_service.import_bundle(identity.organization_id, bundle)
+        except InventoryIntegrityError:
+            return error(
+                request,
+                422,
+                "INVENTORY_INTEGRITY",
+                "A relationship or finding references an asset that is not in your inventory",
+            )
+        await emit(request, SecurityEventType.INVENTORY_CHANGED, "succeeded", identity)
+        return receipt.model_dump(mode="json")
+
+    @app.get("/api/v1/inventory", tags=["inventory"])
+    async def inventory_summary(
+        request: Request,
+        identity: Principal = Depends(require(Permission.INVENTORY_READ)),  # noqa: B008
+    ) -> dict[str, object]:
+        """Counts, durability and threat-intelligence freshness for the caller's inventory."""
+        if inventory_service is None:
+            raise ResultNotAvailableError("Inventory is not configured")
+        return await inventory_service.summary(identity.organization_id)
+
+    @app.get("/api/v1/inventory/priorities", tags=["inventory"])
+    async def inventory_priorities(
+        request: Request,
+        limit_items: int = Query(default=50, alias="limit", ge=1, le=200),
+        identity: Principal = Depends(require(Permission.INVENTORY_READ)),  # noqa: B008
+    ) -> dict[str, object]:
+        """Explainable remediation priorities over the caller's inventory (EPSS/KEV/CVSS/exposure)."""
+        if inventory_service is None:
+            raise ResultNotAvailableError("Inventory is not configured")
+        await limit(
+            request,
+            f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("analysis", security.analysis_requests_per_minute),
+        )
+        return await inventory_service.priorities(identity.organization_id, limit=limit_items)
+
+    @app.delete("/api/v1/inventory/assets/{asset_id}", status_code=204, tags=["inventory"], response_model=None)
+    async def inventory_delete_asset(
+        request: Request,
+        asset_id: UUID,
+        identity: Principal = Depends(require(Permission.INVENTORY_WRITE)),  # noqa: B008
+    ) -> Response:
+        """Remove an asset with its relationships and findings; unknown ids are an ordinary 404."""
+        if inventory_service is None:
+            raise ResultNotAvailableError("Inventory is not configured")
+        await limit(
+            request,
+            f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("inventory_write", security.admin_requests_per_minute),
+        )
+        if not await inventory_service.delete_asset(identity.organization_id, asset_id):
+            return error(request, 404, "ASSET_NOT_FOUND", "Asset is not in your inventory")
+        await emit(request, SecurityEventType.INVENTORY_CHANGED, "succeeded", identity)
+        return Response(status_code=204)
+
     @app.get("/api/v1/billing/usage", tags=["billing"])
     async def billing_usage(
         request: Request,
@@ -693,13 +766,13 @@ def create_app(
         await emit(request, SecurityEventType.ADMIN_READ, "succeeded", identity)
         return entitlements.summary(identity.organization_id)
 
-    @app.get("/api/v1/compliance/report", tags=["compliance"])
+    @app.get("/api/v1/compliance/report", tags=["compliance"], response_model=None)
     async def compliance_report(
         request: Request,
         framework: str | None = None,
         format: str = "json",
         identity: Principal = Depends(require(Permission.COMPLIANCE_READ)),  # noqa: B008
-    ) -> dict[str, object]:
+    ) -> Response | dict[str, object]:
         """Platform control-evidence report (platform operators only); never a certification."""
         if security.platform_organization_id is None or identity.organization_id != security.platform_organization_id:
             # The report describes the platform, not a tenant: a role claim inside any other
@@ -709,11 +782,17 @@ def create_app(
             raise HTTPException(status_code=403, detail="Authorization is insufficient")
         if compliance_service is None:
             raise ResultNotAvailableError("Compliance reporting is not configured")
-        if format not in {"json", "markdown"}:
+        if format not in {"json", "markdown", "pdf"}:
             raise HTTPException(status_code=422, detail="Unsupported report format")
         await limit(request, identity.subject, RateLimitPolicy("admin", security.admin_requests_per_minute))
         await emit(request, SecurityEventType.ADMIN_READ, "succeeded", identity)
         try:
+            if format == "pdf":
+                return Response(
+                    content=compliance_service.report_pdf(framework),
+                    media_type="application/pdf",
+                    headers={"Content-Disposition": 'attachment; filename="control-evidence-report.pdf"'},
+                )
             return compliance_service.report(framework, as_markdown=format == "markdown")
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Unknown framework") from exc

@@ -1,0 +1,177 @@
+"""HTTP boundary of the tenant inventory: authorization, tenant isolation, bounds and audit."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from art_sim.api.app import create_app
+from art_sim.api.security import DevelopmentHeaderAuthenticator
+from art_sim.api.services import ApprovalService, ScenarioCatalog, SimulationService
+from art_sim.billing import (
+    EntitlementService,
+    InMemoryUsageLedger,
+    Metric,
+    Plan,
+    SubscriptionRegistry,
+)
+from art_sim.inventory import InMemoryInventoryStore, InventoryService
+from art_sim.platform.health import HealthService
+from art_sim.platform.sqlite import SqliteOperationalStore
+from art_sim.security.audit import InMemorySecurityAuditSink, SecurityEventType
+
+
+def bearer(role: str, subject: str, tenant: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer development:{role}:{subject}#{tenant}"}
+
+
+async def _healthy() -> None:
+    """Deterministic readiness dependency."""
+
+
+def _payload() -> dict[str, Any]:
+    internet, web, db = str(uuid4()), str(uuid4()), str(uuid4())
+
+    def asset(asset_id: str, name: str, kind: str, **extra: Any) -> dict[str, Any]:
+        return {"asset_id": asset_id, "name": name, "asset_type": kind, "environment": "production", "provider": "aws", **extra}
+
+    return {
+        "assets": [
+            asset(internet, "internet", "internet"),
+            asset(web, "web", "compute", criticality="high"),
+            asset(db, "db", "database", criticality="critical", is_crown_jewel=True),
+        ],
+        "relationships": [
+            {"source_asset_id": internet, "target_asset_id": web, "relationship_type": "NETWORK_REACHABLE"},
+            {"source_asset_id": web, "target_asset_id": db, "relationship_type": "ACCESS"},
+        ],
+        "findings": [
+            {
+                "vulnerability": {
+                    "vulnerability_id": str(uuid4()),
+                    "cve_id": "CVE-2024-4242",
+                    "title": "remote code execution",
+                    "severity": "critical",
+                    "cvss_score": 9.8,
+                    "affected_asset_id": web,
+                }
+            }
+        ],
+    }
+
+
+@pytest.fixture
+async def api(tmp_path: Path) -> Any:
+    store = SqliteOperationalStore(tmp_path / "inv.sqlite3")
+    await store.initialize()
+    audit = InMemorySecurityAuditSink()
+    entitlements = EntitlementService(
+        (Plan("p", "P", {Metric.ASSETS_MONITORED: 5}, frozenset()),),
+        SubscriptionRegistry(development_default_plan_id="p"),
+        InMemoryUsageLedger(),
+    )
+    app = create_app(
+        SimulationService(store, ScenarioCatalog(("shadow-demo",))),
+        ApprovalService(store),
+        HealthService({"store": _healthy}),
+        DevelopmentHeaderAuthenticator(enabled=True),
+        security_audit=audit,
+        inventory_service=InventoryService(InMemoryInventoryStore(), entitlements=entitlements),
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t.invalid") as client:
+        client.audit = audit  # type: ignore[attr-defined]
+        yield client
+
+
+async def test_operator_imports_and_reads_ranked_priorities(api: httpx.AsyncClient) -> None:
+    sent = await api.post("/api/v1/inventory/import", headers=bearer("operator", "op", "acme"), json=_payload())
+    assert sent.status_code == 201
+    assert sent.json()["assets_total"] == 3 and sent.json()["findings_added"] == 1
+
+    summary = await api.get("/api/v1/inventory", headers=bearer("viewer", "v", "acme"))
+    assert summary.status_code == 200 and summary.json()["assets"] == 3
+    assert summary.json()["durable"] is False
+
+    priorities = await api.get("/api/v1/inventory/priorities", headers=bearer("viewer", "v", "acme"))
+    assert priorities.status_code == 200
+    item = priorities.json()["items"][0]
+    assert item["cve_id"] == "CVE-2024-4242" and item["risk"] > 0 and item["attack_path"] > 0
+    assert "mitigation_cost" in item["missing_factors"]
+
+    events = [e.event_type for e in await api.audit.recent(200, organization_id="acme")]  # type: ignore[attr-defined]
+    assert SecurityEventType.INVENTORY_CHANGED in events
+
+
+async def test_viewer_cannot_write_and_anonymous_cannot_read(api: httpx.AsyncClient) -> None:
+    assert (await api.post("/api/v1/inventory/import", headers=bearer("viewer", "v", "acme"), json=_payload())).status_code == 403
+    assert (await api.delete(f"/api/v1/inventory/assets/{uuid4()}", headers=bearer("viewer", "v", "acme"))).status_code == 403
+    assert (await api.get("/api/v1/inventory")).status_code == 401
+    assert (await api.get("/api/v1/inventory/priorities")).status_code == 401
+    assert (await api.post("/api/v1/inventory/import", json=_payload())).status_code == 401
+
+
+async def test_tenants_cannot_read_or_delete_each_others_inventory(api: httpx.AsyncClient) -> None:
+    body = _payload()
+    assert (await api.post("/api/v1/inventory/import", headers=bearer("operator", "op", "acme"), json=body)).status_code == 201
+
+    other = await api.get("/api/v1/inventory", headers=bearer("viewer", "v", "globex"))
+    assert other.json()["assets"] == 0
+    assert (await api.get("/api/v1/inventory/priorities", headers=bearer("viewer", "v", "globex"))).json()["items"] == []
+    victim_asset = body["assets"][1]["asset_id"]
+    assert (await api.delete(f"/api/v1/inventory/assets/{victim_asset}", headers=bearer("operator", "op", "globex"))).status_code == 404
+    assert (await api.get("/api/v1/inventory", headers=bearer("viewer", "v", "acme"))).json()["assets"] == 3
+    # Another tenant importing the same asset ids creates its own rows; acme is unaffected.
+    assert (await api.post("/api/v1/inventory/import", headers=bearer("operator", "op", "globex"), json=body)).status_code == 201
+    assert (await api.get("/api/v1/inventory", headers=bearer("viewer", "v", "acme"))).json()["assets"] == 3
+
+
+async def test_organization_cannot_be_chosen_from_the_body(api: httpx.AsyncClient) -> None:
+    body = _payload() | {"organization_id": "globex"}
+    rejected = await api.post("/api/v1/inventory/import", headers=bearer("operator", "op", "acme"), json=body)
+    assert rejected.status_code == 422  # unknown field: the tenant only ever comes from the token
+
+
+async def test_dangling_references_are_a_422_and_change_nothing(api: httpx.AsyncClient) -> None:
+    body = _payload()
+    body["relationships"][0]["target_asset_id"] = str(uuid4())
+    bad = await api.post("/api/v1/inventory/import", headers=bearer("operator", "op", "acme"), json=body)
+    assert bad.status_code == 422 and bad.json()["error"]["code"] == "INVENTORY_INTEGRITY"
+    assert (await api.get("/api/v1/inventory", headers=bearer("viewer", "v", "acme"))).json()["assets"] == 0
+
+
+async def test_plan_cap_is_enforced_with_a_generic_402(api: httpx.AsyncClient) -> None:
+    body = _payload()
+    extra = [
+        {"asset_id": str(uuid4()), "name": f"extra-{i}", "asset_type": "compute", "environment": "production", "provider": "aws"}
+        for i in range(3)
+    ]
+    body["assets"] += extra  # 6 > cap of 5
+    refused = await api.post("/api/v1/inventory/import", headers=bearer("operator", "op", "acme"), json=body)
+    assert refused.status_code == 402 and refused.json()["error"]["code"] == "QUOTA_EXCEEDED"
+
+
+async def test_bounds_and_malformed_input_are_rejected(api: httpx.AsyncClient) -> None:
+    op = bearer("operator", "op", "acme")
+    assert (await api.post("/api/v1/inventory/import", headers=op, json={})).status_code == 422
+    too_many = {"assets": [{"name": f"a{i}", "asset_type": "compute", "environment": "production", "provider": "x"} for i in range(101)]}
+    assert (await api.post("/api/v1/inventory/import", headers=op, json=too_many)).status_code in (413, 422)
+    bad_cve = _payload()
+    bad_cve["findings"][0]["vulnerability"]["cve_id"] = "CVE-1; DROP TABLE"
+    assert (await api.post("/api/v1/inventory/import", headers=op, json=bad_cve)).status_code == 422
+    for limit in ("0", "201", "abc"):
+        assert (await api.get(f"/api/v1/inventory/priorities?limit={limit}", headers=bearer("viewer", "v", "acme"))).status_code == 422
+    assert (await api.delete("/api/v1/inventory/assets/not-a-uuid", headers=op)).status_code == 422
+
+
+async def test_delete_removes_the_asset_and_dependents(api: httpx.AsyncClient) -> None:
+    body = _payload()
+    await api.post("/api/v1/inventory/import", headers=bearer("operator", "op", "acme"), json=body)
+    web = body["assets"][1]["asset_id"]
+    assert (await api.delete(f"/api/v1/inventory/assets/{web}", headers=bearer("operator", "op", "acme"))).status_code == 204
+    summary = (await api.get("/api/v1/inventory", headers=bearer("viewer", "v", "acme"))).json()
+    assert (summary["assets"], summary["relationships"], summary["findings"]) == (2, 0, 0)
+    assert (await api.delete(f"/api/v1/inventory/assets/{web}", headers=bearer("operator", "op", "acme"))).status_code == 404

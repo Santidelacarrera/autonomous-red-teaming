@@ -46,7 +46,7 @@ RUN if [ "$OS_UPGRADE" = "true" ]; then \
 
 RUN groupadd --gid 10001 appuser \
     && useradd --no-create-home --uid 10001 --gid 10001 --shell /usr/sbin/nologin appuser \
-    && mkdir -p /app/var \
+    && mkdir -p /app/var /app/var/intel \
     && chown -R 10001:10001 /app/var
 
 WORKDIR /app
@@ -58,7 +58,7 @@ COPY --from=builder /install /usr/local
 # attested is the same one that migrates the schema -- no second image, no host checkout.
 COPY alembic.ini ./alembic.ini
 COPY migrations ./migrations
-COPY scripts/run_migrations.py scripts/run_retention_job.py scripts/verify_audit_log.py ./scripts/
+COPY scripts/run_migrations.py scripts/run_retention_job.py scripts/verify_audit_log.py scripts/fetch_intel_feeds.py ./scripts/
 
 USER appuser
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

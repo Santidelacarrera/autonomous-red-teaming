@@ -1,0 +1,167 @@
+"""PostgreSQL tenant inventory store (``asyncpg``), enforced by row-level security.
+
+Every operation runs in a transaction that first *narrows* the connection's scope from the
+coordinator to ``tenant`` for exactly one organization (migration 0004's policies then apply to
+reads **and** writes), so a bug that passed the wrong organization to a query still could not
+touch another tenant's rows. Referential integrity (a relationship or finding must point at an
+asset the same organization holds) is enforced by composite foreign keys, not by application code.
+
+``asyncpg`` is an opt-in extra. Build the pool with
+:func:`art_sim.adapters.postgres_store.create_coordinator_pool`.
+"""
+
+from __future__ import annotations
+
+from typing import Any, ClassVar
+from uuid import UUID
+
+import asyncpg
+
+from art_sim.adapters.postgres_store import COORDINATOR_SERVER_SETTINGS
+from art_sim.domain.models import Asset, AssetRelationship
+from art_sim.inventory.models import (
+    ImportReceipt,
+    InventoryBundle,
+    InventoryFinding,
+    InventoryIntegrityError,
+    InventorySnapshot,
+)
+from art_sim.inventory.store import (
+    MAX_ASSETS_PER_ORGANIZATION,
+    MAX_FINDINGS_PER_ORGANIZATION,
+    MAX_RELATIONSHIPS_PER_ORGANIZATION,
+)
+from art_sim.platform.sqlite import OperationalStoreError
+
+_SCOPE = (
+    "SELECT set_config('app.scope','tenant',true), set_config('app.organization_id',$1,true)"
+)
+
+
+class PostgresInventoryStore:
+    """Durable, multi-replica inventory. Satisfies :class:`art_sim.inventory.InventoryStore`."""
+
+    durable: ClassVar[bool] = True
+
+    def __init__(self, pool: asyncpg.Pool) -> None:
+        self._pool = pool
+
+    async def merge(self, organization_id: str, bundle: InventoryBundle) -> ImportReceipt:
+        try:
+            async with self._pool.acquire() as conn, conn.transaction():
+                await conn.execute(_SCOPE, organization_id)
+                added_assets = await self._upsert_assets(conn, organization_id, bundle.assets)
+                added_rels = await self._upsert_relationships(conn, organization_id, bundle.relationships)
+                added_findings = await self._upsert_findings(conn, organization_id, bundle.findings)
+                assets = int(await conn.fetchval("SELECT count(*) FROM inventory_assets"))
+                rels = int(await conn.fetchval("SELECT count(*) FROM inventory_relationships"))
+                findings = int(await conn.fetchval("SELECT count(*) FROM inventory_findings"))
+                if (
+                    assets > MAX_ASSETS_PER_ORGANIZATION
+                    or rels > MAX_RELATIONSHIPS_PER_ORGANIZATION
+                    or findings > MAX_FINDINGS_PER_ORGANIZATION
+                ):
+                    raise InventoryIntegrityError("the organization inventory size bound would be exceeded")
+        except asyncpg.ForeignKeyViolationError as exc:
+            raise InventoryIntegrityError("a relationship or finding references an unknown asset") from exc
+        except asyncpg.PostgresError as exc:
+            raise OperationalStoreError("Inventory could not be written") from exc
+        return ImportReceipt(
+            assets_total=assets,
+            relationships_total=rels,
+            findings_total=findings,
+            assets_added=added_assets,
+            relationships_added=added_rels,
+            findings_added=added_findings,
+        )
+
+    async def snapshot(self, organization_id: str) -> InventorySnapshot:
+        async with self._pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+            await conn.execute(_SCOPE, organization_id)
+            assets = await conn.fetch("SELECT payload FROM inventory_assets ORDER BY asset_id")
+            rels = await conn.fetch(
+                "SELECT payload FROM inventory_relationships ORDER BY source_asset_id, target_asset_id, relationship_type"
+            )
+            findings = await conn.fetch("SELECT payload FROM inventory_findings ORDER BY finding_id")
+        return InventorySnapshot(
+            assets=tuple(Asset.model_validate_json(str(r["payload"])) for r in assets),
+            relationships=tuple(AssetRelationship.model_validate_json(str(r["payload"])) for r in rels),
+            findings=tuple(InventoryFinding.model_validate_json(str(r["payload"])) for r in findings),
+        )
+
+    async def asset_count(self, organization_id: str) -> int:
+        async with self._pool.acquire() as conn, conn.transaction(readonly=True):
+            await conn.execute(_SCOPE, organization_id)
+            return int(await conn.fetchval("SELECT count(*) FROM inventory_assets"))
+
+    async def delete_asset(self, organization_id: str, asset_id: UUID) -> bool:
+        async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute(_SCOPE, organization_id)
+            deleted = await conn.fetchval(
+                "WITH d AS (DELETE FROM inventory_assets WHERE organization_id = $1 AND asset_id = $2 RETURNING 1) "
+                "SELECT count(*) FROM d",
+                organization_id,
+                asset_id,
+            )
+        return bool(deleted)
+
+    async def health_check(self) -> None:
+        """Fail closed unless the pool carries the coordinator scope and the tables exist."""
+        async with self._pool.acquire() as conn:
+            scope = await conn.fetchval("SELECT current_setting('app.scope', true)")
+            present = await conn.fetchval("SELECT to_regclass('inventory_assets') IS NOT NULL")
+        if scope != COORDINATOR_SERVER_SETTINGS["app.scope"]:
+            raise OperationalStoreError("Connection pool does not carry the coordinator scope")
+        if not present:
+            raise OperationalStoreError("Inventory schema is missing (apply migration 0004)")
+
+    # ------------------------------------------------------------------ statements
+
+    @staticmethod
+    async def _upsert_assets(conn: Any, org: str, assets: tuple[Asset, ...]) -> int:
+        if not assets:
+            return 0
+        rows = await conn.fetch(
+            "INSERT INTO inventory_assets (organization_id, asset_id, payload) "
+            "SELECT $1, a, p FROM unnest($2::uuid[], $3::text[]) AS t(a, p) "
+            "ON CONFLICT (organization_id, asset_id) DO UPDATE "
+            "SET payload = EXCLUDED.payload, updated_at = now() RETURNING (xmax = 0) AS inserted",
+            org,
+            [a.asset_id for a in assets],
+            [a.model_dump_json() for a in assets],
+        )
+        return sum(1 for row in rows if row["inserted"])
+
+    @staticmethod
+    async def _upsert_relationships(conn: Any, org: str, rels: tuple[AssetRelationship, ...]) -> int:
+        if not rels:
+            return 0
+        rows = await conn.fetch(
+            "INSERT INTO inventory_relationships "
+            "(organization_id, source_asset_id, target_asset_id, relationship_type, payload) "
+            "SELECT $1, s, g, k, p FROM unnest($2::uuid[], $3::uuid[], $4::text[], $5::text[]) AS t(s, g, k, p) "
+            "ON CONFLICT (organization_id, source_asset_id, target_asset_id, relationship_type) "
+            "DO UPDATE SET payload = EXCLUDED.payload RETURNING (xmax = 0) AS inserted",
+            org,
+            [r.source_asset_id for r in rels],
+            [r.target_asset_id for r in rels],
+            [r.relationship_type.value for r in rels],
+            [r.model_dump_json() for r in rels],
+        )
+        return sum(1 for row in rows if row["inserted"])
+
+    @staticmethod
+    async def _upsert_findings(conn: Any, org: str, findings: tuple[InventoryFinding, ...]) -> int:
+        if not findings:
+            return 0
+        rows = await conn.fetch(
+            "INSERT INTO inventory_findings (organization_id, finding_id, asset_id, payload) "
+            "SELECT $1, f, a, p FROM unnest($2::uuid[], $3::uuid[], $4::text[]) AS t(f, a, p) "
+            "ON CONFLICT (organization_id, finding_id) DO UPDATE "
+            "SET asset_id = EXCLUDED.asset_id, payload = EXCLUDED.payload RETURNING (xmax = 0) AS inserted",
+            org,
+            [f.finding_id for f in findings],
+            [f.vulnerability.affected_asset_id for f in findings],
+            [f.model_dump_json() for f in findings],
+        )
+        return sum(1 for row in rows if row["inserted"])

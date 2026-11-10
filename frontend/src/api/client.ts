@@ -21,7 +21,7 @@ export class ApiClient {
     private readonly onAuthenticationFailure?: () => void,
   ) {}
 
-  async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  async request<T>(path: string, init: RequestInit = {}, parse: "json" | "blob" = "json"): Promise<T> {
     const controller = new AbortController();
     const timeout = globalThis.setTimeout(() => controller.abort(), 10_000);
     const requestId = createRequestId();
@@ -51,7 +51,7 @@ export class ApiClient {
       }
       this.onRequestId?.(response.headers.get("X-Request-ID"));
       if (response.status === 204) return undefined as T;
-      return response.json() as Promise<T>;
+      return (parse === "blob" ? response.blob() : response.json()) as Promise<T>;
     } catch (error: unknown) {
       if (error instanceof ApiClientError) throw error;
       const code = error instanceof DOMException && error.name === "AbortError"

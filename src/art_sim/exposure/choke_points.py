@@ -408,3 +408,24 @@ def simulate_mitigation(
         "targets_reachable_before": len({r.target for r in before}),
         "targets_reachable_after": len({r.target for r in after}),
     }
+
+
+def route_mass_share(graph: ExposureGraph, *, max_hops: int = 8, max_routes: int = 5_000) -> tuple[dict[UUID, float], bool]:
+    """Share (0-1) of total attack-route mass that traverses each asset, and whether it is a lower bound.
+
+    Uses the same routes and mass as :class:`ChokePointEngine` (``ease_index * target value``), so a
+    value here means exactly "this fraction of the weighted attack surface passes through this
+    asset". Entry points are excluded (an attacker starts there); intermediates and targets count.
+    The flag is ``True`` when route enumeration hit its bound, so every share is then a lower bound.
+    """
+    enumeration = enumerate_routes(graph, max_hops=max_hops, max_routes=max_routes)
+    masses = [route.ease_index * graph.target_value(route.target) for route in enumeration.routes]
+    total = sum(masses)
+    if total <= 0:
+        return {}, enumeration.truncated
+    through: dict[UUID, float] = {}
+    for route, mass in zip(enumeration.routes, masses, strict=True):
+        for node in route.nodes[1:]:
+            through[node] = through.get(node, 0.0) + mass
+    return {node: value / total for node, value in through.items()}, enumeration.truncated
+

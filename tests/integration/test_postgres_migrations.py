@@ -168,7 +168,7 @@ async def test_upgrade_is_idempotent_against_an_already_initialized_database(
         version = await conn.fetchval("SELECT version_num FROM alembic_version")
     finally:
         await conn.close()
-    assert version == "0003"
+    assert version == "0004"
 
 
 async def test_upgrade_head_enables_forced_row_level_security_everywhere(
@@ -187,7 +187,7 @@ async def test_upgrade_head_enables_forced_row_level_security_everywhere(
         policies = {r["tablename"] for r in await conn.fetch("SELECT tablename FROM pg_policies")}
     finally:
         await conn.close()
-    assert len(rows) == 7
+    assert len(rows) == 10  # 7 operational + 3 inventory tables
     assert all(r["relrowsecurity"] and r["relforcerowsecurity"] for r in rows)
     assert policies == {r["relname"] for r in rows}
 
@@ -210,3 +210,34 @@ async def test_downgrade_from_rls_restores_an_open_schema(migration_dsn: str) ->
     finally:
         await conn.close()
     assert (enabled, policies, column) == (0, 0, 0)
+
+
+async def test_inventory_tables_are_tenant_keyed_with_composite_foreign_keys(migration_dsn: str) -> None:
+    config = _config_for(migration_dsn)
+    await _upgrade(config, "head")
+
+    conn = await asyncpg.connect(migration_dsn)
+    try:
+        fks = await conn.fetch(
+            "SELECT conrelid::regclass::text AS tbl, pg_get_constraintdef(oid) AS definition "
+            "FROM pg_constraint WHERE contype = 'f' AND conrelid::regclass::text LIKE 'inventory_%'"
+        )
+    finally:
+        await conn.close()
+    assert len(fks) == 3
+    assert all("(organization_id," in row["definition"] and "ON DELETE CASCADE" in row["definition"] for row in fks)
+
+
+async def test_downgrade_0004_removes_only_the_inventory(migration_dsn: str) -> None:
+    config = _config_for(migration_dsn)
+    await _upgrade(config, "head")
+    await _downgrade(config, "0003")
+
+    conn = await asyncpg.connect(migration_dsn)
+    try:
+        inventory = await conn.fetchval("SELECT count(*) FROM pg_class WHERE relname LIKE 'inventory_%' AND relkind = 'r'")
+        forced = await conn.fetchval("SELECT count(*) FROM pg_class WHERE relkind = 'r' AND relforcerowsecurity")
+    finally:
+        await conn.close()
+    assert (inventory, forced) == (0, 7)
+

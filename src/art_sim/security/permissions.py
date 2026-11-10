@@ -28,6 +28,8 @@ class Permission(StrEnum):
     IDENTITY_ADMIN = "identity:admin"
     BILLING_READ = "billing:read"
     COMPLIANCE_READ = "compliance:read"
+    INVENTORY_READ = "inventory:read"
+    INVENTORY_WRITE = "inventory:write"
 
 
 _VIEWER = frozenset(
@@ -39,6 +41,7 @@ _VIEWER = frozenset(
         Permission.REMEDIATION_READ,
         Permission.VERIFICATION_READ,
         Permission.REPORT_READ,
+        Permission.INVENTORY_READ,
     }
 )
 _OPERATOR = _VIEWER | frozenset(
@@ -47,6 +50,7 @@ _OPERATOR = _VIEWER | frozenset(
         Permission.SIMULATION_APPROVE,
         Permission.SIMULATION_REJECT,
         Permission.SIMULATION_CANCEL,
+        Permission.INVENTORY_WRITE,
     }
 )
 ROLE_PERMISSIONS: dict[ApiRole, frozenset[Permission]] = {

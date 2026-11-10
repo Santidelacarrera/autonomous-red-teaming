@@ -20,12 +20,14 @@ from fastapi import FastAPI
 from art_sim.adapters.jsonl_audit_sink import JsonlDurableSecurityAuditSink
 from art_sim.adapters.mounted_secret_provider import MountedSecretsProvider
 from art_sim.adapters.otlp_telemetry import OtlpTelemetrySink
+from art_sim.adapters.postgres_inventory import PostgresInventoryStore
 from art_sim.adapters.postgres_store import PostgresOperationalStore, create_coordinator_pool
 from art_sim.adapters.redis_rate_limiter import RedisRateLimiter
 from art_sim.adapters.redis_streams_broker import RedisStreamsBrokerTransport, RedisStreamsSettings
 from art_sim.adapters.redis_token_revocation import RedisTokenRevocationStore
 from art_sim.api.production import create_production_app
 from art_sim.domain.exceptions import ConfigurationError
+from art_sim.inventory import InventoryService, intel_source_from_environment
 from art_sim.platform.config import (
     OperationalSettings,
     RuntimeEnvironment,
@@ -99,6 +101,7 @@ async def build_production_app() -> FastAPI:
     authenticator = OidcIdentityProvider(security_settings.oidc)
     scenario_ids = tuple(scenario.scenario_id for scenario in shadow_scenario_catalog())
 
+    inventory_store = PostgresInventoryStore(pool)
     return create_production_app(
         authenticator=authenticator,
         rate_limiter=rate_limiter,
@@ -112,4 +115,6 @@ async def build_production_app() -> FastAPI:
         operational_settings=operational_settings,
         dependency_settings=dependency_settings,
         scenario_ids=scenario_ids,
+        inventory_service=InventoryService(inventory_store, intel_source_from_environment()),
+        inventory_health=inventory_store.health_check,
     )

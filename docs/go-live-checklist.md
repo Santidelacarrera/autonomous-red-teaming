@@ -45,6 +45,14 @@ Not verifiable without the operator's accounts: items 1-8 above (production IdP 
 manager, DNS/TLS/WAF, SIEM, monitoring backend, signed-off retention values), a real payment provider, and signed
 build provenance (needs a public repository or Advanced Security; see `docs/supply-chain.md`).
 
+## Added 2026-11-10: inventory and threat intelligence
+
+| # | Item | Why it needs the operator | Evidence |
+|---|---|---|---|
+| 16 | **Feed the inventory**: export assets, relationships and findings from your own scanners/CMDB into the import format ([docs/inventory.md](inventory.md)) | only the operator has the scanner data; the platform never connects to infrastructure | `GET /api/v1/inventory` shows your counts; the Priorities page ranks real findings |
+| 17 | **Schedule the feed job** (compose `intel-fetch`, or Helm `intel.enabled` with a ReadWriteMany claim) and allow egress HTTPS to `www.cisa.gov` and `epss.empiricalsecurity.com` | network egress and storage class are the operator's | `GET /api/v1/inventory` -> `intel.kev/epss.age_days` stays at 0-1 |
+| 18 | Grant `ART_DATABASE_DSN`'s unprivileged role to the new tables (already covered by `deploy/postgres/app-role.sql` when run after migrations) | role provisioning is the operator's | `/readiness` -> `inventory: ok` |
+
 ## Recurring
 
 * Renew `authorizations/local-lab.json` before **2027-01-09** and whenever the attack catalogue

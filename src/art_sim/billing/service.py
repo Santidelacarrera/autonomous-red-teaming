@@ -191,6 +191,18 @@ class EntitlementService:
         count = self.assets_monitored(organization_id)
         if count is None:
             return None
+        return self._decide_assets(organization_id, count)
+
+    def require_asset_count(self, organization_id: str, count: int) -> EntitlementDecision:
+        """Raise :class:`QuotaExceededError` unless holding ``count`` assets fits the plan."""
+        if count < 0:
+            raise ValueError("asset count must not be negative")
+        decision = self._decide_assets(organization_id, count)
+        if not decision.allowed:
+            raise QuotaExceededError(decision)
+        return decision
+
+    def _decide_assets(self, organization_id: str, count: int) -> EntitlementDecision:
         base = self.check(organization_id, Metric.ASSETS_MONITORED, 1)
         if base.reason in (DecisionReason.NO_SUBSCRIPTION, DecisionReason.SUBSCRIPTION_INACTIVE,
                            DecisionReason.NOT_IN_PLAN):

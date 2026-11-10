@@ -48,6 +48,12 @@ spec:
               value: {{ .Values.secrets.brokerCredentialSecretName | quote }}
             - name: ART_SECRETS_DIR
               value: {{ .Values.secrets.mountPath | quote }}
+            {{- if .Values.intel.enabled }}
+            - name: ART_INTEL_KEV_PATH
+              value: /app/var/intel/kev.json
+            - name: ART_INTEL_EPSS_PATH
+              value: /app/var/intel/epss.csv.gz
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /health
@@ -74,6 +80,11 @@ spec:
               mountPath: /tmp
             - name: var
               mountPath: /app/var
+            {{- if .Values.intel.enabled }}
+            - name: intel
+              mountPath: /app/var/intel
+              readOnly: true
+            {{- end }}
       volumes:
         - name: secrets
           secret:
@@ -85,3 +96,9 @@ spec:
         - name: var
           emptyDir:
             sizeLimit: 128Mi
+        {{- if .Values.intel.enabled }}
+        - name: intel
+          persistentVolumeClaim:
+            claimName: {{ required "intel.existingClaim is required when intel.enabled" .Values.intel.existingClaim }}
+            readOnly: true
+        {{- end }}

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
@@ -20,6 +20,7 @@ from art_sim.api.services import (
     SimulationService,
 )
 from art_sim.domain.exceptions import ConfigurationError
+from art_sim.inventory import InventoryService
 from art_sim.observability.sink import (
     ExternalOperationalTelemetrySink,
     TelemetryCapability,
@@ -62,6 +63,8 @@ def create_production_app(
     operational_settings: OperationalSettings,
     dependency_settings: ProductionDependencySettings | None = None,
     scenario_ids: tuple[str, ...],
+    inventory_service: InventoryService | None = None,
+    inventory_health: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
     """Compose production from explicit real adapters and validate them before serving.
 
@@ -133,6 +136,8 @@ def create_production_app(
         or getattr(token_revocations, "scope", None) is not RevocationScope.DISTRIBUTED
     ):
         raise ConfigurationError("Production requires a shared token revocation store")
+    if inventory_service is not None and not inventory_service.durable:
+        raise ConfigurationError("Production requires a durable inventory store")
     revocation_ttl = authenticator_settings.max_token_lifetime_seconds + authenticator_settings.clock_skew_seconds
 
     async def secret_ready() -> None:
@@ -150,6 +155,7 @@ def create_production_app(
             "audit": security_audit.health_check,
             "token_revocation": token_revocations.health_check,
             "telemetry": telemetry.health_check,
+            **({"inventory": inventory_health} if inventory_health is not None else {}),
         }
     )
 
@@ -211,4 +217,5 @@ def create_production_app(
         review_service=SimulationReviewService(store),
         cancellation_service=CancellationService(store, dispatcher),
         exposure_service=ExposureService(shadow_scenario_catalog()),
+        inventory_service=inventory_service,
     )

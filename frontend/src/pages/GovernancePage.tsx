@@ -41,11 +41,27 @@ export function GovernancePage({ api, canCompliance, canBilling }: { readonly ap
 export function CompliancePanel({ api }: { readonly api: SimulationApi }) {
   const [framework, setFramework] = useState("");
   const { loading, error, data } = useLoaded(() => api.complianceReport(framework || undefined), [api, framework]);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<unknown>(null);
+  const download = async () => {
+    setDownloading(true);
+    setDownloadError(null);
+    try {
+      const url = URL.createObjectURL(await api.complianceReportPdf(framework || undefined));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "control-evidence-report.pdf";
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (reason: unknown) { setDownloadError(reason); } finally { setDownloading(false); }
+  };
   return <Panel title="Control evidence" eyebrow="REPOSITORY ARTIFACTS + OPERATOR ATTESTATIONS" className="governance">
     <div className="governance-body">
       <label className="governance-select">Framework
         <select value={framework} onChange={(event) => setFramework(event.target.value)}>{FRAMEWORKS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}</select>
       </label>
+      <button className="secondary-button" disabled={downloading || loading || Boolean(error)} onClick={() => void download()}>{downloading ? "Preparing PDF…" : "Download PDF"}</button>
+      {downloadError ? <ErrorState error={downloadError} /> : null}
       {loading ? <LoadingState /> : error ? <NotConfigured what="Compliance reporting" error={error} /> : data ? <ComplianceView report={data} /> : null}
     </div>
   </Panel>;

@@ -10,8 +10,10 @@ from uuid import UUID
 from art_sim.compliance import (
     Attestation,
     ComplianceEngine,
+    ComplianceReport,
     Framework,
     render_markdown,
+    render_pdf,
     report_dict,
 )
 from art_sim.domain.exceptions import ResultNotAvailableError
@@ -281,15 +283,22 @@ class ComplianceService:
         self._attestations = tuple(attestations)
         self._test_results = test_results
 
-    def report(self, framework: str | None = None, *, as_markdown: bool = False) -> dict[str, object]:
-        """Assess one framework (or all). Raises ValueError for an unknown framework name."""
+    def _assess(self, framework: str | None) -> ComplianceReport:
         frameworks = [Framework(framework)] if framework else None
-        result = self._engine.assess(
+        return self._engine.assess(
             frameworks=frameworks,
             attestations=self._attestations,
             test_results=self._test_results,
             now=datetime.now(UTC),
         )
+
+    def report(self, framework: str | None = None, *, as_markdown: bool = False) -> dict[str, object]:
+        """Assess one framework (or all). Raises ValueError for an unknown framework name."""
+        result = self._assess(framework)
         if as_markdown:
             return {"format": "markdown", "content": render_markdown(result)}
         return report_dict(result)
+
+    def report_pdf(self, framework: str | None = None) -> bytes:
+        """The same evidence report as a PDF document. Raises ValueError for an unknown framework."""
+        return render_pdf(self._assess(framework))

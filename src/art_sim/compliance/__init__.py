@@ -10,6 +10,7 @@ from art_sim.compliance.models import (
     ExecutionResult,
     Framework,
 )
+from art_sim.compliance.pdf import render_pdf
 from art_sim.compliance.render import render_markdown, report_dict
 
 __all__ = [
@@ -23,5 +24,6 @@ __all__ = [
     "FilesystemInspector",
     "Framework",
     "render_markdown",
+    "render_pdf",
     "report_dict",
 ]

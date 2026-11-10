@@ -6,6 +6,30 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Tenant inventory and explainable remediation priorities** ([docs/inventory.md](docs/inventory.md)):
+  `POST /api/v1/inventory/import`, `GET /api/v1/inventory`, `GET /api/v1/inventory/priorities`,
+  `DELETE /api/v1/inventory/assets/{id}`. Operator-supplied assets, relationships and findings are
+  ranked by CVSS, EPSS, CISA KEV, validated-exploit evidence, business impact and the share of the
+  tenant's own attack-route mass through the asset (`route_mass_share`). Unknown factors are listed,
+  never assumed. Permissions `inventory:read` (all roles) / `inventory:write` (operator, admin).
+- **Durable inventory in PostgreSQL** (migration `0004`): tenant-keyed tables with composite foreign
+  keys, forced row-level security (`WITH CHECK` included) and a store that narrows its own scope to a
+  single tenant for every statement. `inventory: ok` joins `/readiness`; the DR drill seeds and
+  restores inventory rows and asserts 10/10 tables stay under RLS.
+- **Threat-intelligence pipeline**: `scripts/fetch_intel_feeds.py` (allow-listed HTTPS hosts,
+  redirect and size bounds, validation before atomic publication), `FileIntelSource` (reload on
+  change, keeps the last good data, reports age and errors), compose `intel-fetch` service and Helm
+  `intel` CronJob. Verified against the live feeds: 1,779 KEV entries and 402,773 EPSS scores.
+- **PDF control-evidence report**: `GET /api/v1/compliance/report?format=pdf` (platform operators
+  only) and a *Download PDF* button on the Governance page. A dependency-free, deterministic PDF 1.4
+  writer (standard Helvetica, no active content: no JavaScript, links, launch actions or embedded
+  files) that carries exactly the markdown report's wording: evidence availability, never a verdict.
+  Validated with an independent reader (`pypdf`, strict mode, cross-reference offsets checked).
+- **Priorities page** in the console (ranked table, per-finding explanation, feed-freshness banner,
+  unknowns shown as unknown). The asset-count entitlement (`require_asset_count`) is now enforced on
+  import and the `assets_monitored` gauge is measured.
+
 ### Security
 - **The Helm chart could not start the API (found by comparing it with the application, not by linting).**
   The production composition requires 10 variables the chart never set (`ART_BROKER_ENDPOINT`, `ART_BROKER_QUEUE`,

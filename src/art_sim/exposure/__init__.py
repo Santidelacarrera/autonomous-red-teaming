@@ -11,6 +11,7 @@ from art_sim.exposure.choke_points import (
     MitigationEstimate,
     StaticMitigationCatalog,
     UnknownMitigationCatalog,
+    route_mass_share,
     simulate_mitigation,
 )
 from art_sim.exposure.graph import ExposureGraph
@@ -30,5 +31,6 @@ __all__ = (
     "UnknownMitigationCatalog",
     "analyse_exposure",
     "enumerate_routes",
+    "route_mass_share",
     "simulate_mitigation",
 )

@@ -35,3 +35,15 @@ main { min-width: 0; }.topbar { min-height: 94px; display: flex; align-items: ce
 .control-partial_evidence { color: #f0be5a; border-color: #705426; }
 .control-no_evidence { color: #f07b7b; border-color: #70353a; }
 .control-out_of_platform_scope { color: #a4b1bd; }
+
+/* Remediation priorities */
+.priority-row td { vertical-align: middle; }
+.priority-sub { margin-top: 3px; color: #71828e; font-size: 11px; }
+.priority-bar { display: inline-block; width: 90px; height: 7px; margin-right: 9px; vertical-align: middle; border-radius: 4px; background: #17222c; overflow: hidden; }
+.priority-bar i { display: block; height: 100%; border-radius: 4px; background: #57d6e8; }
+.priority-bar.medium i { background: #ecbd55; } .priority-bar.high i { background: #f0955a; } .priority-bar.critical i { background: #f07b7b; }
+.priority-detail td { background: #0b1016; }
+.priority-detail p { margin: 0 0 10px; color: #a9bac4; font-size: 12px; line-height: 1.6; }
+.priority-factors { margin: 0 0 10px; padding-left: 18px; color: #9db0ba; font-size: 12px; line-height: 1.7; }
+.priority-factors small { color: #6c808d; }
+.priority-missing { display: flex; flex-wrap: wrap; gap: 6px; }

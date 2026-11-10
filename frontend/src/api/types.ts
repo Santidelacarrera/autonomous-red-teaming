@@ -188,3 +188,20 @@ export interface BillingUsage {
   invoice_preview?: { amount: string | null; currency: string; interval: string; basis: string[]; note: string };
   ledger_durable?: boolean;
 }
+
+export interface IntelFeedStatus { configured: boolean; loaded: boolean; entries: number | null; published: string | null; age_days: number | null; error: string | null; }
+export interface IntelStatus { configured: boolean; kev?: IntelFeedStatus; epss?: IntelFeedStatus; }
+export interface InventorySummary { data_source: string; durable: boolean; assets: number; relationships: number; findings: number; intel: IntelStatus; }
+export interface PriorityFactor { name: string; value: number; weight: number; detail: string; }
+export interface PriorityItem {
+  vulnerability_id: string; cve_id: string | null; title: string; asset_id: string; asset_name: string;
+  status: "detected" | "confirmed" | "inferred"; evidence_refs: string[]; cvss: number;
+  exploitability: number; business_impact: number; attack_path: number; risk: number; remediation_priority: number;
+  factors: PriorityFactor[]; missing_factors: string[]; explanation: string;
+}
+export interface PrioritiesReport {
+  data_source: string; assets: number; relationships: number; findings: number;
+  attack_path_basis: string; attack_path_lower_bound: boolean;
+  intel: { available: boolean; note?: string; kev_entries?: number; epss_entries?: number; age_days?: { kev: number | null; epss: number | null }; status?: IntelStatus };
+  items: PriorityItem[]; truncated: boolean;
+}

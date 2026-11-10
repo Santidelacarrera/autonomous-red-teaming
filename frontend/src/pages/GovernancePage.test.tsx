@@ -1,5 +1,5 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiClientError } from "../api/client";
 import type { SimulationApi } from "../api/simulations";
 import type { BillingUsage, ComplianceReport } from "../api/types";
@@ -29,7 +29,7 @@ const usage: BillingUsage = {
   ledger_durable: false,
 };
 
-const api = (overrides: Partial<Record<"complianceReport" | "billingUsage", () => Promise<unknown>>>) => overrides as unknown as SimulationApi;
+const api = (overrides: Partial<Record<"complianceReport" | "complianceReportPdf" | "billingUsage", (...args: never[]) => Promise<unknown>>>) => overrides as unknown as SimulationApi;
 
 describe("Governance", () => {
   afterEach(cleanup);
@@ -70,5 +70,30 @@ describe("Governance", () => {
   it("renders a subscription-less organization honestly", () => {
     render(<BillingView usage={{ organization_id: "x", subscription: null, note: "No subscription: every metered action is denied." }} />);
     expect(screen.getByText(/every metered action is denied/)).toBeTruthy();
+  });
+});
+
+describe("Compliance PDF download", () => {
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+  it("requests the PDF for the selected framework and offers it as a file", async () => {
+    const pdf = vi.fn(() => Promise.resolve(new Blob(["%PDF-1.4"], { type: "application/pdf" })));
+    URL.createObjectURL = vi.fn(() => "blob:report");
+    URL.revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    render(<CompliancePanel api={api({ complianceReport: () => Promise.resolve(report), complianceReportPdf: pdf })} />);
+    await screen.findByText(/not an audit opinion/);
+    fireEvent.click(screen.getByRole("button", { name: "Download PDF" }));
+    await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+    expect(pdf).toHaveBeenCalledWith(undefined);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:report");
+  });
+
+  it("shows the failure instead of a silent no-op", async () => {
+    const pdf = () => Promise.reject(new ApiClientError("Nope", 403, "FORBIDDEN", "req-1"));
+    render(<CompliancePanel api={api({ complianceReport: () => Promise.resolve(report), complianceReportPdf: pdf })} />);
+    await screen.findByText(/not an audit opinion/);
+    fireEvent.click(screen.getByRole("button", { name: "Download PDF" }));
+    await waitFor(() => expect(screen.getByText(/Nope|permission|not allowed/i)).toBeTruthy());
   });
 });

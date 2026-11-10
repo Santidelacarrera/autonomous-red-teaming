@@ -154,7 +154,7 @@ async def test_compliance_report_contract(tmp_path: Path) -> None:
     statuses = {c["control_id"]: c["status"] for c in body["controls"]}
     assert statuses["CC7.4"] == "out_of_platform_scope" and statuses["CC6.7"] == "partial_evidence"
     assert client.get("/api/v1/compliance/report?framework=nope", headers=PLATFORM).status_code == 422
-    assert client.get("/api/v1/compliance/report?format=pdf", headers=PLATFORM).status_code == 422
+    assert client.get("/api/v1/compliance/report?format=docx", headers=PLATFORM).status_code == 422
     md = client.get("/api/v1/compliance/report?format=markdown", headers=PLATFORM).json()
     assert md["format"] == "markdown" and md["content"].startswith("# Control evidence report")
 

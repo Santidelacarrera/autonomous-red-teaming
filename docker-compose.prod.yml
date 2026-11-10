@@ -68,8 +68,11 @@ services:
       ART_RATE_LIMIT_ENDPOINT: "redis://redis:6379/0"
       ART_OTLP_ENDPOINT: "http://otel-collector:4318"
       ART_AUDIT_PATH: "/app/var/audit/security.jsonl"
+      # Threat-intelligence feeds refreshed by the intel-fetch service (read-only here).
+      ART_INTEL_KEV_PATH: "/app/var/intel/kev.json"
+      ART_INTEL_EPSS_PATH: "/app/var/intel/epss.csv.gz"
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${ART_HTTP_PORT:-8080}:8080"
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m
@@ -81,6 +84,26 @@ services:
     mem_limit: 512m
     volumes:
       - ./deploy/secrets:/run/secrets:ro
+      - intel-data:/app/var/intel:ro
+    restart: unless-stopped
+
+  intel-fetch:
+    # Refreshes CISA KEV + FIRST EPSS every 6 hours. Each feed is validated with the API's own strict
+    # parsers before it atomically replaces the file; on failure the previous feed is kept and the
+    # API reports its age (GET /api/v1/inventory -> intel.*.age_days). Needs egress HTTPS to
+    # www.cisa.gov and epss.empiricalsecurity.com.
+    image: art-sim:local
+    command: ["sh", "-c", "while true; do python scripts/fetch_intel_feeds.py; sleep 21600; done"]
+    environment:
+      ART_INTEL_DIR: "/app/var/intel"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - intel-data:/app/var/intel
     restart: unless-stopped
 
   migrate:
@@ -170,3 +193,4 @@ services:
 
 volumes:
   pg-data:
+  intel-data:

@@ -31,6 +31,11 @@ from art_sim.billing import (
 )
 from art_sim.compliance import ComplianceEngine, FilesystemInspector
 from art_sim.domain.exceptions import ConfigurationError
+from art_sim.inventory import (
+    InMemoryInventoryStore,
+    InventoryService,
+    intel_source_from_environment,
+)
 from art_sim.platform.checkpoint import sqlite_langgraph_checkpointer
 from art_sim.platform.config import (
     OperationalSettings,
@@ -98,6 +103,18 @@ def create_local_app() -> FastAPI:
             finally:
                 await dispatcher.stop()
 
+    entitlements = EntitlementService(
+        (
+            Plan(
+                "development",
+                "Development (unlimited, unpriced)",
+                {Metric.SIMULATION_RUN: None, Metric.EXPOSURE_ANALYSIS: None, Metric.ASSETS_MONITORED: None},
+                frozenset({"choke_points"}),
+            ),
+        ),
+        SubscriptionRegistry(development_default_plan_id="development"),
+        InMemoryUsageLedger(),
+    )
     return create_app(
         SimulationService(
             store,
@@ -118,18 +135,8 @@ def create_local_app() -> FastAPI:
         exposure_service=ExposureService(configured_scenarios),
         # Development only: an unlimited, unpriced plan for every organization and an in-memory
         # (non-durable) usage ledger. Production composition leaves billing unconfigured.
-        entitlements=EntitlementService(
-            (
-                Plan(
-                    "development",
-                    "Development (unlimited, unpriced)",
-                    {Metric.SIMULATION_RUN: None, Metric.EXPOSURE_ANALYSIS: None},
-                    frozenset({"choke_points"}),
-                ),
-            ),
-            SubscriptionRegistry(development_default_plan_id="development"),
-            InMemoryUsageLedger(),
-        ),
+        entitlements=entitlements,
+        inventory_service=InventoryService(InMemoryInventoryStore(), intel_source_from_environment(), entitlements),
         compliance_service=ComplianceService(ComplianceEngine(FilesystemInspector(_REPOSITORY_ROOT))),
     )
 

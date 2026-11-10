@@ -1,0 +1,58 @@
+{{- if .Values.intel.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "art-sim.fullname" . }}-intel
+  labels:
+    {{- include "art-sim.labels" . | nindent 4 }}
+    app.kubernetes.io/component: intel
+spec:
+  schedule: {{ .Values.intel.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: {{ .Values.intel.activeDeadlineSeconds }}
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            {{- include "art-sim.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: intel
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "art-sim.serviceAccountName" . }}
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          containers:
+            - name: intel-fetch
+              image: {{ include "art-sim.image" . | quote }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              securityContext:
+                {{- toYaml .Values.containerSecurityContext | nindent 16 }}
+              # Validates each feed with the API's own strict parsers before atomically replacing the file.
+              command: ["python", "scripts/fetch_intel_feeds.py"]
+              env:
+                - name: ART_INTEL_DIR
+                  value: /app/var/intel
+              resources:
+                {{- toYaml .Values.resources | nindent 16 }}
+              volumeMounts:
+                - name: intel
+                  mountPath: /app/var/intel
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: intel
+              persistentVolumeClaim:
+                claimName: {{ required "intel.existingClaim is required when intel.enabled" .Values.intel.existingClaim }}
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 64Mi
+{{- end }}
