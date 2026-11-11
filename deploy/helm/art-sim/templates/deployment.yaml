@@ -48,6 +48,12 @@ spec:
               value: {{ .Values.secrets.brokerCredentialSecretName | quote }}
             - name: ART_SECRETS_DIR
               value: {{ .Values.secrets.mountPath | quote }}
+            {{- if .Values.billing.enabled }}
+            - name: ART_BILLING_PLANS_PATH
+              value: /app/etc/billing/plans.json
+            - name: ART_BILLING_SUBSCRIPTIONS_PATH
+              value: /app/etc/billing/subscriptions.json
+            {{- end }}
             {{- if .Values.intel.enabled }}
             - name: ART_INTEL_KEV_PATH
               value: /app/var/intel/kev.json
@@ -85,6 +91,11 @@ spec:
               mountPath: /app/var/intel
               readOnly: true
             {{- end }}
+            {{- if .Values.billing.enabled }}
+            - name: billing
+              mountPath: /app/etc/billing
+              readOnly: true
+            {{- end }}
       volumes:
         - name: secrets
           secret:
@@ -101,4 +112,9 @@ spec:
           persistentVolumeClaim:
             claimName: {{ required "intel.existingClaim is required when intel.enabled" .Values.intel.existingClaim }}
             readOnly: true
+        {{- end }}
+        {{- if .Values.billing.enabled }}
+        - name: billing
+          configMap:
+            name: {{ required "billing.existingConfigMap is required when billing.enabled" .Values.billing.existingConfigMap }}
         {{- end }}

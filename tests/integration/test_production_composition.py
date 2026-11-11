@@ -110,3 +110,41 @@ async def test_production_app_starts_and_serves_health(monkeypatch: pytest.Monke
             assert denied.status_code in (401, 503)
             # Hardened security headers are present on production responses.
             assert health.headers["Strict-Transport-Security"].startswith("max-age=")
+
+
+async def test_billing_files_wire_a_durable_ledger_into_readiness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    if not await _pg_reachable():
+        pytest.skip("No PostgreSQL reachable for the production composition test")
+    import json
+
+    secrets_dir = tmp_path / "secrets"
+    _write_secrets(secrets_dir)
+    _apply_env(monkeypatch, secrets_dir, tmp_path / "audit" / "security.jsonl")
+    plans = tmp_path / "plans.json"
+    plans.write_text(json.dumps({"plans": [{"plan_id": "p", "name": "P", "limits": {"simulation_run": 5}}]}), encoding="utf-8")
+    subs = tmp_path / "subs.json"
+    subs.write_text(
+        json.dumps({"subscriptions": [{"organization_id": "acme", "plan_id": "p", "period_anchor": "2026-11-01T00:00:00+00:00"}]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ART_BILLING_PLANS_PATH", str(plans))
+    monkeypatch.setenv("ART_BILLING_SUBSCRIPTIONS_PATH", str(subs))
+
+    app = await build_production_app()
+    async with app.router.lifespan_context(app), AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        checks = (await client.get("/readiness")).json()["checks"]
+    # Both durable adapters are part of readiness; the ledger/inventory tables may not exist in this
+    # bootstrap database, in which case readiness says so instead of pretending.
+    assert {"inventory", "billing_ledger"} <= set(checks)
+
+
+async def test_half_configured_billing_refuses_to_start(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    if not await _pg_reachable():
+        pytest.skip("No PostgreSQL reachable for the production composition test")
+    secrets_dir = tmp_path / "secrets"
+    _write_secrets(secrets_dir)
+    _apply_env(monkeypatch, secrets_dir, tmp_path / "audit" / "security.jsonl")
+    monkeypatch.setenv("ART_BILLING_PLANS_PATH", str(tmp_path / "plans.json"))
+    monkeypatch.delenv("ART_BILLING_SUBSCRIPTIONS_PATH", raising=False)
+    with pytest.raises(ConfigurationError, match="together"):
+        await build_production_app()

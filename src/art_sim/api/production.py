@@ -19,6 +19,7 @@ from art_sim.api.services import (
     SimulationReviewService,
     SimulationService,
 )
+from art_sim.billing import EntitlementService
 from art_sim.domain.exceptions import ConfigurationError
 from art_sim.inventory import InventoryService
 from art_sim.observability.sink import (
@@ -65,6 +66,8 @@ def create_production_app(
     scenario_ids: tuple[str, ...],
     inventory_service: InventoryService | None = None,
     inventory_health: Callable[[], Awaitable[None]] | None = None,
+    entitlements: EntitlementService | None = None,
+    entitlements_health: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
     """Compose production from explicit real adapters and validate them before serving.
 
@@ -138,6 +141,8 @@ def create_production_app(
         raise ConfigurationError("Production requires a shared token revocation store")
     if inventory_service is not None and not inventory_service.durable:
         raise ConfigurationError("Production requires a durable inventory store")
+    if entitlements is not None and not entitlements.ledger_durable:
+        raise ConfigurationError("Production metering requires a durable usage ledger")
     revocation_ttl = authenticator_settings.max_token_lifetime_seconds + authenticator_settings.clock_skew_seconds
 
     async def secret_ready() -> None:
@@ -156,6 +161,7 @@ def create_production_app(
             "token_revocation": token_revocations.health_check,
             "telemetry": telemetry.health_check,
             **({"inventory": inventory_health} if inventory_health is not None else {}),
+            **({"billing_ledger": entitlements_health} if entitlements_health is not None else {}),
         }
     )
 
@@ -218,4 +224,5 @@ def create_production_app(
         cancellation_service=CancellationService(store, dispatcher),
         exposure_service=ExposureService(shadow_scenario_catalog()),
         inventory_service=inventory_service,
+        entitlements=entitlements,
     )

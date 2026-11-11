@@ -80,20 +80,48 @@ them with real prospects and their own cost to serve.
 Mechanics added for them: a `Subscription` can carry a **negotiated `discount_percent`** (early-access /
 design-partner pricing, applied on top of the annual discount) and a billing interval; `compute_invoice_preview`
 returns the amount **and the arithmetic behind it** (`basis`). The **`assets_monitored` gauge** is a cap, not a
-counter: `EntitlementService.report_assets()` is the only way to set it and nothing in the platform calls it yet
-(no discovery connectors), so a per-asset price reads **unknown ("not measured")**, never 0. Features are enforced
+counter: `EntitlementService.report_assets()` is the only way to set it. The tenant inventory ([inventory.md](inventory.md))
+calls it on every import and delete, and refuses an import that would exceed the plan's cap; until an organization has
+imported anything the per-asset price reads **unknown ("not measured")**, never 0. Features are enforced
 at the API: a plan without `choke_points` gets `402 FEATURE_NOT_IN_PLAN` on the exposure endpoint, which does not
 consume quota. (The compliance report is no longer a plan feature: it is platform-level.)
+
+### Production metering (durable ledger, operator-defined plans)
+
+Set **both** `ART_BILLING_PLANS_PATH` and `ART_BILLING_SUBSCRIPTIONS_PATH` (neither, or startup is refused) to
+two JSON files you write from your own commercial records. The Helm chart mounts them from a ConfigMap
+(`billing.enabled`, `billing.existingConfigMap`); subscriptions are read at start-up, so roll the pods after a change.
+
+```json
+{"plans": [{"plan_id": "team", "name": "Team",
+            "limits": {"simulation_run": 100, "exposure_analysis": null, "assets_monitored": 500},
+            "features": ["choke_points"], "monthly_price": "499.00"}]}
+```
+
+```json
+{"subscriptions": [{"organization_id": "acme", "plan_id": "team",
+                    "period_anchor": "2026-11-01T00:00:00+00:00", "status": "active"}]}
+```
+
+Validation is strict and nothing is coerced: unknown keys, JSON numbers for money (prices are decimal strings),
+negative or boolean limits, unknown metrics, naive timestamps, an anchor day above 28, a subscription that
+names an unknown plan, duplicate ids, or a file over 1 MiB all stop the process at start-up.
+
+With the files present, usage goes to `PostgresUsageLedger` (migration `0005`, forced row-level security, the store
+narrows its connection to one tenant per statement). Quota enforcement is **atomic across replicas**: the
+check-and-record runs in one transaction under a per-(organization, metric) advisory lock, so two replicas can no
+longer both read "9 of 10" and both record. `tests/integration/test_postgres_usage_ledger.py` fires 60 concurrent
+consumers from two independent pools at a cap of 10 and requires exactly 10 to be recorded; a replayed event id is
+answered as a duplicate (neither charged nor refused) even when the cap is exhausted, and usage survives a restart.
+`GET /api/v1/billing/usage` then reports `ledger_durable: true`, and `/readiness` includes `billing_ledger`.
 
 ### What is NOT built (do not read this as done)
 
 * **No payment provider** (Stripe etc.): nothing is charged, invoiced or sent anywhere. That needs
   real credentials and a decision by a person.
-* **The ledger and subscription registry are in-memory** (`ledger_durable: false` in the response):
-  usage is lost on restart and not shared across replicas. A production deployment needs a transactional
-  store (PostgreSQL) behind the `UsageLedger` protocol; the quota check and the record are separate
-  steps, so concurrent requests can overshoot a cap by the number of in-flight requests.
-* Production composition (`api/production.py`) leaves billing unconfigured on purpose; the development
+* **The development composition keeps an in-memory ledger** (`ledger_durable: false`): usage is lost on restart.
+  Production no longer does (see below).
+* Production composition leaves billing **off unless the operator supplies both files**; the development
   composition (`api/main.py`) wires an unlimited, unpriced `development` plan so local use is unaffected.
 * No self-service plan changes, no admin API to manage subscriptions or attestations, no dunning, tax or
   proration.

@@ -413,7 +413,7 @@ def create_app(
     ) -> dict[str, object]:
         await limit(request, identity.subject, RateLimitPolicy("simulation_create", security.simulation_creates_per_minute))
         if entitlements is not None:
-            entitlements.require(identity.organization_id, Metric.SIMULATION_RUN)
+            await entitlements.require(identity.organization_id, Metric.SIMULATION_RUN)
         try:
             run, created = await simulation_service.create(
                 body.scenario_id,
@@ -425,7 +425,7 @@ def create_app(
             if created:
                 metrics.increment("simulation_created_total")
                 if entitlements is not None:
-                    entitlements.record(identity.organization_id, Metric.SIMULATION_RUN, f"run:{run.run_id}")
+                    await entitlements.record(identity.organization_id, Metric.SIMULATION_RUN, f"run:{run.run_id}")
             await emit(request, SecurityEventType.SIMULATION_CREATED, "succeeded", identity, run.run_id)
             return {**_run_response(run), "created": created}
         except ValueError as exc:
@@ -445,7 +445,7 @@ def create_app(
             RateLimitPolicy("simulation_create", security.simulation_creates_per_minute),
         )
         if entitlements is not None:
-            entitlements.require(identity.organization_id, Metric.SIMULATION_RUN, body.count)
+            await entitlements.require(identity.organization_id, Metric.SIMULATION_RUN, body.count)
         try:
             runs = await simulation_service.create_batch(
                 body.scenario_ids,
@@ -460,7 +460,7 @@ def create_app(
         for run in runs:
             metrics.increment("simulation_created_total")
             if entitlements is not None:
-                entitlements.record(identity.organization_id, Metric.SIMULATION_RUN, f"run:{run.run_id}")
+                await entitlements.record(identity.organization_id, Metric.SIMULATION_RUN, f"run:{run.run_id}")
             await emit(
                 request,
                 SecurityEventType.SIMULATION_CREATED,
@@ -633,7 +633,7 @@ def create_app(
         if entitlements is not None:
             entitlements.require_feature(identity.organization_id, "choke_points")
             # Counted once per run: re-opening the tab replays the same event and is not charged.
-            entitlements.consume(identity.organization_id, Metric.EXPOSURE_ANALYSIS, f"exposure:{run.run_id}")
+            await entitlements.consume(identity.organization_id, Metric.EXPOSURE_ANALYSIS, f"exposure:{run.run_id}")
         # CPU-bound graph analysis: run it off the event loop so health checks and every other
         # request keep being served while it computes.
         return await asyncio.to_thread(exposure_service.analyse, run.scenario_id)
@@ -764,7 +764,7 @@ def create_app(
             raise ResultNotAvailableError("Billing is not configured")
         await limit(request, identity.subject, RateLimitPolicy("admin", security.admin_requests_per_minute))
         await emit(request, SecurityEventType.ADMIN_READ, "succeeded", identity)
-        return entitlements.summary(identity.organization_id)
+        return await entitlements.summary(identity.organization_id)
 
     @app.get("/api/v1/compliance/report", tags=["compliance"], response_model=None)
     async def compliance_report(

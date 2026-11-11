@@ -21,6 +21,15 @@ All notable changes to this project are documented here. The format is based on
   redirect and size bounds, validation before atomic publication), `FileIntelSource` (reload on
   change, keeps the last good data, reports age and errors), compose `intel-fetch` service and Helm
   `intel` CronJob. Verified against the live feeds: 1,779 KEV entries and 402,773 EPSS scores.
+- **Offline inventory importers** (`art_sim.inventory.importers`, `scripts/inventory_sync.py`): convert saved
+  `aws ec2/rds/iam/s3/inspector2` and `kubectl` JSON into inventory bundles with deterministic ids (re-sync updates),
+  relationships only where the export proves them, warnings for what cannot be resolved, API-sized chunks, and a
+  refusal to send a bearer token over plain HTTP. Tested with real AWS response shapes (moto) and end to end through the API.
+- **Durable, cap-safe usage ledger** (`PostgresUsageLedger`, migration `0005`) and operator billing files
+  (`ART_BILLING_PLANS_PATH` / `ART_BILLING_SUBSCRIPTIONS_PATH`, strictly validated, none shipped). Entitlement checks
+  are now asynchronous and `consume` is one atomic check-and-record under a per-(organization, metric) advisory lock,
+  which closes the documented overshoot across replicas; 60 concurrent consumers from two pools at a cap of 10 record
+  exactly 10. Helm `billing.*` values mount the files; `/readiness` reports `billing_ledger`.
 - **PDF control-evidence report**: `GET /api/v1/compliance/report?format=pdf` (platform operators
   only) and a *Download PDF* button on the Governance page. A dependency-free, deterministic PDF 1.4
   writer (standard Helvetica, no active content: no JavaScript, links, launch actions or embedded

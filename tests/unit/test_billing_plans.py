@@ -76,10 +76,10 @@ def test_unmeasured_assets_make_a_per_asset_price_unknown_not_zero() -> None:
     assert preview.amount is None and "not measured" in preview.basis[0]
 
 
-def test_asset_gauge_is_unknown_until_measured_and_capped_by_the_plan() -> None:
+async def test_asset_gauge_is_unknown_until_measured_and_capped_by_the_plan() -> None:
     svc = _service(_sub("starter"), Subscription("big", "enterprise", ANCHOR))
     assert svc.assets_monitored("acme") is None and svc.check_assets("acme") is None
-    usage = svc.summary("acme")["usage"]
+    usage = (await svc.summary("acme"))["usage"]
     assert usage["assets_monitored"] == {"used": None, "limit": 50, "remaining": None}  # type: ignore[index]
     svc.report_assets("acme", 50)
     at_cap = svc.check_assets("acme")
@@ -90,7 +90,7 @@ def test_asset_gauge_is_unknown_until_measured_and_capped_by_the_plan() -> None:
     svc.report_assets("big", 100_000)
     unlimited = svc.check_assets("big")
     assert unlimited is not None and unlimited.allowed
-    assert svc.summary("big")["invoice_preview"]["amount"] == "2000000.00"  # type: ignore[index]
+    assert (await svc.summary("big"))["invoice_preview"]["amount"] == "2000000.00"  # type: ignore[index]
     with pytest.raises(ValueError, match="negative"):
         svc.report_assets("acme", -1)
 

@@ -168,6 +168,15 @@ retention:
   schedule: "17 3 * * *"
   activeDeadlineSeconds: 1800
 
+# Usage metering and plan limits. Disabled by default: the platform ships no prices, plans or
+# subscriptions. Enable it with an existing ConfigMap holding two keys, plans.json and
+# subscriptions.json (format: docs/compliance-and-billing.md). Usage is then recorded in the durable
+# PostgreSQL ledger (migration 0005), which keeps quotas exact across replicas. Subscriptions are read
+# at start-up: roll the pods after changing them.
+billing:
+  enabled: false
+  existingConfigMap: ""
+
 # Threat-intelligence feeds (CISA KEV + FIRST EPSS) used to rank findings. Disabled by default: it needs
 # (1) egress HTTPS to www.cisa.gov and epss.empiricalsecurity.com for the fetch CronJob and (2) a
 # ReadWriteMany PersistentVolumeClaim, written by the CronJob and mounted read-only by the API pods.

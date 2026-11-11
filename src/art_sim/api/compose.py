@@ -22,10 +22,12 @@ from art_sim.adapters.mounted_secret_provider import MountedSecretsProvider
 from art_sim.adapters.otlp_telemetry import OtlpTelemetrySink
 from art_sim.adapters.postgres_inventory import PostgresInventoryStore
 from art_sim.adapters.postgres_store import PostgresOperationalStore, create_coordinator_pool
+from art_sim.adapters.postgres_usage_ledger import PostgresUsageLedger
 from art_sim.adapters.redis_rate_limiter import RedisRateLimiter
 from art_sim.adapters.redis_streams_broker import RedisStreamsBrokerTransport, RedisStreamsSettings
 from art_sim.adapters.redis_token_revocation import RedisTokenRevocationStore
 from art_sim.api.production import create_production_app
+from art_sim.billing import EntitlementService, SubscriptionRegistry, billing_files_from_environment
 from art_sim.domain.exceptions import ConfigurationError
 from art_sim.inventory import InventoryService, intel_source_from_environment
 from art_sim.platform.config import (
@@ -102,6 +104,15 @@ async def build_production_app() -> FastAPI:
     scenario_ids = tuple(scenario.scenario_id for scenario in shadow_scenario_catalog())
 
     inventory_store = PostgresInventoryStore(pool)
+    # Metering is optional: both billing files or neither. With them, usage is recorded in the durable,
+    # cap-safe PostgreSQL ledger (a process-local ledger would let every replica overshoot a quota).
+    billing = billing_files_from_environment()
+    usage_ledger = PostgresUsageLedger(pool) if billing is not None else None
+    entitlements = (
+        EntitlementService(billing[0], SubscriptionRegistry(billing[1]), usage_ledger)
+        if billing is not None and usage_ledger is not None
+        else None
+    )
     return create_production_app(
         authenticator=authenticator,
         rate_limiter=rate_limiter,
@@ -115,6 +126,8 @@ async def build_production_app() -> FastAPI:
         operational_settings=operational_settings,
         dependency_settings=dependency_settings,
         scenario_ids=scenario_ids,
-        inventory_service=InventoryService(inventory_store, intel_source_from_environment()),
+        inventory_service=InventoryService(inventory_store, intel_source_from_environment(), entitlements),
         inventory_health=inventory_store.health_check,
+        entitlements=entitlements,
+        entitlements_health=usage_ledger.health_check if usage_ledger is not None else None,
     )

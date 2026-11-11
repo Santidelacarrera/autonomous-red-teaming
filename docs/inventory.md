@@ -36,6 +36,52 @@ curl -sS -X POST "$API/api/v1/inventory/import" \
 }'
 ```
 
+## Feeding the inventory from AWS and Kubernetes exports
+
+The platform holds no cloud credentials and never connects to your accounts. You run the read-only
+exports with your own tooling and `scripts/inventory_sync.py` converts the saved JSON and posts it:
+
+```bash
+aws ec2 describe-instances       > ec2.json        # Reservations -> instances, public IPs, security groups
+aws ec2 describe-security-groups > sg.json         # ingress rules: 0.0.0.0/0 and group-to-group references
+aws rds describe-db-instances    > rds.json
+aws iam list-roles               > roles.json
+aws s3api list-buckets           > s3.json
+aws inspector2 list-findings     > inspector.json  # optional: CVE findings on EC2 instances
+kubectl get nodes,pods,services,ingresses -A -o json > k8s.json
+
+python scripts/inventory_sync.py --ec2 ec2.json --security-groups sg.json --rds rds.json \
+    --iam-roles roles.json --s3 s3.json --inspector inspector.json --kubernetes k8s.json --dry-run
+ART_API_TOKEN=... python scripts/inventory_sync.py --api https://art.example.com --ec2 ec2.json ...
+```
+
+What the converters emit, and only when the export proves it:
+
+| Evidence in the export | Relationship |
+|---|---|
+| EC2/RDS instance with a public address **and** a security group open to `0.0.0.0/0` or `::/0` | `internet -> asset` (`NETWORK_REACHABLE`) |
+| security group A admits members of group B (`UserIdGroupPairs`) | `B member -> A member` (`NETWORK_REACHABLE`) |
+| instance profile with the same name as an exported role | `instance -> role` (`IAM_ASSUME_ROLE`) |
+| pod `spec.nodeName` | `node -> pod` (`HOSTS`) |
+| privileged container, `hostPID` / `hostNetwork` / `hostIPC`, or a `hostPath` volume | `pod -> node` (`CONTAINER_ESCAPE`) |
+| Service label selector (same namespace) | `service -> pod` (`EXPOSES`) |
+| Service of type `LoadBalancer` / `NodePort`, or an Ingress backend | `internet -> service` |
+| `eks.amazonaws.com/role-arn` annotation | `pod -> role` (`IAM_ASSUME_ROLE`), the *same* asset as the AWS export's role |
+
+Classification is yours, never guessed: tag an instance, database or role (or annotate a pod) with
+`art:criticality=low|medium|high|critical` and `art:crown-jewel=true`. Untagged resources get the
+documented default. (`aws iam list-roles` does not return tags; merge `get-role` output if you need
+role tags.) Asset ids are UUIDv5 of the provider resource id, so **re-running with a fresh export updates
+the same assets** instead of duplicating them. Anything that could not be resolved (an instance profile
+with no matching role, an Ingress backend missing from the export, an Inspector finding for an unknown
+instance) is printed as a warning and never invented. Inspector findings arrive as `detected`; only a
+`confirmed` finding with validation evidence raises the exploit factor.
+
+Verified against real AWS API response shapes (built with `moto` and read back through `boto3`, which
+caught a real-world gap: security groups can live only on the network interface) and end to end through
+the running API with the live KEV/EPSS feeds: Log4Shell (`CVE-2021-44228`, EPSS 1.000, KEV-listed) on an
+instance on the internet-to-database route ranked first at risk 45.0, a 3.1-CVSS finding on the same asset at 5.0.
+
 ## How a finding is ranked
 
 `risk = exploitability × (0.5 × business_impact + 0.5 × attack_path) / 100`, all on a 0–100 scale

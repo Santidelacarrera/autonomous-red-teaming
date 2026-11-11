@@ -97,6 +97,7 @@ INSERT INTO simulation_results (run_id, workflow_version, payload, created_at)
 VALUES (:run_id, 'v1', '{"findings": []}', now());
 INSERT INTO audit_events (event_id, run_id, payload)
 VALUES (gen_random_uuid(), :run_id, '{"event_type": "simulation.completed"}');
+INSERT INTO usage_events (organization_id, event_id, metric, quantity, occurred_at) VALUES ('dr-org', 'drill-1', 'simulation_run', 1, now());
 INSERT INTO inventory_assets (organization_id, asset_id, payload) VALUES ('dr-org', :run_id, '{}');
 INSERT INTO inventory_findings (organization_id, finding_id, asset_id, payload)
 VALUES ('dr-org', gen_random_uuid(), :run_id, '{}');
@@ -104,7 +105,7 @@ SQL
 
 log "step 4/9: recording pre-failure evidence (row counts + backup checksum)"
 PRE_COUNTS="$(pgx "${SOURCE_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c \
-  "SELECT count(*) FROM simulation_runs UNION ALL SELECT count(*) FROM workflow_checkpoints UNION ALL SELECT count(*) FROM simulation_results UNION ALL SELECT count(*) FROM audit_events UNION ALL SELECT count(*) FROM inventory_assets UNION ALL SELECT count(*) FROM inventory_findings" \
+  "SELECT count(*) FROM simulation_runs UNION ALL SELECT count(*) FROM workflow_checkpoints UNION ALL SELECT count(*) FROM simulation_results UNION ALL SELECT count(*) FROM audit_events UNION ALL SELECT count(*) FROM inventory_assets UNION ALL SELECT count(*) FROM inventory_findings UNION ALL SELECT count(*) FROM usage_events" \
   | tr '\n' ',')"
 pgx "${SOURCE_CONTAINER}" pg_dump -U postgres -Fc "${DB_NAME}" > "${BACKUP_FILE}"
 BACKUP_SHA="$(sha256sum "${BACKUP_FILE}" | cut -d' ' -f1)"
@@ -128,17 +129,17 @@ RECOVERED_VERSION="$(pgx "${RECOVERY_CONTAINER}" psql -U postgres -d "${DB_NAME}
 [ -n "${RECOVERED_VERSION}" ] || fail "recovered database has no alembic_version row"
 log "recovered schema is at migration ${RECOVERED_VERSION}"
 
-# The tenant boundary (migrations 0003 and 0004) must survive a restore: a backup that silently drops the
+# The tenant boundary (migrations 0003-0005) must survive a restore: a backup that silently drops the
 # policies would reopen every tenant's data on recovery.
 RLS_FORCED="$(pgx "${RECOVERY_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c \
   "SELECT count(*) FROM pg_class WHERE relkind='r' AND relrowsecurity AND relforcerowsecurity")"
 POLICIES="$(pgx "${RECOVERY_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c "SELECT count(*) FROM pg_policies")"
-[ "${RLS_FORCED}" = "10" ] && [ "${POLICIES}" = "10" ] \
+[ "${RLS_FORCED}" = "11" ] && [ "${POLICIES}" = "11" ] \
   || fail "row-level security did not survive the restore (forced tables=${RLS_FORCED}, policies=${POLICIES})"
-log "row-level security survived the restore (10/10 tables forced, 10 policies)"
+log "row-level security survived the restore (11/11 tables forced, 11 policies)"
 
 POST_COUNTS="$(pgx "${RECOVERY_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c \
-  "SELECT count(*) FROM simulation_runs UNION ALL SELECT count(*) FROM workflow_checkpoints UNION ALL SELECT count(*) FROM simulation_results UNION ALL SELECT count(*) FROM audit_events UNION ALL SELECT count(*) FROM inventory_assets UNION ALL SELECT count(*) FROM inventory_findings" \
+  "SELECT count(*) FROM simulation_runs UNION ALL SELECT count(*) FROM workflow_checkpoints UNION ALL SELECT count(*) FROM simulation_results UNION ALL SELECT count(*) FROM audit_events UNION ALL SELECT count(*) FROM inventory_assets UNION ALL SELECT count(*) FROM inventory_findings UNION ALL SELECT count(*) FROM usage_events" \
   | tr '\n' ',')"
 [ "${PRE_COUNTS}" = "${POST_COUNTS}" ] || fail "row counts diverged after restore (pre=${PRE_COUNTS} post=${POST_COUNTS})"
 

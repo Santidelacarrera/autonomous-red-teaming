@@ -1,10 +1,10 @@
-"""Entitlement checks and metering over a pluggable usage ledger."""
+"""Entitlement checks and metering over a pluggable, asynchronous usage ledger."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
-from threading import Lock
 from typing import Protocol
 
 from art_sim.billing.models import (
@@ -15,6 +15,7 @@ from art_sim.billing.models import (
     Metric,
     Plan,
     QuotaExceededError,
+    RecordOutcome,
     Subscription,
     SubscriptionStatus,
     UsageEvent,
@@ -25,14 +26,24 @@ from art_sim.billing.pricing import compute_invoice_preview
 class UsageLedger(Protocol):
     """Append-only usage store. A production ledger must be durable and transactional."""
 
-    def record(self, event: UsageEvent) -> bool:
+    async def record(self, event: UsageEvent) -> bool:
         """Store the event; return False (and change nothing) if its id was already recorded."""
 
-    def contains(self, organization_id: str, event_id: str) -> bool:
+    async def contains(self, organization_id: str, event_id: str) -> bool:
         """Whether this organization already recorded ``event_id``."""
 
-    def total(self, organization_id: str, metric: Metric, start: datetime, end: datetime) -> int:
+    async def total(self, organization_id: str, metric: Metric, start: datetime, end: datetime) -> int:
         """Sum quantities with ``start <= occurred_at < end`` for one organization."""
+
+    async def record_within(
+        self, event: UsageEvent, *, limit: int | None, start: datetime, end: datetime
+    ) -> RecordOutcome:
+        """Atomically record ``event`` unless doing so would exceed ``limit`` in ``[start, end)``.
+
+        Concurrent callers (other tasks, other replicas) must be serialized per organization and
+        metric so the cap can never be overshot. A replayed ``event_id`` is ``DUPLICATE`` and is
+        answered even when the cap is already exhausted.
+        """
 
 
 class InMemoryUsageLedger:
@@ -42,29 +53,42 @@ class InMemoryUsageLedger:
 
     def __init__(self) -> None:
         self._events: dict[tuple[str, str], UsageEvent] = {}
-        self._lock = Lock()
+        self._lock = asyncio.Lock()
 
-    def record(self, event: UsageEvent) -> bool:
+    async def record(self, event: UsageEvent) -> bool:
         key = (event.organization_id, event.event_id)  # ids are scoped per tenant
-        with self._lock:
+        async with self._lock:
             if key in self._events:
                 return False
             self._events[key] = event
             return True
 
-    def contains(self, organization_id: str, event_id: str) -> bool:
-        with self._lock:
+    async def contains(self, organization_id: str, event_id: str) -> bool:
+        async with self._lock:
             return (organization_id, event_id) in self._events
 
-    def total(self, organization_id: str, metric: Metric, start: datetime, end: datetime) -> int:
-        with self._lock:
-            return sum(
-                e.quantity
-                for e in self._events.values()
-                if e.organization_id == organization_id
-                and e.metric is metric
-                and start <= e.occurred_at < end
-            )
+    async def total(self, organization_id: str, metric: Metric, start: datetime, end: datetime) -> int:
+        async with self._lock:
+            return self._total(organization_id, metric, start, end)
+
+    def _total(self, organization_id: str, metric: Metric, start: datetime, end: datetime) -> int:
+        return sum(
+            e.quantity
+            for e in self._events.values()
+            if e.organization_id == organization_id and e.metric is metric and start <= e.occurred_at < end
+        )
+
+    async def record_within(
+        self, event: UsageEvent, *, limit: int | None, start: datetime, end: datetime
+    ) -> RecordOutcome:
+        key = (event.organization_id, event.event_id)
+        async with self._lock:
+            if key in self._events:
+                return RecordOutcome.DUPLICATE
+            if limit is not None and self._total(event.organization_id, event.metric, start, end) + event.quantity > limit:
+                return RecordOutcome.OVER_LIMIT
+            self._events[key] = event
+            return RecordOutcome.RECORDED
 
 
 class SubscriptionRegistry:
@@ -109,6 +133,22 @@ def _add_months(moment: datetime, months: int) -> datetime:
     return moment.replace(year=index // 12, month=index % 12 + 1)
 
 
+class _Gate:
+    """Result of the ledger-free part of a decision: either a denial or the plan window and cap."""
+
+    __slots__ = ("deny", "limit", "window")
+
+    def __init__(
+        self,
+        deny: EntitlementDecision | None = None,
+        window: tuple[datetime, datetime] | None = None,
+        limit: int | None = None,
+    ) -> None:
+        self.deny = deny
+        self.window = window
+        self.limit = limit
+
+
 class EntitlementService:
     """Decide whether an organization may act, and record what it did."""
 
@@ -123,21 +163,23 @@ class EntitlementService:
         self._subscriptions = subscriptions
         self._ledger = ledger
         self._clock = clock
-        self._lock = Lock()
         self._assets: dict[str, int] = {}  # latest measured gauge per organization (not durable)
 
+    @property
+    def ledger_durable(self) -> bool:
+        return bool(getattr(self._ledger, "durable", False))
+
     # ------------------------------------------------------------------ decisions
-    def check(self, organization_id: str, metric: Metric, quantity: int = 1) -> EntitlementDecision:
-        """Return the decision without recording anything. Unknown or inactive → denied."""
-        if quantity <= 0:
-            raise ValueError("quantity must be positive")
+    def _gate(self, organization_id: str, metric: Metric, quantity: int) -> _Gate:
+        """Everything that does not need the ledger: subscription, plan, period and cap."""
         sub = self._subscriptions.get(organization_id)
 
-        def deny(reason: DecisionReason, used: int = 0, limit: int | None = 0,
-                 window: tuple[datetime, datetime] | None = None) -> EntitlementDecision:
-            return EntitlementDecision(
-                False, reason, metric, used, limit, quantity,
-                window[0] if window else None, window[1] if window else None,
+        def deny(reason: DecisionReason, window: tuple[datetime, datetime] | None = None) -> _Gate:
+            return _Gate(
+                deny=EntitlementDecision(
+                    False, reason, metric, 0, 0, quantity,
+                    window[0] if window else None, window[1] if window else None,
+                )
             )
 
         if sub is None:
@@ -150,16 +192,25 @@ class EntitlementService:
             return deny(DecisionReason.SUBSCRIPTION_INACTIVE)
         window = billing_period(sub.period_anchor, now)
         if metric not in plan.limits:
-            return deny(DecisionReason.NOT_IN_PLAN, window=window)
-        limit = plan.limits[metric]
-        used = self._ledger.total(organization_id, metric, *window)
-        if limit is not None and used + quantity > limit:
-            return deny(DecisionReason.QUOTA_EXCEEDED, used, limit, window)
-        return EntitlementDecision(True, DecisionReason.ALLOWED, metric, used, limit, quantity, *window)
+            return deny(DecisionReason.NOT_IN_PLAN, window)
+        return _Gate(window=window, limit=plan.limits[metric])
 
-    def require(self, organization_id: str, metric: Metric, quantity: int = 1) -> EntitlementDecision:
+    async def check(self, organization_id: str, metric: Metric, quantity: int = 1) -> EntitlementDecision:
+        """Return the decision without recording anything. Unknown or inactive → denied."""
+        if quantity <= 0:
+            raise ValueError("quantity must be positive")
+        gate = self._gate(organization_id, metric, quantity)
+        if gate.deny is not None:
+            return gate.deny
+        assert gate.window is not None
+        used = await self._ledger.total(organization_id, metric, *gate.window)
+        if gate.limit is not None and used + quantity > gate.limit:
+            return EntitlementDecision(False, DecisionReason.QUOTA_EXCEEDED, metric, used, gate.limit, quantity, *gate.window)
+        return EntitlementDecision(True, DecisionReason.ALLOWED, metric, used, gate.limit, quantity, *gate.window)
+
+    async def require(self, organization_id: str, metric: Metric, quantity: int = 1) -> EntitlementDecision:
         """Raise :class:`QuotaExceededError` unless the action is permitted."""
-        decision = self.check(organization_id, metric, quantity)
+        decision = await self.check(organization_id, metric, quantity)
         if not decision.allowed:
             raise QuotaExceededError(decision)
         return decision
@@ -176,11 +227,10 @@ class EntitlementService:
 
     # ------------------------------------------------------------------ assets gauge
     def report_assets(self, organization_id: str, count: int) -> None:
-        """Record how many assets the organization monitors now. Only a discovery component may call this."""
+        """Record how many assets the organization monitors now. Only the inventory may call this."""
         if count < 0:
             raise ValueError("asset count must not be negative")
-        with self._lock:
-            self._assets[organization_id] = count
+        self._assets[organization_id] = count
 
     def assets_monitored(self, organization_id: str) -> int | None:
         """Latest measured asset count, or ``None`` when nothing has measured it (unknown, not 0)."""
@@ -203,33 +253,45 @@ class EntitlementService:
         return decision
 
     def _decide_assets(self, organization_id: str, count: int) -> EntitlementDecision:
-        base = self.check(organization_id, Metric.ASSETS_MONITORED, 1)
-        if base.reason in (DecisionReason.NO_SUBSCRIPTION, DecisionReason.SUBSCRIPTION_INACTIVE,
-                           DecisionReason.NOT_IN_PLAN):
-            return base
-        sub = self._subscriptions.get(organization_id)
-        plan = self._plans[sub.plan_id] if sub else None
-        limit = plan.limits.get(Metric.ASSETS_MONITORED) if plan else None
-        allowed = limit is None or count <= limit
+        gate = self._gate(organization_id, Metric.ASSETS_MONITORED, 1)
+        if gate.deny is not None:
+            return gate.deny
+        assert gate.window is not None
+        allowed = gate.limit is None or count <= gate.limit
         return EntitlementDecision(
             allowed, DecisionReason.ALLOWED if allowed else DecisionReason.QUOTA_EXCEEDED,
-            Metric.ASSETS_MONITORED, count, limit, 0, base.period_start, base.period_end,
+            Metric.ASSETS_MONITORED, count, gate.limit, 0, *gate.window,
         )
 
     # ------------------------------------------------------------------ metering
-    def record(self, organization_id: str, metric: Metric, event_id: str, quantity: int = 1) -> bool:
+    async def record(self, organization_id: str, metric: Metric, event_id: str, quantity: int = 1) -> bool:
         """Record usage idempotently. Returns False when ``event_id`` was already counted."""
-        event = UsageEvent(event_id, organization_id, metric, quantity, self._clock())
-        with self._lock:
-            return self._ledger.record(event)
+        return await self._ledger.record(UsageEvent(event_id, organization_id, metric, quantity, self._clock()))
 
-    def consume(self, organization_id: str, metric: Metric, event_id: str, quantity: int = 1) -> bool:
-        """Check and record as one step; a replayed ``event_id`` is neither charged nor refused."""
-        with self._lock:
-            if self._ledger.contains(organization_id, event_id):
-                return False  # idempotent replay, answered even if the quota is now exhausted
-            self.require(organization_id, metric, quantity)
-            return self._ledger.record(UsageEvent(event_id, organization_id, metric, quantity, self._clock()))
+    async def consume(self, organization_id: str, metric: Metric, event_id: str, quantity: int = 1) -> bool:
+        """Check and record as one atomic step; a replayed ``event_id`` is neither charged nor refused."""
+        if quantity <= 0:
+            raise ValueError("quantity must be positive")
+        if await self._ledger.contains(organization_id, event_id):
+            return False  # idempotent replay, answered even if the quota is now exhausted
+        gate = self._gate(organization_id, metric, quantity)
+        if gate.deny is not None:
+            raise QuotaExceededError(gate.deny)
+        assert gate.window is not None
+        outcome = await self._ledger.record_within(
+            UsageEvent(event_id, organization_id, metric, quantity, self._clock()),
+            limit=gate.limit,
+            start=gate.window[0],
+            end=gate.window[1],
+        )
+        if outcome is RecordOutcome.DUPLICATE:
+            return False
+        if outcome is RecordOutcome.OVER_LIMIT:
+            used = await self._ledger.total(organization_id, metric, *gate.window)
+            raise QuotaExceededError(
+                EntitlementDecision(False, DecisionReason.QUOTA_EXCEEDED, metric, used, gate.limit, quantity, *gate.window)
+            )
+        return True
 
     def _period(self, organization_id: str) -> tuple[datetime, datetime] | None:
         sub = self._subscriptions.get(organization_id)
@@ -238,7 +300,7 @@ class EntitlementService:
         return billing_period(sub.period_anchor, self._clock())
 
     # ------------------------------------------------------------------ reporting
-    def summary(self, organization_id: str) -> dict[str, object]:
+    async def summary(self, organization_id: str) -> dict[str, object]:
         """Usage, limits and a non-binding invoice preview for the current period."""
         sub = self._subscriptions.get(organization_id)
         if sub is None:
@@ -252,7 +314,7 @@ class EntitlementService:
                 used = (
                     self._assets.get(organization_id)
                     if metric is Metric.ASSETS_MONITORED
-                    else self._ledger.total(organization_id, metric, *window)
+                    else await self._ledger.total(organization_id, metric, *window)
                 )
                 usage[metric.value] = {
                     "used": used,
@@ -278,5 +340,5 @@ class EntitlementService:
                 "basis": list(preview.basis),
                 "note": preview.note,
             },
-            "ledger_durable": bool(getattr(self._ledger, "durable", False)),
+            "ledger_durable": self.ledger_durable,
         }

@@ -168,7 +168,7 @@ async def test_upgrade_is_idempotent_against_an_already_initialized_database(
         version = await conn.fetchval("SELECT version_num FROM alembic_version")
     finally:
         await conn.close()
-    assert version == "0004"
+    assert version == "0005"
 
 
 async def test_upgrade_head_enables_forced_row_level_security_everywhere(
@@ -187,7 +187,7 @@ async def test_upgrade_head_enables_forced_row_level_security_everywhere(
         policies = {r["tablename"] for r in await conn.fetch("SELECT tablename FROM pg_policies")}
     finally:
         await conn.close()
-    assert len(rows) == 10  # 7 operational + 3 inventory tables
+    assert len(rows) == 11  # 7 operational + 3 inventory + usage ledger
     assert all(r["relrowsecurity"] and r["relforcerowsecurity"] for r in rows)
     assert policies == {r["relname"] for r in rows}
 
@@ -231,7 +231,7 @@ async def test_inventory_tables_are_tenant_keyed_with_composite_foreign_keys(mig
 async def test_downgrade_0004_removes_only_the_inventory(migration_dsn: str) -> None:
     config = _config_for(migration_dsn)
     await _upgrade(config, "head")
-    await _downgrade(config, "0003")
+    await _downgrade(config, "0003")  # removes 0005 then 0004
 
     conn = await asyncpg.connect(migration_dsn)
     try:

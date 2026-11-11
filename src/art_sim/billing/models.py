@@ -23,6 +23,14 @@ class Metric(StrEnum):
     ASSETS_MONITORED = "assets_monitored"
 
 
+class RecordOutcome(StrEnum):
+    """Result of an atomic cap-checked write to the usage ledger."""
+
+    RECORDED = "recorded"
+    DUPLICATE = "duplicate"  # the event id was already counted: neither charged nor refused
+    OVER_LIMIT = "over_limit"
+
+
 class BillingInterval(StrEnum):
     MONTHLY = "monthly"
     ANNUAL = "annual"

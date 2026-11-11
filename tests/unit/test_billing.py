@@ -53,65 +53,65 @@ def test_billing_period_anchors_on_day_and_rolls_over_year_end() -> None:
         billing_period(ANCHOR, datetime(2025, 1, 1, tzinfo=UTC))
 
 
-def test_quota_is_a_hard_cap_per_period_and_resets_next_period() -> None:
+async def test_quota_is_a_hard_cap_per_period_and_resets_next_period() -> None:
     clock = _Clock(datetime(2026, 3, 20, tzinfo=UTC))
     svc = _service(clock)
-    assert svc.consume("acme", Metric.SIMULATION_RUN, "run-1")
-    assert svc.consume("acme", Metric.SIMULATION_RUN, "run-2")
-    decision = svc.check("acme", Metric.SIMULATION_RUN)
+    assert await svc.consume("acme", Metric.SIMULATION_RUN, "run-1")
+    assert await svc.consume("acme", Metric.SIMULATION_RUN, "run-2")
+    decision = await svc.check("acme", Metric.SIMULATION_RUN)
     assert not decision.allowed and decision.reason is DecisionReason.QUOTA_EXCEEDED
     assert decision.used == 2 and decision.limit == 2 and decision.remaining == 0
     with pytest.raises(QuotaExceededError):
-        svc.consume("acme", Metric.SIMULATION_RUN, "run-3")
+        await svc.consume("acme", Metric.SIMULATION_RUN, "run-3")
     clock.now = datetime(2026, 4, 16, tzinfo=UTC)  # next billing period
-    assert svc.consume("acme", Metric.SIMULATION_RUN, "run-3")
+    assert await svc.consume("acme", Metric.SIMULATION_RUN, "run-3")
 
 
-def test_a_batch_that_would_exceed_the_quota_is_refused_whole() -> None:
+async def test_a_batch_that_would_exceed_the_quota_is_refused_whole() -> None:
     svc = _service(_Clock(datetime(2026, 3, 20, tzinfo=UTC)))
-    assert not svc.check("acme", Metric.SIMULATION_RUN, 3).allowed
-    assert svc.check("acme", Metric.SIMULATION_RUN, 2).allowed
-    assert svc.check("acme", Metric.SIMULATION_RUN, 2).used == 0  # check never records
+    assert not (await svc.check("acme", Metric.SIMULATION_RUN, 3)).allowed
+    assert (await svc.check("acme", Metric.SIMULATION_RUN, 2)).allowed
+    assert (await svc.check("acme", Metric.SIMULATION_RUN, 2)).used == 0  # check never records
 
 
-def test_replayed_event_is_idempotent_even_when_the_quota_is_exhausted() -> None:
+async def test_replayed_event_is_idempotent_even_when_the_quota_is_exhausted() -> None:
     svc = _service(_Clock(datetime(2026, 3, 20, tzinfo=UTC)))
-    assert svc.consume("acme", Metric.SIMULATION_RUN, "run-1") is True
-    assert svc.consume("acme", Metric.SIMULATION_RUN, "run-2") is True
-    assert svc.consume("acme", Metric.SIMULATION_RUN, "run-1") is False  # not charged, not refused
-    assert svc.check("acme", Metric.SIMULATION_RUN).used == 2
+    assert await svc.consume("acme", Metric.SIMULATION_RUN, "run-1") is True
+    assert await svc.consume("acme", Metric.SIMULATION_RUN, "run-2") is True
+    assert await svc.consume("acme", Metric.SIMULATION_RUN, "run-1") is False  # not charged, not refused
+    assert (await svc.check("acme", Metric.SIMULATION_RUN)).used == 2
 
 
-def test_tenants_are_isolated_and_event_ids_are_scoped_per_organization() -> None:
+async def test_tenants_are_isolated_and_event_ids_are_scoped_per_organization() -> None:
     svc = _service(_Clock(datetime(2026, 3, 20, tzinfo=UTC)))
-    assert svc.consume("acme", Metric.SIMULATION_RUN, "shared-id")
-    assert svc.consume("globex", Metric.SIMULATION_RUN, "shared-id")  # same id, different tenant
-    assert svc.check("acme", Metric.SIMULATION_RUN).used == 1
-    assert svc.check("globex", Metric.SIMULATION_RUN).used == 1
+    assert await svc.consume("acme", Metric.SIMULATION_RUN, "shared-id")
+    assert await svc.consume("globex", Metric.SIMULATION_RUN, "shared-id")  # same id, different tenant
+    assert (await svc.check("acme", Metric.SIMULATION_RUN)).used == 1
+    assert (await svc.check("globex", Metric.SIMULATION_RUN)).used == 1
 
 
-def test_fail_closed_without_subscription_or_plan_coverage() -> None:
+async def test_fail_closed_without_subscription_or_plan_coverage() -> None:
     clock = _Clock(datetime(2026, 3, 20, tzinfo=UTC))
     svc = _service(clock)
-    assert svc.check("nobody", Metric.SIMULATION_RUN).reason is DecisionReason.NO_SUBSCRIPTION
-    not_in_plan = svc.check("acme", Metric.EXPOSURE_ANALYSIS)
+    assert (await svc.check("nobody", Metric.SIMULATION_RUN)).reason is DecisionReason.NO_SUBSCRIPTION
+    not_in_plan = await svc.check("acme", Metric.EXPOSURE_ANALYSIS)
     assert not not_in_plan.allowed and not_in_plan.reason is DecisionReason.NOT_IN_PLAN
-    unlimited = svc.check("globex", Metric.SIMULATION_RUN, 10_000)
+    unlimited = await svc.check("globex", Metric.SIMULATION_RUN, 10_000)
     assert unlimited.allowed and unlimited.remaining is None
     reg = SubscriptionRegistry([Subscription("acme", "ghost-plan", ANCHOR)])
-    assert _service(clock, registry=reg).check("acme", Metric.SIMULATION_RUN).reason is (
+    assert (await _service(clock, registry=reg).check("acme", Metric.SIMULATION_RUN)).reason is (
         DecisionReason.SUBSCRIPTION_INACTIVE)
     reg = SubscriptionRegistry([Subscription("acme", "starter", ANCHOR, SubscriptionStatus.SUSPENDED)])
-    assert not _service(clock, registry=reg).check("acme", Metric.SIMULATION_RUN).allowed
+    assert not (await _service(clock, registry=reg).check("acme", Metric.SIMULATION_RUN)).allowed
     reg = SubscriptionRegistry([Subscription("acme", "starter", datetime(2027, 1, 1, tzinfo=UTC))])
-    assert not _service(clock, registry=reg).check("acme", Metric.SIMULATION_RUN).allowed  # not started
+    assert not (await _service(clock, registry=reg).check("acme", Metric.SIMULATION_RUN)).allowed  # not started
 
 
-def test_development_default_plan_is_opt_in_only() -> None:
+async def test_development_default_plan_is_opt_in_only() -> None:
     clock = _Clock(datetime(2026, 3, 20, tzinfo=UTC))
-    assert not _service(clock).check("anyone", Metric.SIMULATION_RUN).allowed
+    assert not (await _service(clock).check("anyone", Metric.SIMULATION_RUN)).allowed
     dev = SubscriptionRegistry(development_default_plan_id="team")
-    assert _service(clock, registry=dev).check("anyone", Metric.SIMULATION_RUN).allowed
+    assert (await _service(clock, registry=dev).check("anyone", Metric.SIMULATION_RUN)).allowed
 
 
 def test_features_follow_the_plan_and_status() -> None:
@@ -121,21 +121,21 @@ def test_features_follow_the_plan_and_status() -> None:
     assert not svc.feature_enabled("nobody", "choke_points")
 
 
-def test_summary_reports_unknown_price_as_unknown_and_never_zero() -> None:
+async def test_summary_reports_unknown_price_as_unknown_and_never_zero() -> None:
     svc = _service(_Clock(datetime(2026, 3, 20, tzinfo=UTC)))
-    svc.consume("acme", Metric.SIMULATION_RUN, "run-1")
-    acme = svc.summary("acme")
+    await svc.consume("acme", Metric.SIMULATION_RUN, "run-1")
+    acme = await svc.summary("acme")
     assert acme["usage"] == {"simulation_run": {"used": 1, "limit": 2, "remaining": 1}}
     preview = acme["invoice_preview"]
     assert preview["amount"] is None and "unknown, not zero" in preview["basis"][0]
-    team = svc.summary("globex")["invoice_preview"]
+    team = (await svc.summary("globex"))["invoice_preview"]
     assert team["amount"] == "99.00" and team["currency"] == "EUR"
     assert "nothing was billed" in team["note"]
     assert acme["ledger_durable"] is False
-    assert "No subscription" in svc.summary("nobody")["note"]
+    assert "No subscription" in (await svc.summary("nobody"))["note"]
 
 
-def test_invalid_inputs_are_rejected() -> None:
+async def test_invalid_inputs_are_rejected() -> None:
     with pytest.raises(ValueError):
         Plan("", "x", {})
     with pytest.raises(ValueError):
@@ -149,4 +149,4 @@ def test_invalid_inputs_are_rejected() -> None:
     with pytest.raises(ValueError):
         Subscription("o", "p", datetime(2026, 1, 31, tzinfo=UTC))  # day > 28
     with pytest.raises(ValueError):
-        _service(_Clock(ANCHOR)).check("acme", Metric.SIMULATION_RUN, 0)
+        await _service(_Clock(ANCHOR)).check("acme", Metric.SIMULATION_RUN, 0)
