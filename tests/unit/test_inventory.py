@@ -272,3 +272,32 @@ async def test_no_subscription_denies_inventory(topology: tuple[Asset, Asset, As
     service = InventoryService(InMemoryInventoryStore(), entitlements=entitlements)
     with pytest.raises(QuotaExceededError):
         await service.import_bundle("acme", InventoryBundle(assets=(topology[0],)))
+
+
+async def test_exposure_is_counted_once_per_distinct_inventory_and_needs_the_feature(
+    topology: tuple[Asset, Asset, Asset, Asset],
+) -> None:
+    from art_sim.billing import FeatureNotInPlanError
+
+    plans = (
+        Plan("full", "Full", {Metric.EXPOSURE_ANALYSIS: 1, Metric.ASSETS_MONITORED: None}, frozenset({"choke_points"})),
+        Plan("bare", "Bare", {Metric.EXPOSURE_ANALYSIS: 1, Metric.ASSETS_MONITORED: None}),
+    )
+    internet, web, _side, db = topology
+    jewel = db.model_copy(update={"is_crown_jewel": True})
+    bundle = InventoryBundle(assets=(internet, web, jewel), relationships=(_rel(internet, web), _rel(web, jewel)))
+
+    entitlements = EntitlementService(plans, SubscriptionRegistry(development_default_plan_id="full"), InMemoryUsageLedger())
+    service = InventoryService(InMemoryInventoryStore(), entitlements=entitlements)
+    await service.import_bundle("acme", bundle)
+    first = await service.exposure("acme")
+    assert first["available"] is True
+    assert (await service.exposure("acme"))["available"] is True  # same inventory: replay, not charged
+    assert (await entitlements.summary("acme"))["usage"]["exposure_analysis"]["used"] == 1  # type: ignore[index]
+    await service.import_bundle("acme", InventoryBundle(assets=(_asset("extra"),)))  # a changed inventory is a new analysis
+    with pytest.raises(QuotaExceededError):
+        await service.exposure("acme")
+
+    bare = EntitlementService(plans, SubscriptionRegistry(development_default_plan_id="bare"), InMemoryUsageLedger())
+    with pytest.raises(FeatureNotInPlanError):
+        await InventoryService(InMemoryInventoryStore(), entitlements=bare).exposure("acme")

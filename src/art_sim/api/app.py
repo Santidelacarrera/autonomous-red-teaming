@@ -735,6 +735,21 @@ def create_app(
         )
         return await inventory_service.priorities(identity.organization_id, limit=limit_items)
 
+    @app.get("/api/v1/inventory/exposure", tags=["inventory"])
+    async def inventory_exposure(
+        request: Request,
+        identity: Principal = Depends(require(Permission.INVENTORY_READ)),  # noqa: B008
+    ) -> dict[str, object]:
+        """Choke Points and attack-route analysis over the caller's own inventory."""
+        if inventory_service is None:
+            raise ResultNotAvailableError("Inventory is not configured")
+        await limit(
+            request,
+            f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("analysis", security.analysis_requests_per_minute),
+        )
+        return await inventory_service.exposure(identity.organization_id)
+
     @app.delete("/api/v1/inventory/assets/{asset_id}", status_code=204, tags=["inventory"], response_model=None)
     async def inventory_delete_asset(
         request: Request,

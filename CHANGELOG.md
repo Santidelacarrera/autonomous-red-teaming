@@ -25,6 +25,10 @@ All notable changes to this project are documented here. The format is based on
   `aws ec2/rds/iam/s3/inspector2` and `kubectl` JSON into inventory bundles with deterministic ids (re-sync updates),
   relationships only where the export proves them, warnings for what cannot be resolved, API-sized chunks, and a
   refusal to send a bearer token over plain HTTP. Tested with real AWS response shapes (moto) and end to end through the API.
+- **Choke Points over the tenant's own inventory** (`GET /api/v1/inventory/exposure`): the exposure engine now runs on
+  the organization's imported topology, not only on the built-in simulation fixtures. When it cannot run it says why
+  (no relationships / internet entry point / crown jewel). Metered once per distinct inventory content hash. Shown in
+  the console under *Priorities*.
 - **Durable, cap-safe usage ledger** (`PostgresUsageLedger`, migration `0005`) and operator billing files
   (`ART_BILLING_PLANS_PATH` / `ART_BILLING_SUBSCRIPTIONS_PATH`, strictly validated, none shipped). Entitlement checks
   are now asynchronous and `consume` is one atomic check-and-record under a per-(organization, metric) advisory lock,

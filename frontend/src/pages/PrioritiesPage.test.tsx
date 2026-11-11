@@ -4,7 +4,7 @@ import { ApiClientError } from "../api/client";
 import type { SimulationApi } from "../api/simulations";
 import type { PrioritiesReport, PriorityItem } from "../api/types";
 import { barWidth, feedHealth, riskBand } from "../utils/priorities";
-import { PrioritiesPage, PrioritiesView } from "./PrioritiesPage";
+import { ExposureResult, PrioritiesPage, PrioritiesView } from "./PrioritiesPage";
 
 const item = (overrides: Partial<PriorityItem> = {}): PriorityItem => ({
   vulnerability_id: "11111111-1111-4111-8111-111111111111", cve_id: "CVE-2021-44228", title: "Log4Shell", asset_id: "a", asset_name: "payments-api",
@@ -61,7 +61,7 @@ describe("Remediation priorities", () => {
   });
 
   it("renders data loaded from the API", async () => {
-    const api = { priorities: () => Promise.resolve(report()) } as unknown as SimulationApi;
+    const api = { priorities: () => Promise.resolve(report()), inventoryExposure: () => Promise.resolve({ available: false, reason: "No protected target: flag at least one asset as a crown jewel.", data_source: "tenant-inventory" }) } as unknown as SimulationApi;
     render(<PrioritiesPage api={api} />);
     expect(await screen.findByText("Ranked findings")).toBeTruthy();
   });
@@ -82,5 +82,20 @@ describe("priority helpers", () => {
     expect(feedHealth({ ...base, error: "feed rejected: FeedError" })).toBe("error");
     expect(feedHealth({ ...base, loaded: false, error: null })).toBe("not-loaded");
     expect(feedHealth(undefined)).toBe("not-configured");
+  });
+});
+
+describe("Tenant exposure", () => {
+  afterEach(cleanup);
+
+  it("explains why an analysis is unavailable instead of rendering an empty one", () => {
+    render(<ExposureResult exposure={{ available: false, reason: "No internet entry point: add an asset of type 'internet'.", data_source: "tenant-inventory" }} />);
+    expect(screen.getByRole("status").textContent).toContain("No internet entry point");
+  });
+
+  it("shows the plan message when attack-route analysis is not included", async () => {
+    const api = { priorities: () => Promise.resolve(report()), inventoryExposure: () => Promise.reject(new ApiClientError("x", 402, "FEATURE_NOT_IN_PLAN", null)) } as unknown as SimulationApi;
+    render(<PrioritiesPage api={api} />);
+    expect(await screen.findByText(/does not include attack-route analysis/)).toBeTruthy();
   });
 });

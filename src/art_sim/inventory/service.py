@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 from uuid import UUID
 
 from art_sim.attack.simulated_graph import SimulatedAttackGraph
-from art_sim.exposure.choke_points import route_mass_share
+from art_sim.billing.models import Metric
+from art_sim.exposure.analysis import analyse_exposure
+from art_sim.exposure.choke_points import ChokePointEngine, route_mass_share
 from art_sim.exposure.graph import ExposureGraph
+from art_sim.exposure.serialize import exposure_dict
 from art_sim.intel.feeds import IntelSnapshot
 from art_sim.intel.prioritization import (
     Finding,
@@ -100,6 +104,39 @@ class InventoryService:
         intel = self._snapshot_intel()
         return await asyncio.to_thread(self._rank, snap, intel, limit, weights)
 
+    async def exposure(self, organization_id: str) -> dict[str, object]:
+        """Choke Points, minimum cut and single points of failure over the organization's OWN topology.
+
+        Returns ``{"available": False, "reason": ...}`` instead of an empty analysis when the inventory
+        has no internet entry point, no protected (crown-jewel) target or no relationships, so the
+        absence of a result is never mistaken for the absence of risk. When billing is composed the
+        ``choke_points`` feature is required and the analysis is counted once per distinct inventory
+        (re-opening the page on unchanged data is not charged again).
+        """
+        snap = await self._store.snapshot(organization_id)
+        digest = _digest(snap)
+        if self._entitlements is not None:
+            self._entitlements.require_feature(organization_id, "choke_points")
+        result = await asyncio.to_thread(self._analyse, snap, digest)
+        if result.get("available") is True and self._entitlements is not None:
+            await self._entitlements.consume(organization_id, Metric.EXPOSURE_ANALYSIS, f"inventory-exposure:{digest}")
+        return result
+
+    def _analyse(self, snap: InventorySnapshot, digest: str) -> dict[str, object]:
+        if not snap.assets or not snap.relationships:
+            return {"available": False, "reason": "The inventory has no relationships: import them to analyse attack paths.", "data_source": DATA_SOURCE}
+        graph = ExposureGraph.build(
+            SimulatedAttackGraph(assets=snap.assets, relationships=snap.relationships),
+            [f.vulnerability for f in snap.findings],
+        )
+        if not graph.entry_points:
+            return {"available": False, "reason": "No internet entry point: add an asset of type 'internet' with relationships to what it reaches.", "data_source": DATA_SOURCE}
+        if not graph.targets:
+            return {"available": False, "reason": "No protected target: flag at least one asset as a crown jewel.", "data_source": DATA_SOURCE}
+        report = ChokePointEngine().analyse(graph)
+        body = exposure_dict(graph, report, analyse_exposure(graph))
+        return {"available": True, "data_source": DATA_SOURCE, "graph_version": f"inventory-{digest[:12]}", **body}
+
     def _rank(
         self,
         snap: InventorySnapshot,
@@ -178,3 +215,15 @@ def _item(entry: PrioritizedFinding) -> dict[str, object]:
         "missing_factors": list(entry.missing_factors),
         "explanation": entry.explanation,
     }
+
+
+def _digest(snap: InventorySnapshot) -> str:
+    """Content hash of the topology and findings: identical inventories share one analysis identity."""
+    h = hashlib.sha256()
+    for asset in sorted(snap.assets, key=lambda a: str(a.asset_id)):
+        h.update(asset.model_dump_json().encode())
+    for rel in sorted(snap.relationships, key=lambda r: (str(r.source_asset_id), str(r.target_asset_id), r.relationship_type.value)):
+        h.update(rel.model_dump_json().encode())
+    for finding in sorted(snap.findings, key=lambda f: str(f.finding_id)):
+        h.update(finding.model_dump_json().encode())
+    return h.hexdigest()

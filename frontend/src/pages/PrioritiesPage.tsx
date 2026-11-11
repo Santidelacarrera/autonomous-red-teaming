@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { ApiClientError } from "../api/client";
 import type { SimulationApi } from "../api/simulations";
-import type { IntelFeedStatus, PrioritiesReport, PriorityItem } from "../api/types";
+import type { IntelFeedStatus, InventoryExposure, PrioritiesReport, PriorityItem } from "../api/types";
+import { ExposureView } from "../components/ExposurePanel";
 import { MetricCard, Panel } from "../components/Panel";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import { FEED_HEALTH_LABEL, barWidth, confirmedCount, feedHealth, missingLabel, riskBand, topRisk } from "../utils/priorities";
@@ -20,7 +21,7 @@ export function PrioritiesPage({ api }: { readonly api: SimulationApi }) {
   }, [api]);
   return <>
     <section className="page-hero compact"><div><span className="eyebrow">REMEDIATION PRIORITIES · YOUR INVENTORY</span><h2>What to fix first.</h2><p>Findings ranked by exploitability, business impact and how much of your attack surface passes through the affected asset. Every score is explained, and anything the platform does not know is shown as unknown, never assumed.</p></div></section>
-    {state.loading ? <LoadingState /> : state.error ? <Unavailable error={state.error} /> : state.data ? <PrioritiesView report={state.data} /> : null}
+    {state.loading ? <LoadingState /> : state.error ? <Unavailable error={state.error} /> : state.data ? <><PrioritiesView report={state.data} /><TenantExposure api={api} /></> : null}
   </>;
 }
 
@@ -84,4 +85,29 @@ function FeedLine({ name, feed }: { readonly name: string; readonly feed: IntelF
   const health = feedHealth(feed);
   const detail = feed && feed.loaded ? `${feed.entries ?? 0} entries, published ${feed.published ?? "unknown"}${feed.age_days !== null ? ` (${feed.age_days} d ago)` : ""}` : "no data";
   return <li>{name}: <b>{FEED_HEALTH_LABEL[health]}</b> · {detail}{feed?.error ? ` · ${feed.error}` : ""}</li>;
+}
+
+function TenantExposure({ api }: { readonly api: SimulationApi }) {
+  const [state, setState] = useState<{ readonly loading: boolean; readonly error: unknown; readonly data: InventoryExposure | null }>({ loading: true, error: null, data: null });
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(async () => {
+      const data = await api.inventoryExposure();
+      if (active) setState({ loading: false, error: null, data });
+    }).catch((error: unknown) => { if (active) setState({ loading: false, error, data: null }); });
+    return () => { active = false; };
+  }, [api]);
+  return <Panel title="Choke points in your attack surface" eyebrow="YOUR INVENTORY · ATTACK-ROUTE ANALYSIS">
+    {state.loading ? <LoadingState /> : state.error ? <FeatureOrError error={state.error} /> : state.data ? <ExposureResult exposure={state.data} /> : null}
+  </Panel>;
+}
+
+export function ExposureResult({ exposure }: { readonly exposure: InventoryExposure }) {
+  if (!exposure.available) return <p className="state pending" role="status">{exposure.reason}</p>;
+  return <ExposureView report={exposure} />;
+}
+
+function FeatureOrError({ error }: { readonly error: unknown }) {
+  if (error instanceof ApiClientError && error.status === 402) return <p className="state pending">Your plan does not include attack-route analysis.</p>;
+  return <ErrorState error={error} />;
 }

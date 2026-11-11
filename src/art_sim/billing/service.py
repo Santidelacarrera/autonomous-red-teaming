@@ -148,6 +148,12 @@ class _Gate:
         self.window = window
         self.limit = limit
 
+    def period(self) -> tuple[datetime, datetime]:
+        """The billing window of an allowing gate (an explicit error, not an ``assert`` that -O strips)."""
+        if self.window is None:
+            raise RuntimeError("an allowing entitlement gate always carries its billing window")
+        return self.window
+
 
 class EntitlementService:
     """Decide whether an organization may act, and record what it did."""
@@ -202,11 +208,11 @@ class EntitlementService:
         gate = self._gate(organization_id, metric, quantity)
         if gate.deny is not None:
             return gate.deny
-        assert gate.window is not None
-        used = await self._ledger.total(organization_id, metric, *gate.window)
+        window = gate.period()
+        used = await self._ledger.total(organization_id, metric, *window)
         if gate.limit is not None and used + quantity > gate.limit:
-            return EntitlementDecision(False, DecisionReason.QUOTA_EXCEEDED, metric, used, gate.limit, quantity, *gate.window)
-        return EntitlementDecision(True, DecisionReason.ALLOWED, metric, used, gate.limit, quantity, *gate.window)
+            return EntitlementDecision(False, DecisionReason.QUOTA_EXCEEDED, metric, used, gate.limit, quantity, *window)
+        return EntitlementDecision(True, DecisionReason.ALLOWED, metric, used, gate.limit, quantity, *window)
 
     async def require(self, organization_id: str, metric: Metric, quantity: int = 1) -> EntitlementDecision:
         """Raise :class:`QuotaExceededError` unless the action is permitted."""
@@ -256,11 +262,11 @@ class EntitlementService:
         gate = self._gate(organization_id, Metric.ASSETS_MONITORED, 1)
         if gate.deny is not None:
             return gate.deny
-        assert gate.window is not None
+        window = gate.period()
         allowed = gate.limit is None or count <= gate.limit
         return EntitlementDecision(
             allowed, DecisionReason.ALLOWED if allowed else DecisionReason.QUOTA_EXCEEDED,
-            Metric.ASSETS_MONITORED, count, gate.limit, 0, *gate.window,
+            Metric.ASSETS_MONITORED, count, gate.limit, 0, *window,
         )
 
     # ------------------------------------------------------------------ metering
@@ -277,19 +283,19 @@ class EntitlementService:
         gate = self._gate(organization_id, metric, quantity)
         if gate.deny is not None:
             raise QuotaExceededError(gate.deny)
-        assert gate.window is not None
+        window = gate.period()
         outcome = await self._ledger.record_within(
             UsageEvent(event_id, organization_id, metric, quantity, self._clock()),
             limit=gate.limit,
-            start=gate.window[0],
-            end=gate.window[1],
+            start=window[0],
+            end=window[1],
         )
         if outcome is RecordOutcome.DUPLICATE:
             return False
         if outcome is RecordOutcome.OVER_LIMIT:
-            used = await self._ledger.total(organization_id, metric, *gate.window)
+            used = await self._ledger.total(organization_id, metric, *window)
             raise QuotaExceededError(
-                EntitlementDecision(False, DecisionReason.QUOTA_EXCEEDED, metric, used, gate.limit, quantity, *gate.window)
+                EntitlementDecision(False, DecisionReason.QUOTA_EXCEEDED, metric, used, gate.limit, quantity, *window)
             )
         return True
 

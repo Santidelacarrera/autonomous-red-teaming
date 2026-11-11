@@ -12,6 +12,7 @@ caller's verified token: the tenant is never taken from the request body.
 | `POST /api/v1/inventory/import` | `inventory:write` (operator, admin) | Merge a bundle (idempotent upsert). Answers `201` with a receipt, `422 INVENTORY_INTEGRITY` for a dangling reference, `402` when the plan's asset cap would be exceeded |
 | `GET /api/v1/inventory` | `inventory:read` (all roles) | Counts, durability and threat-intelligence freshness |
 | `GET /api/v1/inventory/priorities?limit=50` | `inventory:read` | Ranked findings, each with its factors and what is *not* known |
+| `GET /api/v1/inventory/exposure` | `inventory:read` | Choke Points, minimum cut and single points of failure over **your own** topology (the same engine as the simulation view). Answers `available: false` with the reason (no relationships, no internet entry point, no crown jewel) instead of an empty analysis; with billing composed it needs the `choke_points` feature and is counted once per distinct inventory |
 | `DELETE /api/v1/inventory/assets/{id}` | `inventory:write` | Remove an asset and, in cascade, its relationships and findings |
 
 A bundle holds at most 100 assets, 200 relationships and 100 findings (the API body limit is 64 KB);

@@ -1,5 +1,5 @@
 import { ApiClient } from "./client";
-import type { BillingUsage, ComplianceReport, ExposureReport, Identity, InventorySummary, Page, PrioritiesReport, Scenario, SecurityStatus, SimulationLifecycleEvent, SimulationReview, SimulationRun, SimulationStatus } from "./types";
+import type { BillingUsage, ComplianceReport, ExposureReport, Identity, InventoryExposure, InventorySummary, Page, PrioritiesReport, Scenario, SecurityStatus, SimulationLifecycleEvent, SimulationReview, SimulationRun, SimulationStatus } from "./types";
 
 export class SimulationApi {
   constructor(private readonly client: ApiClient) {}
@@ -44,6 +44,7 @@ export class SimulationApi {
     return this.client.request(`/api/v1/compliance/report?${query}`, { headers: { Accept: "application/pdf" } }, "blob");
   }
   billingUsage(): Promise<BillingUsage> { return this.client.request("/api/v1/billing/usage"); }
+  inventoryExposure(): Promise<InventoryExposure> { return this.client.request("/api/v1/inventory/exposure"); }
   inventory(): Promise<InventorySummary> { return this.client.request("/api/v1/inventory"); }
   priorities(limit = 50): Promise<PrioritiesReport> { return this.client.request(`/api/v1/inventory/priorities?limit=${limit}`); }
   exposure(runId: string): Promise<ExposureReport> {

@@ -199,6 +199,7 @@ export interface PriorityItem {
   exploitability: number; business_impact: number; attack_path: number; risk: number; remediation_priority: number;
   factors: PriorityFactor[]; missing_factors: string[]; explanation: string;
 }
+export type InventoryExposure = ({ available: true; data_source: string } & ExposureReport) | { available: false; reason: string; data_source: string };
 export interface PrioritiesReport {
   data_source: string; assets: number; relationships: number; findings: number;
   attack_path_basis: string; attack_path_lower_bound: boolean;

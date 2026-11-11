@@ -70,7 +70,7 @@ async def api(tmp_path: Path) -> Any:
     await store.initialize()
     audit = InMemorySecurityAuditSink()
     entitlements = EntitlementService(
-        (Plan("p", "P", {Metric.ASSETS_MONITORED: 5}, frozenset()),),
+        (Plan("p", "P", {Metric.ASSETS_MONITORED: 5, Metric.EXPOSURE_ANALYSIS: None}, frozenset({"choke_points"})),),
         SubscriptionRegistry(development_default_plan_id="p"),
         InMemoryUsageLedger(),
     )
@@ -175,3 +175,32 @@ async def test_delete_removes_the_asset_and_dependents(api: httpx.AsyncClient) -
     summary = (await api.get("/api/v1/inventory", headers=bearer("viewer", "v", "acme"))).json()
     assert (summary["assets"], summary["relationships"], summary["findings"]) == (2, 0, 0)
     assert (await api.delete(f"/api/v1/inventory/assets/{web}", headers=bearer("operator", "op", "acme"))).status_code == 404
+
+
+async def test_exposure_analyses_the_callers_own_topology_only(api: httpx.AsyncClient) -> None:
+    body = _payload()
+    await api.post("/api/v1/inventory/import", headers=bearer("operator", "op", "acme"), json=body)
+    result = await api.get("/api/v1/inventory/exposure", headers=bearer("viewer", "v", "acme"))
+    assert result.status_code == 200
+    data = result.json()
+    assert data["available"] is True and data["data_source"] == "tenant-inventory"
+    assert data["graph_version"].startswith("inventory-") and data["routes_total"] >= 1
+    top = data["choke_points"][0]
+    assert top["label"] == "web" and top["risk_reduction"] > 0  # the only intermediate on internet -> web -> db
+    # Another tenant sees nothing of it, and an anonymous caller is refused.
+    other = (await api.get("/api/v1/inventory/exposure", headers=bearer("viewer", "v", "globex"))).json()
+    assert other["available"] is False
+    assert (await api.get("/api/v1/inventory/exposure")).status_code == 401
+
+
+async def test_exposure_says_why_it_cannot_run_instead_of_returning_an_empty_analysis(api: httpx.AsyncClient) -> None:
+    viewer, operator = bearer("viewer", "v", "acme"), bearer("operator", "op", "acme")
+    assert "no relationships" in (await api.get("/api/v1/inventory/exposure", headers=viewer)).json()["reason"]
+    body = _payload()
+    no_jewel = {**body, "assets": [{**a, "is_crown_jewel": False} for a in body["assets"]]}
+    await api.post("/api/v1/inventory/import", headers=operator, json=no_jewel)
+    assert "crown jewel" in (await api.get("/api/v1/inventory/exposure", headers=viewer)).json()["reason"]
+    no_entry = {"assets": [a for a in body["assets"] if a["asset_type"] != "internet"], "relationships": body["relationships"][1:]}
+    other = bearer("operator", "op2", "initech")
+    await api.post("/api/v1/inventory/import", headers=other, json={**no_entry, "assets": [{**a, "is_crown_jewel": a["asset_type"] == "database"} for a in no_entry["assets"]]})
+    assert "internet entry point" in (await api.get("/api/v1/inventory/exposure", headers=bearer("viewer", "v", "initech"))).json()["reason"]
