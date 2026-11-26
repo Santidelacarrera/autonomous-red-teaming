@@ -1,5 +1,5 @@
 import { ApiClient } from "./client";
-import type { BillingUsage, ComplianceReport, ExposureReport, Identity, InventoryExposure, InventorySummary, Page, PrioritiesReport, Scenario, SecurityStatus, SimulationLifecycleEvent, SimulationReview, SimulationRun, SimulationStatus } from "./types";
+import type { MeshAudit, MeshIncident, BillingUsage, ComplianceReport, ExposureReport, Identity, InventoryExposure, InventorySummary, Page, PrioritiesReport, Scenario, SecurityStatus, SimulationLifecycleEvent, SimulationReview, SimulationRun, SimulationStatus } from "./types";
 
 export class SimulationApi {
   constructor(private readonly client: ApiClient) {}
@@ -47,6 +47,15 @@ export class SimulationApi {
   inventoryExposure(): Promise<InventoryExposure> { return this.client.request("/api/v1/inventory/exposure"); }
   inventory(): Promise<InventorySummary> { return this.client.request("/api/v1/inventory"); }
   priorities(limit = 50): Promise<PrioritiesReport> { return this.client.request(`/api/v1/inventory/priorities?limit=${limit}`); }
+  meshIncidents(): Promise<{ incidents: MeshIncident[] }> { return this.client.request("/api/v1/mesh/incidents"); }
+  meshAudit(limit = 100): Promise<MeshAudit> { return this.client.request(`/api/v1/mesh/audit?limit=${limit}`); }
+  meshScan(assetId: string): Promise<{ incidents: MeshIncident[] }> {
+    return this.client.request("/api/v1/mesh/scan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ asset_id: assetId }) });
+  }
+  meshApprove(incidentId: string, artifactSha256: string): Promise<MeshIncident> {
+    return this.client.request(`/api/v1/mesh/incidents/${incidentId}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ artifact_sha256: artifactSha256 }) });
+  }
+  meshReject(incidentId: string): Promise<MeshIncident> { return this.client.request(`/api/v1/mesh/incidents/${incidentId}/reject`, { method: "POST" }); }
   exposure(runId: string): Promise<ExposureReport> {
     return this.client.request(`/api/v1/simulations/${runId}/exposure`);
   }

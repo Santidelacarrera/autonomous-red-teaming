@@ -22,6 +22,7 @@ from art_sim.api.services import (
 from art_sim.billing import EntitlementService
 from art_sim.domain.exceptions import ConfigurationError
 from art_sim.inventory import InventoryService
+from art_sim.mesh.service import MeshService
 from art_sim.observability.sink import (
     ExternalOperationalTelemetrySink,
     TelemetryCapability,
@@ -66,6 +67,8 @@ def create_production_app(
     scenario_ids: tuple[str, ...],
     inventory_service: InventoryService | None = None,
     inventory_health: Callable[[], Awaitable[None]] | None = None,
+    mesh_service: MeshService | None = None,
+    mesh_health: Callable[[], Awaitable[None]] | None = None,
     entitlements: EntitlementService | None = None,
     entitlements_health: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
@@ -141,6 +144,8 @@ def create_production_app(
         raise ConfigurationError("Production requires a shared token revocation store")
     if inventory_service is not None and not inventory_service.durable:
         raise ConfigurationError("Production requires a durable inventory store")
+    if mesh_service is not None and not mesh_service.durable:
+        raise ConfigurationError("Production requires a durable mesh store")
     if entitlements is not None and not entitlements.ledger_durable:
         raise ConfigurationError("Production metering requires a durable usage ledger")
     revocation_ttl = authenticator_settings.max_token_lifetime_seconds + authenticator_settings.clock_skew_seconds
@@ -161,6 +166,7 @@ def create_production_app(
             "token_revocation": token_revocations.health_check,
             "telemetry": telemetry.health_check,
             **({"inventory": inventory_health} if inventory_health is not None else {}),
+            **({"mesh": mesh_health} if mesh_health is not None else {}),
             **({"billing_ledger": entitlements_health} if entitlements_health is not None else {}),
         }
     )
@@ -224,5 +230,6 @@ def create_production_app(
         cancellation_service=CancellationService(store, dispatcher),
         exposure_service=ExposureService(shadow_scenario_catalog()),
         inventory_service=inventory_service,
+        mesh_service=mesh_service,
         entitlements=entitlements,
     )

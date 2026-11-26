@@ -7,11 +7,13 @@ contract a model-backed agent would use; no LLM is called anywhere in this packa
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import TypeVar
 from uuid import UUID, uuid4
+
+from pydantic import BaseModel, Field
 
 from art_sim.mesh.adapter import ConfigAdapter
 from art_sim.mesh.agents import AgentIdentity, AgentMessage, AgentRegistry, MessageBus, Role, Tool
@@ -48,19 +50,20 @@ class ScopeError(Exception):
     """The asset is not inside the organization's authorised scope."""
 
 
-@dataclass
-class Incident:
+class Incident(BaseModel):
+    """One remediation workflow. Serializable, so it can be persisted and recovered."""
+
     incident_id: UUID
     organization_id: str
     finding: Finding
     baseline: frozenset[str]
     state: IncidentState = IncidentState.DETECTED
-    history: list[tuple[IncidentState, str]] = field(default_factory=list)
+    history: list[tuple[IncidentState, str]] = Field(default_factory=list)
     analysis: RootCauseAnalysis | None = None
     artifact: PatchArtifact | None = None
     validation: ValidationRun | None = None
     execution: ExecutionResult | None = None
-    verifications: list[VerificationRun] = field(default_factory=list)
+    verifications: list[VerificationRun] = Field(default_factory=list)
 
 
 class MeshOrchestrator:
@@ -84,6 +87,18 @@ class MeshOrchestrator:
         self.registry = AgentRegistry()
         self.bus = MessageBus(self.registry)
         self._agents = {role: self.registry.register(role, organization_id) for role in Role}
+
+    def load_state(self, incidents: Iterable[Incident], envelopes: list[dict[str, object]]) -> None:
+        """Recover from durable storage: incidents, executor memory and a *verified* audit chain."""
+        loaded = {i.incident_id: i for i in incidents}
+        if any(i.organization_id != self.organization_id for i in loaded.values()):
+            raise ValueError("persisted incident belongs to another organization")
+        self.audit.replace(self.organization_id, envelopes)  # raises if the chain does not verify
+        self.incidents = loaded
+        self._executor.reset()
+        for inc in loaded.values():
+            if inc.artifact is not None and inc.execution is not None:
+                self._executor.remember(inc.artifact, inc.execution)
 
     # -- entry points -------------------------------------------------------------------
     def scan(self, asset_id: str, now: datetime | None = None) -> list[Incident]:
@@ -109,7 +124,7 @@ class MeshOrchestrator:
                 evidence_ref=sha256(f"{asset_id}|{rule.key}|{config[rule.key]!r}".encode()).hexdigest(),
                 detected_by=det.agent_id,
             )
-            inc = Incident(uuid4(), self.organization_id, finding, baseline)
+            inc = Incident(incident_id=uuid4(), organization_id=self.organization_id, finding=finding, baseline=baseline)
             self.incidents[inc.incident_id] = inc
             self._log(inc, "incident.detected", when)
             self._advance(inc, when)

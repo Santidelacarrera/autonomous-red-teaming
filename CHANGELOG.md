@@ -13,7 +13,11 @@ All notable changes to this project are documented here. The format is based on
   sandbox validation (`PASSED/FAILED/INCONCLUSIVE/BLOCKED`), a restricted compare-and-set execution engine with
   snapshot, idempotency, circuit breaker and rollback, live-state verification and recurrence detection, an agent
   registry with tool allowlists and a mediated bus, an 18-state incident workflow and per-tenant hash-chained audit.
-  Lab fixture only: state is in memory and no real connector exists yet.
+  Lab fixture only; no real connector exists yet.
+- **Mesh persistence, API and console**: `/api/v1/mesh/{incidents,scan,audit}` and approve/reject (permissions `mesh:read`,
+  `mesh:operate`; approver taken from the token, bound to the patch hash), durable `PostgresMeshStore` (migration `0006`,
+  forced RLS, append-only audit rows, per-organization advisory lock), state recovery after restart, a **Mesh defense**
+  console page, and the DR drill now seeds and restores the two new tables (13 forced tables, 14 policies).
 - **Tenant inventory and explainable remediation priorities** ([docs/inventory.md](docs/inventory.md)):
   `POST /api/v1/inventory/import`, `GET /api/v1/inventory`, `GET /api/v1/inventory/priorities`,
   `DELETE /api/v1/inventory/assets/{id}`. Operator-supplied assets, relationships and findings are

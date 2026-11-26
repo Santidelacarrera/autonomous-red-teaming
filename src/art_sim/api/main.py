@@ -36,6 +36,9 @@ from art_sim.inventory import (
     InventoryService,
     intel_source_from_environment,
 )
+from art_sim.mesh.lab import lab_orchestrator
+from art_sim.mesh.service import MeshService
+from art_sim.mesh.store import InMemoryMeshStore
 from art_sim.platform.checkpoint import sqlite_langgraph_checkpointer
 from art_sim.platform.config import (
     OperationalSettings,
@@ -138,6 +141,8 @@ def create_local_app() -> FastAPI:
         entitlements=entitlements,
         inventory_service=InventoryService(InMemoryInventoryStore(), intel_source_from_environment(), entitlements),
         compliance_service=ComplianceService(ComplianceEngine(FilesystemInspector(_REPOSITORY_ROOT))),
+        # Development only: synthetic lab asset per organization (art_sim.mesh.lab); never real infrastructure.
+        mesh_service=MeshService(InMemoryMeshStore(), lab_orchestrator),
     )
 
 

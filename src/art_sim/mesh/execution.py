@@ -32,6 +32,17 @@ class DefenseExecutionEngine:
         self._done: dict[str, ExecutionResult] = {}
         self._runs_per_asset: Counter[str] = Counter()
 
+    def reset(self) -> None:
+        self._done.clear()
+        self._runs_per_asset.clear()
+
+    def remember(self, artifact: PatchArtifact, result: ExecutionResult) -> None:
+        """Rebuild idempotency and circuit-breaker memory from a persisted execution."""
+        if result.status not in (ExecutionStatus.BLOCKED, ExecutionStatus.FAILED):
+            self._done[artifact.sha256] = result
+        if result.status is not ExecutionStatus.BLOCKED:
+            self._runs_per_asset[artifact.asset_id] += 1
+
     def execute(
         self,
         policy: Policy | None,

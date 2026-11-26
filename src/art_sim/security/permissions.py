@@ -30,6 +30,8 @@ class Permission(StrEnum):
     COMPLIANCE_READ = "compliance:read"
     INVENTORY_READ = "inventory:read"
     INVENTORY_WRITE = "inventory:write"
+    MESH_READ = "mesh:read"
+    MESH_OPERATE = "mesh:operate"
 
 
 _VIEWER = frozenset(
@@ -42,6 +44,7 @@ _VIEWER = frozenset(
         Permission.VERIFICATION_READ,
         Permission.REPORT_READ,
         Permission.INVENTORY_READ,
+        Permission.MESH_READ,
     }
 )
 _OPERATOR = _VIEWER | frozenset(
@@ -51,6 +54,7 @@ _OPERATOR = _VIEWER | frozenset(
         Permission.SIMULATION_REJECT,
         Permission.SIMULATION_CANCEL,
         Permission.INVENTORY_WRITE,
+        Permission.MESH_OPERATE,
     }
 )
 ROLE_PERMISSIONS: dict[ApiRole, frozenset[Permission]] = {

@@ -21,6 +21,7 @@ from art_sim.adapters.jsonl_audit_sink import JsonlDurableSecurityAuditSink
 from art_sim.adapters.mounted_secret_provider import MountedSecretsProvider
 from art_sim.adapters.otlp_telemetry import OtlpTelemetrySink
 from art_sim.adapters.postgres_inventory import PostgresInventoryStore
+from art_sim.adapters.postgres_mesh import PostgresMeshStore
 from art_sim.adapters.postgres_store import PostgresOperationalStore, create_coordinator_pool
 from art_sim.adapters.postgres_usage_ledger import PostgresUsageLedger
 from art_sim.adapters.redis_rate_limiter import RedisRateLimiter
@@ -30,6 +31,7 @@ from art_sim.api.production import create_production_app
 from art_sim.billing import EntitlementService, SubscriptionRegistry, billing_files_from_environment
 from art_sim.domain.exceptions import ConfigurationError
 from art_sim.inventory import InventoryService, intel_source_from_environment
+from art_sim.mesh.service import MeshService
 from art_sim.platform.config import (
     OperationalSettings,
     RuntimeEnvironment,
@@ -104,6 +106,9 @@ async def build_production_app() -> FastAPI:
     scenario_ids = tuple(scenario.scenario_id for scenario in shadow_scenario_catalog())
 
     inventory_store = PostgresInventoryStore(pool)
+    # Durable incidents + audit. No production connector exists yet, so the factory yields nothing: the
+    # API serves persisted incidents read-only and answers 409 MESH_NOT_CONFIGURED to any scan/decision.
+    mesh_store = PostgresMeshStore(pool)
     # Metering is optional: both billing files or neither. With them, usage is recorded in the durable,
     # cap-safe PostgreSQL ledger (a process-local ledger would let every replica overshoot a quota).
     billing = billing_files_from_environment()
@@ -128,6 +133,8 @@ async def build_production_app() -> FastAPI:
         scenario_ids=scenario_ids,
         inventory_service=InventoryService(inventory_store, intel_source_from_environment(), entitlements),
         inventory_health=inventory_store.health_check,
+        mesh_service=MeshService(mesh_store, lambda _org: None),
+        mesh_health=mesh_store.health_check,
         entitlements=entitlements,
         entitlements_health=usage_ledger.health_check if usage_ledger is not None else None,
     )

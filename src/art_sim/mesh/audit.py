@@ -28,6 +28,20 @@ class MeshAuditTrail:
         """Only this organization's chain is ever reachable."""
         return [dict(e) for e in self._chains.get(organization_id, [])]
 
+    def export(self, organization_id: str) -> list[dict[str, object]]:
+        return list(self.events(organization_id))
+
+    def replace(self, organization_id: str, envelopes: list[dict[str, object]]) -> None:
+        """Adopt a persisted chain, but only if it verifies end to end (otherwise fail closed)."""
+        previous = self._chains.get(organization_id)
+        self._chains[organization_id] = [dict(e) for e in envelopes]
+        if not self.verify(organization_id):
+            if previous is None:
+                del self._chains[organization_id]
+            else:
+                self._chains[organization_id] = previous
+            raise AuditUnavailable("persisted audit chain failed verification")
+
     def verify(self, organization_id: str) -> bool:
         prev = GENESIS_HASH
         for seq, env in enumerate(self._chains.get(organization_id, [])):

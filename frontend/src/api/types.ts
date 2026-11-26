@@ -206,3 +206,16 @@ export interface PrioritiesReport {
   intel: { available: boolean; note?: string; kev_entries?: number; epss_entries?: number; age_days?: { kev: number | null; epss: number | null }; status?: IntelStatus };
   items: PriorityItem[]; truncated: boolean;
 }
+
+export interface MeshChange { key: string; expected_old: string | number | boolean; new_value: string | number | boolean; }
+export interface MeshIncident {
+  incident_id: string; organization_id: string; state: string;
+  finding: { rule_id: string; asset_id: string; certainty: string; evidence_ref: string };
+  analysis: { facts: string[]; inferences: string[]; alternatives: string[]; confirmed: boolean } | null;
+  artifact: { sha256: string; risk: number | null; reversible: boolean; environment: string; rationale: string; changes: MeshChange[] } | null;
+  validation: { status: string; checks: Record<string, boolean>; environment: string } | null;
+  execution: { status: string; reasons: string[] } | null;
+  verifications: Array<{ status: string; residual_risk: number | null }>;
+  history: Array<[string, string]>;
+}
+export interface MeshAudit { intact: boolean; total: number; events: Array<{ seq: number; event: { type: string; reason?: string } }>; }
