@@ -13,6 +13,7 @@ from art_sim.adapters.postgres_mesh import PostgresMeshStore
 from art_sim.adapters.postgres_store import create_coordinator_pool
 from art_sim.mesh.lab import LAB_ASSET, lab_orchestrator
 from art_sim.mesh.models import IncidentState
+from art_sim.mesh.orchestrator import InvalidIncidentState
 from art_sim.mesh.service import MeshService
 from art_sim.mesh.store import MeshStoreError
 
@@ -101,4 +102,6 @@ async def test_concurrent_approvals_across_replicas_apply_the_change_once(pools:
     # despite four racing approvals from two replicas, and the stored chain has no fork.
     assert len(applied) == 2 and len(set(applied)) == 2
     assert tls.artifact.sha256 in applied
-    assert not [r for r in results if isinstance(r, BaseException)]
+    # exactly one approval wins; the others are told the incident is no longer awaiting approval
+    assert sum(1 for r in results if not isinstance(r, BaseException)) == 1
+    assert all(isinstance(r, InvalidIncidentState) for r in results if isinstance(r, BaseException))

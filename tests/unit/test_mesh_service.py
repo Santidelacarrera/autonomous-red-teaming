@@ -9,6 +9,7 @@ import pytest
 from art_sim.mesh import LabConfigAdapter, MeshOrchestrator, Policy, Risk, Rule
 from art_sim.mesh.audit import AuditUnavailable
 from art_sim.mesh.models import Config, IncidentState
+from art_sim.mesh.orchestrator import InvalidIncidentState
 from art_sim.mesh.service import IncidentNotFound, MeshNotConfigured, MeshService
 from art_sim.mesh.store import InMemoryMeshStore, MeshStoreError
 
@@ -116,3 +117,48 @@ async def test_store_refuses_forked_audit_sequence_and_foreign_incident() -> Non
         await store.commit("org-a", [], [{"seq": 0, "hash": "x"}])  # chain already has events
     with pytest.raises(MeshStoreError):
         await store.commit("org-b", [inc], [])
+
+
+async def test_clean_monitoring_closes_only_after_the_observation_window() -> None:
+    service, _, _ = factory({"org-a": {"public_access": True}})
+    (inc,) = await service.scan("org-a", "lab-1", NOW)
+    assert inc.state is IncidentState.VERIFIED
+    early = await service.monitor("org-a", inc.incident_id, NOW + timedelta(minutes=10))
+    assert early.state is IncidentState.VERIFIED  # window is 30 minutes
+    done = await service.monitor("org-a", inc.incident_id, NOW + timedelta(minutes=31))
+    assert done.state is IncidentState.CLOSED and done.history[-1][1] == "observation_window_complete"
+    with pytest.raises(InvalidIncidentState):
+        await service.monitor("org-a", inc.incident_id, NOW + timedelta(minutes=40))
+
+
+async def test_operations_on_the_wrong_state_are_refused_not_silently_accepted() -> None:
+    service, _, _ = factory({"org-a": {"public_access": True}})
+    (inc,) = await service.scan("org-a", "lab-1", NOW)  # already VERIFIED by policy
+    assert inc.artifact
+    with pytest.raises(InvalidIncidentState):
+        await service.approve("org-a", inc.incident_id, "alice", inc.artifact.sha256, NOW)
+    with pytest.raises(InvalidIncidentState):
+        await service.reject("org-a", inc.incident_id, "alice", NOW)
+
+
+async def test_report_separates_recommended_approved_executed_rolled_back_and_verified() -> None:
+    service, _, _ = factory({"org-a": {"public_access": True, "tls_min": "1.0"}})
+    created = await service.scan("org-a", "lab-1", NOW)
+    tls = next(i for i in created if i.state is IncidentState.AWAITING_APPROVAL)
+    before = await service.report("org-a", NOW)
+    assert (before["summary"]["recommended"], before["summary"]["executed"], before["summary"]["approved_by_human"]) == (2, 1, 0)
+    assert before["summary"]["awaiting_approval"] == 1 and before["summary"]["verified"] == 1
+    assert before["data_source"] == "unspecified" and before["audit_chain"]["intact"] is True
+    assert tls.artifact
+    await service.approve("org-a", tls.incident_id, "alice", tls.artifact.sha256, NOW)
+    after = await service.report("org-a", NOW)
+    assert (after["summary"]["executed"], after["summary"]["approved_by_human"], after["summary"]["verified"]) == (2, 1, 2)
+    modes = {r["rule_id"]: r["how_executed"] for r in after["incidents"]}
+    assert modes == {"R-PUBLIC": "automatic-by-policy", "R-TLS": "human-approved"}
+    assert after["limitations"]
+
+
+async def test_report_is_empty_and_honest_for_an_organization_without_incidents() -> None:
+    service, _, _ = factory({"org-a": {"public_access": True}})
+    report = await service.report("org-b", NOW)
+    assert report["summary"]["incidents"] == 0 and report["incidents"] == []

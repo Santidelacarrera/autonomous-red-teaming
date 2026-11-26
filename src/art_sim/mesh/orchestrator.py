@@ -46,6 +46,10 @@ _MESSAGE_TTL = timedelta(minutes=5)
 T = TypeVar("T")
 
 
+class InvalidIncidentState(ValueError):
+    """The requested operation does not apply to the incident's current state."""
+
+
 class ScopeError(Exception):
     """The asset is not inside the organization's authorised scope."""
 
@@ -166,6 +170,10 @@ class MeshOrchestrator:
         if run.status is not VerificationStatus.VERIFIED:
             self._to(inc, IncidentState.REGRESSION_DETECTED, run.status.value, when)
             self._to(inc, IncidentState.BLOCKED, "manual_review_required", when)
+            return inc
+        window = timedelta(minutes=_need(self.policy).observation_window_minutes)
+        if when - inc.verifications[0].verified_at >= window:  # clean for the whole window
+            self._to(inc, IncidentState.CLOSED, "observation_window_complete", when)
         return inc
 
     def close(self, incident_id: UUID, now: datetime | None = None) -> Incident:
@@ -316,7 +324,7 @@ class MeshOrchestrator:
     @staticmethod
     def _expect(inc: Incident, state: IncidentState) -> None:
         if inc.state is not state:
-            raise ValueError(f"incident is {inc.state.value}, expected {state.value}")
+            raise InvalidIncidentState(f"incident is {inc.state.value}, expected {state.value}")
 
 
 def _need(value: T | None) -> T:

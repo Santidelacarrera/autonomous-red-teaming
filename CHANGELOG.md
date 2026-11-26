@@ -14,6 +14,11 @@ All notable changes to this project are documented here. The format is based on
   snapshot, idempotency, circuit breaker and rollback, live-state verification and recurrence detection, an agent
   registry with tool allowlists and a mediated bus, an 18-state incident workflow and per-tenant hash-chained audit.
   Lab fixture only; no real connector exists yet.
+- **Mesh observation window and cycle report**: `Policy.observation_window_minutes`; `POST /api/v1/mesh/incidents/{id}/monitor`
+  re-checks a verified fix, blocks on recurrence/new violations and closes the incident only after a clean window;
+  `GET /api/v1/mesh/report?format=json|pdf` counts recommended, human-approved, executed, rolled-back and verified
+  separately (with data source, audit-chain status and limitations). Operations on an incident in the wrong state now
+  answer `409 INCIDENT_STATE` (approving a non-pending incident used to be a silent no-op).
 - **Mesh persistence, API and console**: `/api/v1/mesh/{incidents,scan,audit}` and approve/reject (permissions `mesh:read`,
   `mesh:operate`; approver taken from the token, bound to the patch hash), durable `PostgresMeshStore` (migration `0006`,
   forced RLS, append-only audit rows, per-organization advisory lock), state recovery after restart, a **Mesh defense**

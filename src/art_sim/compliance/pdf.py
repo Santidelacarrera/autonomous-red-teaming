@@ -80,7 +80,7 @@ def _wrap(text: str, size: float, bold: bool, max_width: float) -> list[str]:
     return lines
 
 
-class _Layout:
+class Layout:
     """Accumulates positioned text lines per page."""
 
     def __init__(self) -> None:
@@ -100,8 +100,8 @@ class _Layout:
         self.y -= gap_after
 
 
-def _layout(report: ComplianceReport) -> _Layout:
-    lay = _Layout()
+def _layout(report: ComplianceReport) -> Layout:
+    lay = Layout()
     lay.text("Control evidence report", size=16, bold=True, gap_after=4)
     lay.text(f"Generated: {report.generated_at.isoformat()}", gap_after=6)
     for disclaimer in report.disclaimers:
@@ -134,7 +134,11 @@ def _layout(report: ComplianceReport) -> _Layout:
 
 def render_pdf(report: ComplianceReport) -> bytes:
     """Return the report as a valid, self-contained, deterministic PDF document."""
-    lay = _layout(report)
+    return build_pdf(_layout(report))
+
+
+def build_pdf(lay: Layout) -> bytes:
+    """Serialize any laid-out text document as a PDF with no active content."""
     total = len(lay.pages)
     objects: list[bytes] = []
 

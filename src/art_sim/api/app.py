@@ -39,7 +39,8 @@ from art_sim.domain.exceptions import (
 )
 from art_sim.inventory import InventoryBundle, InventoryIntegrityError, InventoryService
 from art_sim.mesh.models import IncidentState
-from art_sim.mesh.orchestrator import ScopeError
+from art_sim.mesh.orchestrator import InvalidIncidentState, ScopeError
+from art_sim.mesh.report import render_pdf as render_mesh_pdf
 from art_sim.mesh.service import AuditReport, IncidentNotFound, MeshNotConfigured, MeshService
 from art_sim.mesh.store import MeshStoreError
 from art_sim.observability.telemetry import MetricsRegistry
@@ -808,6 +809,8 @@ def create_app(
             return error(request, 403, "MESH_OUT_OF_SCOPE", "The asset is not inside your authorised scope")
         except IncidentNotFound:
             return error(request, 404, "INCIDENT_NOT_FOUND", "Incident is not in your organization")
+        except InvalidIncidentState:
+            return error(request, 409, "INCIDENT_STATE", "The operation does not apply to the incident's current state")
         except MeshStoreError:
             return error(request, 503, "MESH_STORE_UNAVAILABLE", "Mesh state could not be read or written; nothing was executed")
         await emit(request, event, "succeeded", identity)
@@ -881,6 +884,42 @@ def create_app(
         if out.state is IncidentState.AWAITING_APPROVAL:
             return error(request, 409, "APPROVAL_NOT_ACCEPTED", "The approval does not apply to this change in its current state")
         return out.model_dump(mode="json")
+
+    @app.post("/api/v1/mesh/incidents/{incident_id}/monitor", tags=["mesh"], response_model=None)
+    async def mesh_monitor(
+        request: Request,
+        incident_id: UUID,
+        identity: Principal = Depends(require(Permission.MESH_OPERATE)),  # noqa: B008
+    ) -> JSONResponse | dict[str, object]:
+        """Observation tick: re-checks a verified fix, detects recurrence, closes it after the window."""
+        await limit(
+            request,
+            f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("mesh_operate", security.admin_requests_per_minute),
+        )
+        out = await mesh_call(
+            request, identity, lambda: mesh().monitor(identity.organization_id, incident_id), SecurityEventType.MESH_MONITORED
+        )
+        if isinstance(out, JSONResponse):
+            return out
+        return out.model_dump(mode="json")
+
+    @app.get("/api/v1/mesh/report", tags=["mesh"], response_model=None)
+    async def mesh_report(
+        format: str = Query(default="json"),
+        identity: Principal = Depends(require(Permission.MESH_READ)),  # noqa: B008
+    ) -> Response | dict[str, object]:
+        """Cycle report: recommended, approved, executed, reverted and verified, counted separately."""
+        if format not in {"json", "pdf"}:
+            raise HTTPException(status_code=422, detail="Unsupported report format")
+        report = await mesh().report(identity.organization_id)
+        if format == "pdf":
+            return Response(
+                content=render_mesh_pdf(report),
+                media_type="application/pdf",
+                headers={"Content-Disposition": 'attachment; filename="mesh-cycle-report.pdf"'},
+            )
+        return report
 
     @app.post("/api/v1/mesh/incidents/{incident_id}/reject", tags=["mesh"], response_model=None)
     async def mesh_reject(

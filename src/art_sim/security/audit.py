@@ -53,6 +53,7 @@ class SecurityEventType(StrEnum):
     MESH_SCANNED = "mesh.scanned"
     MESH_APPROVED = "mesh.approved"
     MESH_REJECTED = "mesh.rejected"
+    MESH_MONITORED = "mesh.monitored"
     DATA_RETENTION_PURGED = "compliance.data_retention_purged"
 
 

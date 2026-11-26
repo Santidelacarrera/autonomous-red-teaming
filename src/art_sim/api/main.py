@@ -142,7 +142,7 @@ def create_local_app() -> FastAPI:
         inventory_service=InventoryService(InMemoryInventoryStore(), intel_source_from_environment(), entitlements),
         compliance_service=ComplianceService(ComplianceEngine(FilesystemInspector(_REPOSITORY_ROOT))),
         # Development only: synthetic lab asset per organization (art_sim.mesh.lab); never real infrastructure.
-        mesh_service=MeshService(InMemoryMeshStore(), lab_orchestrator),
+        mesh_service=MeshService(InMemoryMeshStore(), lab_orchestrator, "lab-fixture (synthetic, not real infrastructure)"),
     )
 
 

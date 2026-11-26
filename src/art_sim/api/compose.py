@@ -133,7 +133,7 @@ async def build_production_app() -> FastAPI:
         scenario_ids=scenario_ids,
         inventory_service=InventoryService(inventory_store, intel_source_from_environment(), entitlements),
         inventory_health=inventory_store.health_check,
-        mesh_service=MeshService(mesh_store, lambda _org: None),
+        mesh_service=MeshService(mesh_store, lambda _org: None, "none (no connector configured)"),
         mesh_health=mesh_store.health_check,
         entitlements=entitlements,
         entitlements_health=usage_ledger.health_check if usage_ledger is not None else None,
