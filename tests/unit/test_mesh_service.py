@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from art_sim.mesh import LabConfigAdapter, MeshOrchestrator, Policy, Risk, Rule
+from art_sim.mesh.adapter import AdapterError
 from art_sim.mesh.audit import AuditUnavailable
 from art_sim.mesh.models import Config, IncidentState
 from art_sim.mesh.orchestrator import InvalidIncidentState
@@ -254,3 +255,68 @@ async def test_circuit_breaker_is_a_sliding_window_not_a_lifetime_cap() -> None:
     closed = await service.close("org-a", blocked[0].incident_id, "alice", NOW + timedelta(minutes=200))
     assert closed.state is IncidentState.CLOSED and closed.history[-1][1] == "closed_by=user:alice"
     assert await flap(NOW + timedelta(minutes=201)) is IncidentState.VERIFIED  # window moved on and a human closed it
+
+
+class _FlakyAdapter(LabConfigAdapter):
+    """Connector that loses the network on its Nth read (right after the change was applied)."""
+
+    def __init__(self, fail_on_read: int) -> None:
+        super().__init__("org-a", {"lab-1": ("lab", {"public_access": True})})
+        self._reads, self._fail_on = 0, fail_on_read
+
+    def read(self, asset_id: str) -> Config:
+        self._reads += 1
+        if self._reads == self._fail_on:
+            raise AdapterError("connection reset")
+        return super().read(asset_id)
+
+
+async def test_a_connector_failure_after_the_change_blocks_the_incident_instead_of_leaving_it_stuck() -> None:
+    adapter = _FlakyAdapter(fail_on_read=4)  # detect, analyse, validate, then the post-change verification
+    store = InMemoryMeshStore()
+    service = MeshService(store, lambda org: MeshOrchestrator(org, adapter, RULES, _policy("org-a")))
+    with pytest.raises(AdapterError):
+        await service.scan("org-a", "lab-1", NOW)
+    (inc,), _ = await service.incidents("org-a")
+    assert inc.state is IncidentState.BLOCKED and inc.history[-1][1] == "interrupted:AdapterError"
+    assert inc.execution is not None and inc.execution.status.value == "EXECUTED"  # what happened is on record
+    assert adapter.read("lab-1")["public_access"] is False
+    closed = await service.close("org-a", inc.incident_id, "alice", NOW)  # a person can resolve it
+    assert closed.state is IncidentState.CLOSED
+    assert (await service.audit("org-a", 5))["intact"] is True
+
+
+async def test_an_exception_while_analysing_blocks_that_incident_but_keeps_finished_ones() -> None:
+    adapter = _FlakyAdapter(fail_on_read=999)
+    adapter.tamper("lab-1", "tls_min", "1.0")
+    rules = {k: RULES[k] for k in ("R-PUBLIC", "R-TLS")}
+    adapter._reads = 0
+    adapter._fail_on = 6  # R-PUBLIC (reads 2-4) completes; R-TLS fails while analysing
+    service = MeshService(InMemoryMeshStore(), lambda org: MeshOrchestrator(org, adapter, rules, _policy("org-a", keys=("public_access", "tls_min"))))
+    with pytest.raises(AdapterError):
+        await service.scan("org-a", "lab-1", NOW)
+    incidents, _ = await service.incidents("org-a")
+    states = {i.finding.rule_id: i.state for i in incidents}
+    assert states["R-PUBLIC"] is IncidentState.VERIFIED  # finished work is not undone
+    assert states["R-TLS"] is IncidentState.BLOCKED
+
+
+async def test_an_old_validation_does_not_authorise_a_late_approval() -> None:
+    service = MeshService(
+        InMemoryMeshStore(),
+        lambda org: MeshOrchestrator(
+            org, LabConfigAdapter(org, {"lab-1": ("lab", {"public_access": False, "tls_min": "1.0"})}), RULES,
+            _policy(org, days=10, keys=("public_access", "tls_min")),
+        ),
+    )
+    (inc,) = await service.scan("org-a", "lab-1", NOW)
+    assert inc.artifact
+    late = await service.approve("org-a", inc.incident_id, "alice", inc.artifact.sha256, NOW + timedelta(days=2))
+    assert late.state is IncidentState.AWAITING_APPROVAL and late.refusal is not None and "too old" in late.refusal
+    fresh = await service.approve("org-a", inc.incident_id, "alice", inc.artifact.sha256, NOW + timedelta(hours=1))
+    assert fresh.state is IncidentState.VERIFIED and fresh.refusal is None
+
+
+def _policy(org: str, days: int = 2, keys: tuple[str, ...] = ("public_access",)) -> Policy:
+    return Policy(organization_id=org, version="p", expires_at=NOW + timedelta(days=days), allowed_assets=frozenset({"lab-1"}),
+                  allowed_environments=frozenset({"lab"}), allowed_keys=frozenset(keys))

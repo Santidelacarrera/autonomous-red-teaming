@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from art_sim.mesh.models import (
     Approval,
@@ -74,6 +74,8 @@ class PolicyEngine:
             return _result(PolicyDecision.INSUFFICIENT_CONTEXT, v, "R08_validation", "validation inconclusive")
         if validation.status is not ValidationStatus.PASSED:
             return _result(PolicyDecision.DENY, v, "R08_validation", f"validation {validation.status.value}")
+        if now - validation.validated_at > timedelta(minutes=policy.max_validation_age_minutes):
+            return _result(PolicyDecision.INSUFFICIENT_CONTEXT, v, "R08_validation", "validation is too old; close and rescan to revalidate")
         if artifact.risk is None:
             return _result(PolicyDecision.INSUFFICIENT_CONTEXT, v, "R09_risk", "change risk undetermined")
 

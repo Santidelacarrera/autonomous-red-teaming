@@ -26,6 +26,8 @@ is outside the execution boundary and must never be reachable through a simulati
 | Audit tampering | Accountability | Privileged operator | Audit backend compromised | Audit sink/retention | Append-only typed port, durable capability, retention contract | SIEM sequence/retention monitoring | No concrete immutable SIEM adapter; external dependency. |
 | Telemetry leakage | Metadata/secrets | Observer/backend compromise | Unsafe labels/payload exported | Metrics/traces/logs | Fixed schemas/vocabulary, no raw state, bounded correlation | Schema rejection and backend policy | IDs still reveal activity; restrict access and retention. |
 
+The Autonomous Mesh Defense has its own table: [mesh-threat-model.md](mesh-threat-model.md).
+
 ## Trust boundaries
 
 Production boundaries are TLS/API gateway, OIDC/JWKS, broker, server database, managed

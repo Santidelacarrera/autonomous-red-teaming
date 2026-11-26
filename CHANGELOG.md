@@ -18,6 +18,11 @@ All notable changes to this project are documented here. The format is based on
   atomic download from the official repository (`scripts/fetch_attack_catalog.py`), version + upstream SHA-256 provenance,
   `GET /api/v1/attack/catalog` and `/attack/techniques/{id}`. The mesh cycle report resolves operator-asserted rule->technique
   mappings against it and flags ids the catalog does not contain. Verified against the real v20.1 bundle (718 active techniques).
+- **Mesh production hardening**: sliding-window circuit breaker (was a lifetime cap), bounded reads (open incidents + audit tail after a verified
+  head, periodic full re-verification), open-incident bound, paginated listing, `POST /incidents/{id}/close`, validation freshness
+  (`max_validation_age_minutes`), exceptions block the touched incidents instead of leaving them stuck, connector failures answer `502`,
+  `GET /api/v1/mesh/status` (scope and policy expiry), aggregate `mesh_*` metrics, migration `0007`, ATT&CK fetch shipped in the image and
+  scheduled (compose `intel-fetch`, Helm `intel.attack`), runbooks, demo guide and [threat model](docs/mesh-threat-model.md).
 - **Mesh observation window and cycle report**: `Policy.observation_window_minutes`; `POST /api/v1/mesh/incidents/{id}/monitor`
   re-checks a verified fix, blocks on recurrence/new violations and closes the incident only after a clean window;
   `GET /api/v1/mesh/report?format=json|pdf` counts recommended, human-approved, executed, rolled-back and verified
