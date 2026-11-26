@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- **Autonomous Mesh Defense core** (`art_sim.mesh`, [docs/mesh-defense.md](docs/mesh-defense.md)): deny-by-default
+  Policy & Approval Engine (`ALLOW_AUTOMATIC` / `REQUIRE_HUMAN_APPROVAL` / `DENY` / `INSUFFICIENT_CONTEXT`,
+  automatic only for validated, reversible, LOW-risk, allow-listed changes), hash-bound patch artifacts,
+  sandbox validation (`PASSED/FAILED/INCONCLUSIVE/BLOCKED`), a restricted compare-and-set execution engine with
+  snapshot, idempotency, circuit breaker and rollback, live-state verification and recurrence detection, an agent
+  registry with tool allowlists and a mediated bus, an 18-state incident workflow and per-tenant hash-chained audit.
+  Lab fixture only: state is in memory and no real connector exists yet.
 - **Tenant inventory and explainable remediation priorities** ([docs/inventory.md](docs/inventory.md)):
   `POST /api/v1/inventory/import`, `GET /api/v1/inventory`, `GET /api/v1/inventory/priorities`,
   `DELETE /api/v1/inventory/assets/{id}`. Operator-supplied assets, relationships and findings are
