@@ -22,5 +22,10 @@ export function outcome(incident: MeshIncident): string {
 export const canDecide = (incident: MeshIncident, canOperate: boolean): boolean =>
   canOperate && incident.state === "AWAITING_APPROVAL" && incident.artifact !== null;
 
+const CLOSABLE = new Set(["BLOCKED", "VERIFIED", "VALIDATION_FAILED", "ROLLED_BACK", "REJECTED", "AWAITING_APPROVAL"]);
+
+/** A person can close an incident that will not progress on its own; closing re-opens detection for that finding. */
+export const canClose = (incident: MeshIncident, canOperate: boolean): boolean => canOperate && CLOSABLE.has(incident.state);
+
 export const STATE_TONE = (state: string): string =>
   state === "VERIFIED" ? "completed" : state === "AWAITING_APPROVAL" ? "waiting_approval" : ["BLOCKED", "VALIDATION_FAILED", "ROLLED_BACK", "REJECTED"].includes(state) ? "failed" : "created";

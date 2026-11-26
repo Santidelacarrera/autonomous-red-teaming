@@ -1,20 +1,32 @@
-"""Application service: serializes, persists and recovers mesh workflows for the API."""
+"""Application service: serializes, persists and recovers mesh workflows for the API.
+
+A mutation does **not** reload an organization's whole history. Under the per-organization lock it
+reads only the open (and recently touched) incidents and the audit envelopes after a head it has
+already verified; the entire chain is re-verified from genesis on the first mutation after a start
+and then every ``VERIFY_INTERVAL`` seconds. Any chain that fails verification blocks the mutation.
+"""
 
 from __future__ import annotations
 
+import re
+import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypedDict, TypeVar
 from uuid import UUID
 
 from art_sim.intel.attack_catalog import FileAttackSource
-from art_sim.mesh.audit import MeshAuditTrail
+from art_sim.mesh.audit import AuditUnavailable, Head, head_of, verify_envelopes
 from art_sim.mesh.models import Approval, IncidentState
 from art_sim.mesh.orchestrator import Incident, InvalidIncidentState, MeshOrchestrator
 from art_sim.mesh.report import build_report
-from art_sim.mesh.store import MeshStore
+from art_sim.mesh.store import MAX_OPEN_INCIDENTS_PER_ORGANIZATION, MeshStore, MeshStoreError
 
 APPROVAL_TTL = timedelta(minutes=15)
+VERIFY_INTERVAL = 900.0  # seconds between full audit-chain verifications per organization
+REPORT_INCIDENT_LIMIT = 1_000
+_DEFAULT_WINDOW = timedelta(hours=24)
+_APPROVER = re.compile(r"^[A-Za-z0-9._@:+\-]{1,128}$")
 R = TypeVar("R")
 
 
@@ -32,6 +44,16 @@ class IncidentNotFound(Exception):
     """No such incident in the caller's organization."""
 
 
+class ApproverRejected(Exception):
+    """The authenticated subject cannot be recorded safely as an approver identity."""
+
+
+def _approver(subject: str) -> str:
+    if not _APPROVER.fullmatch(subject):
+        raise ApproverRejected
+    return f"user:{subject}"
+
+
 class MeshService:
     def __init__(
         self,
@@ -40,43 +62,41 @@ class MeshService:
         data_source: str = "unspecified",
         attack: FileAttackSource | None = None,
         attack_map: Mapping[str, tuple[str, ...]] | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._store = store
         self._attack = attack
         self._attack_map = dict(attack_map or {})
         self._data_source = data_source
         self._factory = factory
+        self._clock = clock
         self._orchestrators: dict[str, MeshOrchestrator] = {}
+        self._verified: dict[str, tuple[Head | None, float]] = {}  # org -> (verified head, when fully verified)
 
     @property
     def durable(self) -> bool:
         return self._store.durable
 
     # -- reads (never need a connector) -------------------------------------------------------
-    async def incidents(self, organization_id: str) -> list[Incident]:
-        found, _ = await self._store.load(organization_id)
-        return sorted(found, key=lambda i: str(i.incident_id))
+    async def incidents(self, organization_id: str, limit: int = 100, offset: int = 0) -> tuple[list[Incident], int]:
+        return await self._store.list_incidents(organization_id, limit, offset)
 
     async def incident(self, organization_id: str, incident_id: UUID) -> Incident:
-        for inc in await self.incidents(organization_id):
-            if inc.incident_id == incident_id:
-                return inc
-        raise IncidentNotFound
+        found = await self._store.get_incident(organization_id, incident_id)
+        if found is None:
+            raise IncidentNotFound
+        return found
 
     async def audit(self, organization_id: str, limit: int) -> AuditReport:
-        _, envelopes = await self._store.load(organization_id)
-        probe = MeshAuditTrail()
-        try:
-            probe.replace(organization_id, envelopes)
-            intact = True
-        except Exception:  # noqa: BLE001 - a broken chain is reported, never hidden
-            intact = False
-        return AuditReport(intact=intact, total=len(envelopes), events=envelopes[-limit:])
+        envelopes = await self._store.audit_tail(organization_id, None)
+        return AuditReport(intact=verify_envelopes(envelopes), total=len(envelopes), events=envelopes[-limit:])
 
     async def report(self, organization_id: str, now: datetime | None = None) -> dict[str, Any]:
-        incidents = await self.incidents(organization_id)
+        incidents, total = await self._store.list_incidents(organization_id, REPORT_INCIDENT_LIMIT, 0)
         audit = await self.audit(organization_id, 1)
-        return build_report(organization_id, incidents, audit, self._data_source, now or datetime.now(UTC), self._attack_for)
+        return build_report(
+            organization_id, incidents, audit, self._data_source, now or datetime.now(UTC), self._attack_for, total
+        )
 
     def _attack_for(self, rule_id: str) -> dict[str, Any]:
         """Resolve the operator's rule->technique mapping against the loaded catalog; never fill gaps."""
@@ -99,13 +119,20 @@ class MeshService:
 
     # -- mutations ---------------------------------------------------------------------------------
     async def scan(self, organization_id: str, asset_id: str, now: datetime | None = None) -> list[Incident]:
-        return await self._mutate(organization_id, lambda o: o.scan(asset_id, now))
+        def run(orch: MeshOrchestrator) -> list[Incident]:
+            open_now = sum(1 for i in orch.incidents.values() if i.state is not IncidentState.CLOSED)
+            if open_now >= MAX_OPEN_INCIDENTS_PER_ORGANIZATION:
+                raise MeshStoreError("open incident bound reached; resolve or close incidents first")
+            return orch.scan(asset_id, now)
+
+        return await self._mutate(organization_id, run, now)
 
     async def approve(
         self, organization_id: str, incident_id: UUID, approver_subject: str, artifact_sha256: str,
         now: datetime | None = None,
     ) -> Incident:
         when = now or datetime.now(UTC)
+        approver = _approver(approver_subject)  # identity comes from the token, never the request body
 
         def run(orch: MeshOrchestrator) -> Incident:
             inc = _find(orch, incident_id)
@@ -114,7 +141,7 @@ class MeshService:
                 raise InvalidIncidentState(f"incident is {inc.state.value}, not awaiting approval")
             approval = Approval(
                 organization_id=organization_id,
-                approver=f"user:{approver_subject}",  # identity comes from the token, never the body
+                approver=approver,
                 artifact_sha256=artifact_sha256,
                 asset_id=art.asset_id,
                 environment=art.environment,
@@ -123,39 +150,72 @@ class MeshService:
             )
             return orch.approve(incident_id, approval, when)
 
-        return await self._mutate(organization_id, run)
+        return await self._mutate(organization_id, run, when)
 
     async def reject(self, organization_id: str, incident_id: UUID, approver_subject: str,
                      now: datetime | None = None) -> Incident:
+        approver = _approver(approver_subject)
+
         def run(orch: MeshOrchestrator) -> Incident:
             _find(orch, incident_id)
-            return orch.reject(incident_id, f"user:{approver_subject}", now)
+            return orch.reject(incident_id, approver, now)
 
-        return await self._mutate(organization_id, run)
+        return await self._mutate(organization_id, run, now)
+
+    async def close(self, organization_id: str, incident_id: UUID, approver_subject: str,
+                    now: datetime | None = None) -> Incident:
+        approver = _approver(approver_subject)
+
+        def run(orch: MeshOrchestrator) -> Incident:
+            _find(orch, incident_id)
+            return orch.close(incident_id, approver, now)
+
+        return await self._mutate(organization_id, run, now)
 
     async def monitor(self, organization_id: str, incident_id: UUID, now: datetime | None = None) -> Incident:
         def run(orch: MeshOrchestrator) -> Incident:
             _find(orch, incident_id)
             return orch.monitor(incident_id, now)
 
-        return await self._mutate(organization_id, run)
+        return await self._mutate(organization_id, run, now)
 
-    async def _mutate(self, organization_id: str, action: Callable[[MeshOrchestrator], R]) -> R:
+    async def _verified_head(self, organization_id: str) -> Head | None:
+        """The audit head to continue from; re-verifies the whole chain when the last full check is stale."""
+        cached = self._verified.get(organization_id)
+        if cached is not None and self._clock() - cached[1] < VERIFY_INTERVAL:
+            tail = await self._store.audit_tail(organization_id, None if cached[0] is None else cached[0][0])
+            if not verify_envelopes(tail, cached[0]):
+                raise AuditUnavailable("stored audit chain failed verification")
+            head = head_of(tail, cached[0])
+            self._verified[organization_id] = (head, cached[1])
+            return head
+        full = await self._store.audit_tail(organization_id, None)
+        if not verify_envelopes(full):
+            self._verified.pop(organization_id, None)
+            raise AuditUnavailable("stored audit chain failed verification")
+        head = head_of(full)
+        self._verified[organization_id] = (head, self._clock())
+        return head
+
+    async def _mutate(self, organization_id: str, action: Callable[[MeshOrchestrator], R], now: datetime | None = None) -> R:
         orch = self._orchestrators.get(organization_id) or self._factory(organization_id)
         if orch is None or orch.organization_id != organization_id:
             raise MeshNotConfigured
         self._orchestrators[organization_id] = orch
         async with self._store.lock(organization_id):
-            stored, envelopes = await self._store.load(organization_id)
-            orch.load_state(stored, envelopes)
+            head = await self._verified_head(organization_id)
+            window = timedelta(minutes=orch.policy.execution_window_minutes) if orch.policy else _DEFAULT_WINDOW
+            stored = await self._store.load_open(organization_id, (now or datetime.now(UTC)) - window)
+            orch.load_state(stored, head)
             before = {i.incident_id: i.model_dump_json() for i in stored}
             try:
                 return action(orch)
             finally:  # record what really happened, even if the action raised half-way
                 changed = [i for i in orch.incidents.values() if before.get(i.incident_id) != i.model_dump_json()]
-                new = orch.audit.export(organization_id)[len(envelopes):]
+                new = orch.audit.export(organization_id)
                 if changed or new:
                     await self._store.commit(organization_id, changed, new)
+                    self._verified[organization_id] = (head_of(new, head), self._verified[organization_id][1])
 
 
 def _find(orch: MeshOrchestrator, incident_id: UUID) -> Incident:

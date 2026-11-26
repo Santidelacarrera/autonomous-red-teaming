@@ -46,6 +46,22 @@ describe("MeshView", () => {
     expect(screen.getByRole("status").textContent).toMatch(/FAILED verification/);
   });
 
+  it("lets operators close a blocked incident and nobody else", () => {
+    const blocked = { ...base, state: "BLOCKED", artifact: null };
+    const onClose = vi.fn(() => Promise.resolve());
+    const { rerender } = render(<MeshView incidents={[blocked]} audit={audit(true)} canOperate onApprove={vi.fn()} onReject={vi.fn()} onClose={onClose} />);
+    fireEvent.click(screen.getByRole("button", { name: "LAB-TLS" }));
+    fireEvent.click(screen.getByRole("button", { name: /Close incident/ }));
+    expect(onClose).toHaveBeenCalledWith(blocked);
+    rerender(<MeshView incidents={[blocked]} audit={audit(true)} canOperate={false} onApprove={vi.fn()} onReject={vi.fn()} onClose={onClose} />);
+    expect(screen.queryByRole("button", { name: /Close incident/ })).toBeNull();
+  });
+
+  it("says when only the most recent incidents are shown", () => {
+    render(<MeshView incidents={[base]} total={250} audit={audit(true)} canOperate={false} onApprove={vi.fn()} onReject={vi.fn()} />);
+    expect(screen.getByText(/showing the 1 most recent/)).toBeTruthy();
+  });
+
   it("offers the observation check only for verified incidents and only to operators", () => {
     const verified = { ...base, state: "VERIFIED" };
     const onMonitor = vi.fn(() => Promise.resolve());

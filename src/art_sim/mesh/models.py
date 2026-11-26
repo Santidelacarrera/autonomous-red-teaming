@@ -188,7 +188,9 @@ class Policy(BaseModel):
     auto_rollback: bool = True
     #: how long a verified fix is observed before the incident may close.
     observation_window_minutes: int = Field(default=30, ge=1, le=10_080)
+    #: circuit breaker: at most this many executions per asset inside ``execution_window_minutes``.
     max_executions_per_asset: int = Field(default=3, ge=1, le=20)
+    execution_window_minutes: int = Field(default=60, ge=1, le=1_440)
 
     @model_validator(mode="after")
     def _cap_autonomy(self) -> Self:
@@ -272,6 +274,8 @@ class ExecutionResult(BaseModel):
     snapshot_id: str | None = None
     policy: PolicyResult | None = None
     duplicate: bool = False
+    #: when the apply was attempted (None for results that never reached the asset).
+    executed_at: datetime | None = None
 
 
 class VerificationStatus(StrEnum):

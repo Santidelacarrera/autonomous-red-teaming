@@ -40,10 +40,17 @@ from art_sim.domain.exceptions import (
 )
 from art_sim.intel.attack_catalog import FileAttackSource
 from art_sim.inventory import InventoryBundle, InventoryIntegrityError, InventoryService
+from art_sim.mesh.audit import AuditUnavailable
 from art_sim.mesh.models import IncidentState
 from art_sim.mesh.orchestrator import InvalidIncidentState, ScopeError
 from art_sim.mesh.report import render_pdf as render_mesh_pdf
-from art_sim.mesh.service import AuditReport, IncidentNotFound, MeshNotConfigured, MeshService
+from art_sim.mesh.service import (
+    ApproverRejected,
+    AuditReport,
+    IncidentNotFound,
+    MeshNotConfigured,
+    MeshService,
+)
 from art_sim.mesh.store import MeshStoreError
 from art_sim.observability.telemetry import MetricsRegistry
 from art_sim.platform.config import RuntimeEnvironment
@@ -844,6 +851,10 @@ def create_app(
             return error(request, 403, "MESH_OUT_OF_SCOPE", "The asset is not inside your authorised scope")
         except IncidentNotFound:
             return error(request, 404, "INCIDENT_NOT_FOUND", "Incident is not in your organization")
+        except ApproverRejected:
+            return error(request, 403, "APPROVER_IDENTITY_UNSUPPORTED", "Your identity cannot be recorded as an approver")
+        except AuditUnavailable:
+            return error(request, 503, "MESH_AUDIT_UNAVAILABLE", "The audit chain failed verification; nothing was executed")
         except InvalidIncidentState:
             return error(request, 409, "INCIDENT_STATE", "The operation does not apply to the incident's current state")
         except MeshStoreError:
@@ -853,11 +864,13 @@ def create_app(
 
     @app.get("/api/v1/mesh/incidents", tags=["mesh"])
     async def mesh_incidents(
+        limit_items: int = Query(default=100, ge=1, le=500, alias="limit"),
+        offset: int = Query(default=0, ge=0, le=1_000_000),
         identity: Principal = Depends(require(Permission.MESH_READ)),  # noqa: B008
     ) -> dict[str, object]:
-        """Incidents of the caller organization (persisted, tenant-scoped)."""
-        found = await mesh().incidents(identity.organization_id)
-        return {"incidents": [i.model_dump(mode="json") for i in found]}
+        """Incidents of the caller organization, most recently updated first (persisted, tenant-scoped)."""
+        found, total = await mesh().incidents(identity.organization_id, limit_items, offset)
+        return {"incidents": [i.model_dump(mode="json") for i in found], "total": total, "limit": limit_items, "offset": offset}
 
     @app.get("/api/v1/mesh/incidents/{incident_id}", tags=["mesh"], response_model=None)
     async def mesh_incident(
@@ -934,6 +947,25 @@ def create_app(
         )
         out = await mesh_call(
             request, identity, lambda: mesh().monitor(identity.organization_id, incident_id), SecurityEventType.MESH_MONITORED
+        )
+        if isinstance(out, JSONResponse):
+            return out
+        return out.model_dump(mode="json")
+
+    @app.post("/api/v1/mesh/incidents/{incident_id}/close", tags=["mesh"], response_model=None)
+    async def mesh_close(
+        request: Request,
+        incident_id: UUID,
+        identity: Principal = Depends(require(Permission.MESH_OPERATE)),  # noqa: B008
+    ) -> JSONResponse | dict[str, object]:
+        """Human closure of an incident that will not progress; reopens detection for that finding."""
+        await limit(
+            request,
+            f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("mesh_operate", security.admin_requests_per_minute),
+        )
+        out = await mesh_call(
+            request, identity, lambda: mesh().close(identity.organization_id, incident_id, identity.subject), SecurityEventType.MESH_CLOSED
         )
         if isinstance(out, JSONResponse):
             return out

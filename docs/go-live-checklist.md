@@ -53,6 +53,17 @@ build provenance (needs a public repository or Advanced Security; see `docs/supp
 | 17 | **Schedule the feed job** (compose `intel-fetch`, or Helm `intel.enabled` with a ReadWriteMany claim) and allow egress HTTPS to `www.cisa.gov` and `epss.empiricalsecurity.com` | network egress and storage class are the operator's | `GET /api/v1/inventory` -> `intel.kev/epss.age_days` stays at 0-1 |
 | 18 | Grant `ART_DATABASE_DSN`'s unprivileged role to the new tables (already covered by `deploy/postgres/app-role.sql` when run after migrations) | role provisioning is the operator's | `/readiness` -> `inventory: ok` |
 
+## Added 2026-11-26: mesh defense and ATT&CK
+
+| # | Item | Why it needs the operator | Evidence |
+|---|---|---|---|
+| 19 | **Apply migrations `0006` and `0007`** and re-run `deploy/postgres/app-role.sql` (grants cover the new tables; RLS makes `mesh_audit` append-only for the app role) | owner credentials | `/readiness` -> `mesh: ok`; the application role cannot UPDATE/DELETE `mesh_audit` |
+| 20 | **Decide whether to run mesh at all.** Without a connector the API only serves persisted incidents. To act on a system, ship a connector and policy ([runbook](mesh-runbooks.md) section 6) and pilot it on a non-production asset first | only the operator can grant access to its systems | a reviewed cycle report from the pilot |
+| 21 | **Schedule observation checks** (`POST /api/v1/mesh/incidents/{id}/monitor`) if a connector is enabled; no scheduler ships | needs an operator token and a scheduler | verified incidents close after their window |
+| 22 | Allow egress HTTPS to `raw.githubusercontent.com` for the monthly ATT&CK fetch (`intel.attack.enabled`, or the compose `intel-fetch` service) | network policy is the operator's | `GET /api/v1/attack/catalog` -> `available: true`, version and SHA-256 |
+| 23 | **Anchor the mesh audit head** outside the database (SIEM/object-lock) and alert on `GET /api/v1/mesh/audit` -> `intact: false` | needs the operator's SIEM | an induced break pages someone |
+| 24 | Observe the hosted CI (`ci`, `codeql`, `container`, `disaster-recovery-drill`) green on `main` after the GitHub billing block is cleared | GitHub account billing | Actions run URLs in the CHANGELOG |
+
 ## Recurring
 
 * Renew `authorizations/local-lab.json` before **2027-01-09** and whenever the attack catalogue

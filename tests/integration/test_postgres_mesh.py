@@ -41,7 +41,8 @@ async def test_incidents_survive_a_restart_and_the_audit_chain_verifies(pools: t
     assert {i.state for i in created} == {IncidentState.VERIFIED, IncidentState.AWAITING_APPROVAL, IncidentState.BLOCKED}
 
     second = MeshService(PostgresMeshStore(pools[1]), lab_orchestrator)  # another replica, fresh memory
-    reloaded = await second.incidents("acme")
+    reloaded, total = await second.incidents("acme")
+    assert total == 3
     assert {i.incident_id for i in reloaded} == {i.incident_id for i in created}
     audit = await second.audit("acme", 1000)
     assert audit["intact"] is True and audit["total"] > 20
@@ -53,7 +54,7 @@ async def test_tenants_cannot_read_or_write_each_other(
 ) -> None:
     service = MeshService(PostgresMeshStore(pools[0]), lab_orchestrator)
     (a, *_) = await service.scan("acme", LAB_ASSET, NOW)
-    assert await service.incidents("globex") == []
+    assert await service.incidents("globex") == ([], 0)
     assert (await service.audit("globex", 10))["total"] == 0
     conn = await asyncpg.connect(rls_database[1])  # the application role with no tenant scope at all
     try:
@@ -105,3 +106,32 @@ async def test_concurrent_approvals_across_replicas_apply_the_change_once(pools:
     # exactly one approval wins; the others are told the incident is no longer awaiting approval
     assert sum(1 for r in results if not isinstance(r, BaseException)) == 1
     assert all(isinstance(r, InvalidIncidentState) for r in results if isinstance(r, BaseException))
+
+
+async def test_circuit_breaker_history_survives_a_restart_and_close_reopens_detection(
+    pools: tuple[asyncpg.Pool, asyncpg.Pool],
+) -> None:
+    first = MeshService(PostgresMeshStore(pools[0]), lab_orchestrator)
+    await first.scan("acme", LAB_ASSET, NOW)  # run 1: the automatic LAB-PUBLIC fix
+    adapter = first._orchestrators["acme"]._adapter  # the lab fixture of this replica
+    for _ in range(2):  # the misconfiguration keeps coming back: runs 2 and 3, each closed by a person
+        adapter.tamper(LAB_ASSET, "public_access", True)  # type: ignore[attr-defined]
+        open_ids = [i.incident_id for i in (await first.incidents("acme"))[0] if i.state is IncidentState.VERIFIED]
+        for incident_id in open_ids:
+            await first.close("acme", incident_id, "alice", NOW)
+        await first.scan("acme", LAB_ASSET, NOW)
+    restarted = MeshService(PostgresMeshStore(pools[1]), lab_orchestrator)  # new process, new lab fixture
+    for incident_id in [i.incident_id for i in (await restarted.incidents("acme"))[0] if i.state is IncidentState.VERIFIED]:
+        await restarted.close("acme", incident_id, "alice", NOW)
+    (fourth,) = await restarted.scan("acme", LAB_ASSET, NOW)
+    assert fourth.state is IncidentState.BLOCKED and fourth.history[-1][1] == "execution_blocked:circuit_breaker_open"
+
+
+async def test_listing_pages_and_gets_by_id_across_replicas(pools: tuple[asyncpg.Pool, asyncpg.Pool]) -> None:
+    a = MeshService(PostgresMeshStore(pools[0]), lab_orchestrator)
+    b = MeshService(PostgresMeshStore(pools[1]), lab_orchestrator)
+    await a.scan("acme", LAB_ASSET, NOW)
+    page, total = await b.incidents("acme", limit=2, offset=0)
+    rest, _ = await b.incidents("acme", limit=2, offset=2)
+    assert total == 3 and len(page) == 2 and len(rest) == 1
+    assert (await b.incident("acme", rest[0].incident_id)).incident_id == rest[0].incident_id

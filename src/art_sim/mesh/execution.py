@@ -6,8 +6,8 @@ re-evaluated *now*, preconditions are compare-and-set, and any failure restores 
 
 from __future__ import annotations
 
-from collections import Counter
-from datetime import UTC, datetime
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
 
 from art_sim.mesh.adapter import AdapterError, ConfigAdapter
 from art_sim.mesh.audit import MeshAuditTrail
@@ -30,18 +30,18 @@ class DefenseExecutionEngine:
         self._policy_engine = policy_engine
         self._audit = audit
         self._done: dict[str, ExecutionResult] = {}
-        self._runs_per_asset: Counter[str] = Counter()
+        self._runs: dict[str, list[datetime]] = defaultdict(list)
 
     def reset(self) -> None:
         self._done.clear()
-        self._runs_per_asset.clear()
+        self._runs.clear()
 
     def remember(self, artifact: PatchArtifact, result: ExecutionResult) -> None:
         """Rebuild idempotency and circuit-breaker memory from a persisted execution."""
         if result.status not in (ExecutionStatus.BLOCKED, ExecutionStatus.FAILED):
             self._done[artifact.sha256] = result
-        if result.status is not ExecutionStatus.BLOCKED:
-            self._runs_per_asset[artifact.asset_id] += 1
+        if result.status is not ExecutionStatus.BLOCKED and result.executed_at is not None:
+            self._runs[artifact.asset_id].append(result.executed_at)
 
     def execute(
         self,
@@ -79,9 +79,11 @@ class DefenseExecutionEngine:
         try:
             if self._adapter.environment_of(artifact.asset_id) != artifact.environment:
                 return blocked("environment_mismatch", policy_result=decision)
-            if self._runs_per_asset[artifact.asset_id] >= policy.max_executions_per_asset:
+            window = timedelta(minutes=policy.execution_window_minutes)
+            recent = [t for t in self._runs[artifact.asset_id] if when - t < window]
+            if len(recent) >= policy.max_executions_per_asset:
                 return blocked("circuit_breaker_open", policy_result=decision)
-            self._runs_per_asset[artifact.asset_id] += 1
+            self._runs[artifact.asset_id] = [*recent, when]
             snapshot = self._adapter.snapshot(artifact.asset_id)
             applied: list[str] = []
             for change in artifact.changes:
@@ -94,6 +96,7 @@ class DefenseExecutionEngine:
                         reasons=("precondition_changed",),
                         snapshot_id=snapshot,
                         policy=decision,
+                        executed_at=when,
                     )
                     self._record(artifact, result, when)
                     return result
@@ -105,6 +108,7 @@ class DefenseExecutionEngine:
             status=ExecutionStatus.EXECUTED,
             snapshot_id=snapshot,
             policy=decision,
+            executed_at=when,
         )
         self._done[artifact.sha256] = result
         self._record(artifact, result, when)

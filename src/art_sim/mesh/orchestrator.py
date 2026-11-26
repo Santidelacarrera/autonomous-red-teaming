@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from art_sim.mesh.adapter import ConfigAdapter
 from art_sim.mesh.agents import AgentIdentity, AgentMessage, AgentRegistry, MessageBus, Role, Tool
-from art_sim.mesh.audit import MeshAuditTrail
+from art_sim.mesh.audit import Head, MeshAuditTrail
 from art_sim.mesh.execution import DefenseExecutionEngine
 from art_sim.mesh.models import (
     TRANSITIONS,
@@ -92,12 +92,12 @@ class MeshOrchestrator:
         self.bus = MessageBus(self.registry)
         self._agents = {role: self.registry.register(role, organization_id) for role in Role}
 
-    def load_state(self, incidents: Iterable[Incident], envelopes: list[dict[str, object]]) -> None:
-        """Recover from durable storage: incidents, executor memory and a *verified* audit chain."""
+    def load_state(self, incidents: Iterable[Incident], head: Head | None) -> None:
+        """Recover from durable storage: open/recent incidents, executor memory and the verified audit head."""
         loaded = {i.incident_id: i for i in incidents}
         if any(i.organization_id != self.organization_id for i in loaded.values()):
             raise ValueError("persisted incident belongs to another organization")
-        self.audit.replace(self.organization_id, envelopes)  # raises if the chain does not verify
+        self.audit.resume(self.organization_id, head)
         self.incidents = loaded
         self._executor.reset()
         for inc in loaded.values():
@@ -176,9 +176,14 @@ class MeshOrchestrator:
             self._to(inc, IncidentState.CLOSED, "observation_window_complete", when)
         return inc
 
-    def close(self, incident_id: UUID, now: datetime | None = None) -> Incident:
+    def close(self, incident_id: UUID, closed_by: str, now: datetime | None = None) -> Incident:
+        """Human closure of an incident that will not progress (blocked, verified, rejected...)."""
+        if not closed_by.startswith(HUMAN_PREFIX):
+            raise PermissionError("only a human can close an incident")
         inc = self._get(incident_id)
-        self._to(inc, IncidentState.CLOSED, "closed", now or datetime.now(UTC))
+        if IncidentState.CLOSED not in TRANSITIONS[inc.state]:
+            raise InvalidIncidentState(f"incident is {inc.state.value} and cannot be closed now")
+        self._to(inc, IncidentState.CLOSED, f"closed_by={closed_by}", now or datetime.now(UTC))
         return inc
 
     # -- pipeline -----------------------------------------------------------------------

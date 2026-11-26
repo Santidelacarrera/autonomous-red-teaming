@@ -47,7 +47,8 @@ export class SimulationApi {
   inventoryExposure(): Promise<InventoryExposure> { return this.client.request("/api/v1/inventory/exposure"); }
   inventory(): Promise<InventorySummary> { return this.client.request("/api/v1/inventory"); }
   priorities(limit = 50): Promise<PrioritiesReport> { return this.client.request(`/api/v1/inventory/priorities?limit=${limit}`); }
-  meshIncidents(): Promise<{ incidents: MeshIncident[] }> { return this.client.request("/api/v1/mesh/incidents"); }
+  meshIncidents(limit = 200): Promise<{ incidents: MeshIncident[]; total: number }> { return this.client.request(`/api/v1/mesh/incidents?limit=${limit}`); }
+  meshClose(incidentId: string): Promise<MeshIncident> { return this.client.request(`/api/v1/mesh/incidents/${incidentId}/close`, { method: "POST" }); }
   meshAudit(limit = 100): Promise<MeshAudit> { return this.client.request(`/api/v1/mesh/audit?limit=${limit}`); }
   meshScan(assetId: string): Promise<{ incidents: MeshIncident[] }> {
     return this.client.request("/api/v1/mesh/scan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ asset_id: assetId }) });
