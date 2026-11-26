@@ -208,3 +208,11 @@ async def test_status_reports_scope_and_expiry_per_tenant(tmp_path: Path) -> Non
     off = bare.get("/api/v1/mesh/status", headers=VIEWER).json()
     assert off["configured"] is False and off["policy"] is None
     assert client.get("/api/v1/mesh/status").status_code == 401
+
+
+async def test_asset_ids_with_unsafe_characters_are_rejected_before_anything_runs(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    for bad in ("lab 1", "lab-1\nuser:ceo", "../etc", "lab-1;rm", "x" * 129, "", "<script>"):
+        out = client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": bad})
+        assert out.status_code == 422, bad
+    assert client.get("/api/v1/mesh/incidents", headers=VIEWER).json()["total"] == 0

@@ -28,6 +28,8 @@ from art_sim.inventory.store import InventoryStore
 if TYPE_CHECKING:
     from art_sim.billing.service import EntitlementService
 
+GRAPH_MAX_NODES = 400
+GRAPH_MAX_EDGES = 1_500
 DATA_SOURCE = "tenant-inventory"
 MAX_PRIORITY_ITEMS = 200
 
@@ -76,6 +78,33 @@ class InventoryService:
             "relationships": len(snap.relationships),
             "findings": len(snap.findings),
             "intel": self.intel_status(),
+        }
+
+    async def graph(self, organization_id: str) -> dict[str, object]:
+        """The organization's own topology for drawing: assets, typed edges and finding counts (bounded)."""
+        snap = await self._store.snapshot(organization_id)
+        counts: dict[UUID, int] = {}
+        for finding in snap.findings:
+            key = finding.vulnerability.affected_asset_id
+            counts[key] = counts.get(key, 0) + 1
+        assets = snap.assets[:GRAPH_MAX_NODES]
+        shown = {a.asset_id for a in assets}
+        edges = [r for r in snap.relationships if r.source_asset_id in shown and r.target_asset_id in shown]
+        return {
+            "data_source": DATA_SOURCE,
+            "truncated": len(snap.assets) > GRAPH_MAX_NODES or len(edges) > GRAPH_MAX_EDGES,
+            "nodes": [
+                {
+                    "id": str(a.asset_id), "name": a.name, "type": a.asset_type.value, "criticality": a.criticality.value,
+                    "environment": a.environment.value, "crown_jewel": a.is_crown_jewel, "entry": a.asset_type.value == "internet",
+                    "findings": counts.get(a.asset_id, 0),
+                }
+                for a in assets
+            ],
+            "edges": [
+                {"source": str(r.source_asset_id), "target": str(r.target_asset_id), "type": r.relationship_type.value}
+                for r in edges[:GRAPH_MAX_EDGES]
+            ],
         }
 
     def intel_status(self) -> dict[str, object]:

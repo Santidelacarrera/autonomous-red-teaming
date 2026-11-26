@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { ApiClientError } from "../api/client";
 import type { SimulationApi } from "../api/simulations";
-import type { IntelFeedStatus, InventoryExposure, PrioritiesReport, PriorityItem } from "../api/types";
+import { AttackGraph } from "../components/AttackGraph";
+import type { IntelFeedStatus, InventoryExposure, InventoryGraph, PrioritiesReport, PriorityItem } from "../api/types";
 import { ExposureView } from "../components/ExposurePanel";
 import { MetricCard, Panel } from "../components/Panel";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
@@ -97,8 +98,27 @@ function TenantExposure({ api }: { readonly api: SimulationApi }) {
     }).catch((error: unknown) => { if (active) setState({ loading: false, error, data: null }); });
     return () => { active = false; };
   }, [api]);
-  return <Panel title="Choke points in your attack surface" eyebrow="YOUR INVENTORY · ATTACK-ROUTE ANALYSIS">
-    {state.loading ? <LoadingState /> : state.error ? <FeatureOrError error={state.error} /> : state.data ? <ExposureResult exposure={state.data} /> : null}
+  const chokeLabels = state.data && state.data.available ? state.data.choke_points.filter((c) => c.kind === "node").slice(0, 5).map((c) => c.label) : [];
+  return <>
+    <Panel title="Choke points in your attack surface" eyebrow="YOUR INVENTORY · ATTACK-ROUTE ANALYSIS">
+      {state.loading ? <LoadingState /> : state.error ? <FeatureOrError error={state.error} /> : state.data ? <ExposureResult exposure={state.data} /> : null}
+    </Panel>
+    <TopologyGraph api={api} chokeLabels={chokeLabels} />
+  </>;
+}
+
+function TopologyGraph({ api, chokeLabels }: { readonly api: SimulationApi; readonly chokeLabels: string[] }) {
+  const [state, setState] = useState<{ readonly loading: boolean; readonly error: unknown; readonly data: InventoryGraph | null }>({ loading: true, error: null, data: null });
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(async () => {
+      const data = await api.inventoryGraph();
+      if (active) setState({ loading: false, error: null, data });
+    }).catch((error: unknown) => { if (active) setState({ loading: false, error, data: null }); });
+    return () => { active = false; };
+  }, [api]);
+  return <Panel title="Attack surface topology" eyebrow="YOUR INVENTORY · INTERACTIVE GRAPH">
+    {state.loading ? <LoadingState /> : state.error ? <ErrorState error={state.error} /> : state.data ? <AttackGraph nodes={state.data.nodes} edges={state.data.edges} chokeLabels={chokeLabels} truncated={state.data.truncated} /> : null}
   </Panel>;
 }
 

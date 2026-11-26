@@ -323,6 +323,11 @@ data is limited to the controlled scenario catalog and persisted run identifiers
 | GET | `/api/v1/simulations/{run_id}/report` | Markdown report | `report:read`; result available |
 | GET | `/api/v1/simulations/{run_id}/events` | Safe timeline | `audit:read` |
 | GET | `/api/v1/security/status` | Security state/audit summary | `security:admin` |
+| GET | `/api/v1/inventory`, `/inventory/priorities`, `/inventory/exposure` | Tenant inventory, explainable priorities, Choke Points | `inventory:read`; own organization only |
+| POST/DELETE | `/api/v1/inventory/import`, `/inventory/assets/{id}` | Import / remove assets, relationships, findings | `inventory:write` |
+| GET | `/api/v1/attack/catalog`, `/attack/techniques/{id}` | Loaded MITRE ATT&CK release and its provenance; one technique | `simulation:read` |
+| GET | `/api/v1/mesh/status`, `/mesh/incidents`, `/mesh/incidents/{id}`, `/mesh/audit`, `/mesh/report` | Mesh scope and policy expiry, incidents, hash-chained audit, JSON/PDF cycle report | `mesh:read`; own organization only |
+| POST | `/api/v1/mesh/scan`, `/mesh/incidents/{id}/approve`, `/reject`, `/monitor`, `/close` | Scan an authorised asset; approve the exact patch hash; reject; observation check; human closure | `mesh:operate`; approver = token subject |
 
 ## 11. Frontend
 
