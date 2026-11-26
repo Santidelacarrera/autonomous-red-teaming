@@ -207,6 +207,10 @@ export interface PrioritiesReport {
   items: PriorityItem[]; truncated: boolean;
 }
 
+export interface GraphNode { id: string; name: string; type: string; criticality: string; environment: string; crown_jewel: boolean; entry: boolean; findings: number; }
+export interface GraphEdge { source: string; target: string; type: string; }
+export interface InventoryGraph { data_source: string; truncated: boolean; nodes: GraphNode[]; edges: GraphEdge[]; }
+
 export interface MeshChange { key: string; expected_old: string | number | boolean; new_value: string | number | boolean; }
 export interface MeshIncident {
   incident_id: string; organization_id: string; state: string;

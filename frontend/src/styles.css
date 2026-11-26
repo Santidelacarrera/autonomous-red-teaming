@@ -47,3 +47,16 @@ main { min-width: 0; }.topbar { min-height: 94px; display: flex; align-items: ce
 .priority-factors { margin: 0 0 10px; padding-left: 18px; color: #9db0ba; font-size: 12px; line-height: 1.7; }
 .priority-factors small { color: #6c808d; }
 .priority-missing { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.attack-graph { padding: 16px 20px 20px; }
+.graph-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.graph-tools .secondary-button { padding: 4px 11px; }
+.graph-legend { margin-left: 12px; color: #8ca0ad; font-size: 11px; }
+.graph-legend i { display: inline-block; width: 9px; height: 9px; margin: 0 4px 0 12px; border-radius: 50%; }
+.graph-legend i.ring { background: transparent; border: 1px dashed #d9b56b; border-radius: 3px; }
+.graph-scroll { overflow: auto; max-height: 520px; border: 1px solid #1e2936; border-radius: 8px; background: #0a1017; }
+.graph-scroll svg { display: block; }
+.graph-scroll g:focus-visible rect { outline: 2px solid #78e5f2; }
+.graph-note { margin: 10px 0 0; color: #8ca0ad; font-size: 12px; }
+.graph-detail { margin-top: 12px; padding: 12px 14px; border: 1px solid #284452; border-radius: 8px; color: #bccbd3; font-size: 12px; }
+.graph-detail ul { margin: 8px 0 0; padding-left: 18px; }

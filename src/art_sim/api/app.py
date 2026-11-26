@@ -126,7 +126,7 @@ def _run_response(run: SimulationRun) -> dict[str, object]:
 class MeshScanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    asset_id: str = Field(min_length=1, max_length=128)
+    asset_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*$")
 
 
 class MeshApproveRequest(BaseModel):
@@ -767,6 +767,15 @@ def create_app(
             RateLimitPolicy("analysis", security.analysis_requests_per_minute),
         )
         return await inventory_service.priorities(identity.organization_id, limit=limit_items)
+
+    @app.get("/api/v1/inventory/graph", tags=["inventory"])
+    async def inventory_graph(
+        identity: Principal = Depends(require(Permission.INVENTORY_READ)),  # noqa: B008
+    ) -> dict[str, object]:
+        """The caller organization's topology (assets, typed edges, finding counts) for the graph view."""
+        if inventory_service is None:
+            raise ResultNotAvailableError("Inventory is not configured")
+        return await inventory_service.graph(identity.organization_id)
 
     @app.get("/api/v1/inventory/exposure", tags=["inventory"])
     async def inventory_exposure(
