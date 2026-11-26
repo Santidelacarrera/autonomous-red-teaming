@@ -1,0 +1,117 @@
+"""HTTP contract of the mesh endpoints: permissions, tenant isolation, approval identity, honesty."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from art_sim.api.app import create_app
+from art_sim.api.security import DevelopmentHeaderAuthenticator
+from art_sim.api.services import ApprovalService, ScenarioCatalog, SimulationService
+from art_sim.mesh.lab import LAB_ASSET, lab_orchestrator
+from art_sim.mesh.service import MeshService
+from art_sim.mesh.store import InMemoryMeshStore
+from art_sim.platform.health import HealthService
+from art_sim.platform.sqlite import SqliteOperationalStore
+from art_sim.worker.fixtures import shadow_scenario_catalog
+
+VIEWER = {"Authorization": "Bearer development:viewer:vera#org-a"}
+OPERATOR = {"Authorization": "Bearer development:operator:alice#org-a"}
+OTHER_TENANT = {"Authorization": "Bearer development:operator:mallory#org-b"}
+
+
+async def _healthy() -> None:
+    """Deterministic readiness dependency."""
+
+
+async def _client(tmp_path: Path, *, configured: bool = True, mesh: bool = True) -> TestClient:
+    store = SqliteOperationalStore(tmp_path / "mesh.sqlite3")
+    await store.initialize()
+    scenarios = shadow_scenario_catalog()
+    service = MeshService(InMemoryMeshStore(), lab_orchestrator if configured else (lambda _o: None))
+    app = create_app(
+        SimulationService(store, ScenarioCatalog(tuple(s.scenario_id for s in scenarios))),
+        ApprovalService(store),
+        HealthService({"store": _healthy}),
+        DevelopmentHeaderAuthenticator(enabled=True),
+        mesh_service=service if mesh else None,
+    )
+    return TestClient(app)
+
+
+def _by_rule(body: Any) -> dict[str, Any]:
+    return {i["finding"]["rule_id"]: i for i in body["incidents"]}
+
+
+async def test_scan_runs_the_three_outcomes_and_never_executes_beyond_policy(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    scan = client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET})
+    assert scan.status_code == 200
+    states = {rule: i["state"] for rule, i in _by_rule(scan.json()).items()}
+    assert states == {"LAB-PUBLIC": "VERIFIED", "LAB-TLS": "AWAITING_APPROVAL", "LAB-MFA": "BLOCKED"}
+    # a second scan opens nothing new (dedup) and does not re-execute anything
+    again = client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET})
+    assert again.json() == {"incidents": []}
+
+
+async def test_approval_flow_binds_to_the_hash_and_the_caller_identity(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    tls = _by_rule(client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET}).json())["LAB-TLS"]
+    url = f"/api/v1/mesh/incidents/{tls['incident_id']}/approve"
+    wrong = client.post(url, headers=OPERATOR, json={"artifact_sha256": "0" * 64})
+    assert wrong.status_code == 409 and wrong.json()["error"]["code"] == "APPROVAL_NOT_ACCEPTED"
+    assert client.post(url, headers=VIEWER, json={"artifact_sha256": tls["artifact"]["sha256"]}).status_code == 403
+    ok = client.post(url, headers=OPERATOR, json={"artifact_sha256": tls["artifact"]["sha256"]})
+    assert ok.status_code == 200 and ok.json()["state"] == "VERIFIED"
+    events = client.get("/api/v1/mesh/audit?limit=500", headers=VIEWER).json()
+    assert events["intact"] is True
+    transitions = [e["event"]["reason"] for e in events["events"] if e["event"]["type"] == "incident.transition"]
+    assert "approved_by=user:alice" in transitions  # taken from the token, not from the body
+
+
+async def test_body_cannot_name_the_approver_or_extra_fields(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    tls = _by_rule(client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET}).json())["LAB-TLS"]
+    forged = client.post(
+        f"/api/v1/mesh/incidents/{tls['incident_id']}/approve", headers=OPERATOR,
+        json={"artifact_sha256": tls["artifact"]["sha256"], "approver": "user:ceo"},
+    )
+    assert forged.status_code == 422
+
+
+async def test_tenants_are_isolated_over_http(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    tls = _by_rule(client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET}).json())["LAB-TLS"]
+    iid = tls["incident_id"]
+    assert client.get("/api/v1/mesh/incidents", headers=OTHER_TENANT).json() == {"incidents": []}
+    assert client.get(f"/api/v1/mesh/incidents/{iid}", headers=OTHER_TENANT).status_code == 404
+    reject = client.post(f"/api/v1/mesh/incidents/{iid}/reject", headers=OTHER_TENANT)
+    assert reject.status_code == 404
+    assert client.get(f"/api/v1/mesh/incidents/{iid}", headers=VIEWER).json()["state"] == "AWAITING_APPROVAL"
+    assert client.get("/api/v1/mesh/audit", headers=OTHER_TENANT).json()["total"] == 0
+
+
+async def test_unknown_asset_and_unconfigured_organization_fail_closed(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    out = client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": "prod-db"})
+    assert out.status_code == 403 and out.json()["error"]["code"] == "MESH_OUT_OF_SCOPE"
+    bare = await _client(tmp_path, configured=False)
+    none = bare.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET})
+    assert none.status_code == 409 and none.json()["error"]["code"] == "MESH_NOT_CONFIGURED"
+    assert bare.get("/api/v1/mesh/incidents", headers=VIEWER).json() == {"incidents": []}
+
+
+async def test_unauthenticated_and_unconfigured_service(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    assert client.get("/api/v1/mesh/incidents").status_code == 401
+    off = await _client(tmp_path, mesh=False)
+    assert off.get("/api/v1/mesh/incidents", headers=VIEWER).status_code == 409  # same convention as inventory: service not configured
+
+
+async def test_reject_closes_without_applying(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    tls = _by_rule(client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET}).json())["LAB-TLS"]
+    done = client.post(f"/api/v1/mesh/incidents/{tls['incident_id']}/reject", headers=OPERATOR)
+    assert done.status_code == 200 and done.json()["state"] == "CLOSED" and done.json()["execution"] is None

@@ -168,7 +168,7 @@ async def test_upgrade_is_idempotent_against_an_already_initialized_database(
         version = await conn.fetchval("SELECT version_num FROM alembic_version")
     finally:
         await conn.close()
-    assert version == "0005"
+    assert version == "0006"
 
 
 async def test_upgrade_head_enables_forced_row_level_security_everywhere(
@@ -187,7 +187,7 @@ async def test_upgrade_head_enables_forced_row_level_security_everywhere(
         policies = {r["tablename"] for r in await conn.fetch("SELECT tablename FROM pg_policies")}
     finally:
         await conn.close()
-    assert len(rows) == 11  # 7 operational + 3 inventory + usage ledger
+    assert len(rows) == 13  # 7 operational + 3 inventory + usage ledger + 2 mesh
     assert all(r["relrowsecurity"] and r["relforcerowsecurity"] for r in rows)
     assert policies == {r["relname"] for r in rows}
 

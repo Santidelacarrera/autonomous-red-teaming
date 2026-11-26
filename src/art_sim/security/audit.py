@@ -50,6 +50,9 @@ class SecurityEventType(StrEnum):
     SECURITY_CONFIGURATION_FAILURE = "security.configuration_failure"
     ADMIN_READ = "admin.security_read"
     INVENTORY_CHANGED = "inventory.changed"
+    MESH_SCANNED = "mesh.scanned"
+    MESH_APPROVED = "mesh.approved"
+    MESH_REJECTED = "mesh.rejected"
     DATA_RETENTION_PURGED = "compliance.data_retention_purged"
 
 

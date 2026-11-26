@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from hashlib import sha256
 from time import perf_counter
+from typing import TypeVar
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -37,6 +38,10 @@ from art_sim.domain.exceptions import (
     ResultNotAvailableError,
 )
 from art_sim.inventory import InventoryBundle, InventoryIntegrityError, InventoryService
+from art_sim.mesh.models import IncidentState
+from art_sim.mesh.orchestrator import ScopeError
+from art_sim.mesh.service import AuditReport, IncidentNotFound, MeshNotConfigured, MeshService
+from art_sim.mesh.store import MeshStoreError
 from art_sim.observability.telemetry import MetricsRegistry
 from art_sim.platform.config import RuntimeEnvironment
 from art_sim.platform.health import HealthService
@@ -99,9 +104,24 @@ class ApiError(BaseModel):
     request_id: str
 
 
+T = TypeVar("T")
+
+
 def _run_response(run: SimulationRun) -> dict[str, object]:
     """Serialize only the public, secret-free SimulationRun contract."""
     return run.model_dump(mode="json")
+
+
+class MeshScanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    asset_id: str = Field(min_length=1, max_length=128)
+
+
+class MeshApproveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    artifact_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 def create_app(
@@ -124,6 +144,7 @@ def create_app(
     compliance_service: ComplianceService | None = None,
     token_revocations: TokenRevocationStore | None = None,
     inventory_service: InventoryService | None = None,
+    mesh_service: MeshService | None = None,
 ) -> FastAPI:
     """Compose the HTTP layer entirely from injected application services."""
     security = security_settings or SecuritySettings()
@@ -768,6 +789,116 @@ def create_app(
             return error(request, 404, "ASSET_NOT_FOUND", "Asset is not in your inventory")
         await emit(request, SecurityEventType.INVENTORY_CHANGED, "succeeded", identity)
         return Response(status_code=204)
+
+    # -- Autonomous Mesh Defense -----------------------------------------------------------------
+    def mesh() -> MeshService:
+        if mesh_service is None:
+            raise ResultNotAvailableError("Mesh defense is not configured")
+        return mesh_service
+
+    async def mesh_call(
+        request: Request, identity: Principal, action: Callable[[], Awaitable[T]], event: SecurityEventType
+    ) -> T | JSONResponse:
+        """Run one mesh operation, mapping domain failures to stable, non-leaking API errors."""
+        try:
+            result = await action()
+        except MeshNotConfigured:
+            return error(request, 409, "MESH_NOT_CONFIGURED", "No authorised connector or policy exists for your organization")
+        except ScopeError:
+            return error(request, 403, "MESH_OUT_OF_SCOPE", "The asset is not inside your authorised scope")
+        except IncidentNotFound:
+            return error(request, 404, "INCIDENT_NOT_FOUND", "Incident is not in your organization")
+        except MeshStoreError:
+            return error(request, 503, "MESH_STORE_UNAVAILABLE", "Mesh state could not be read or written; nothing was executed")
+        await emit(request, event, "succeeded", identity)
+        return result
+
+    @app.get("/api/v1/mesh/incidents", tags=["mesh"])
+    async def mesh_incidents(
+        identity: Principal = Depends(require(Permission.MESH_READ)),  # noqa: B008
+    ) -> dict[str, object]:
+        """Incidents of the caller organization (persisted, tenant-scoped)."""
+        found = await mesh().incidents(identity.organization_id)
+        return {"incidents": [i.model_dump(mode="json") for i in found]}
+
+    @app.get("/api/v1/mesh/incidents/{incident_id}", tags=["mesh"], response_model=None)
+    async def mesh_incident(
+        request: Request,
+        incident_id: UUID,
+        identity: Principal = Depends(require(Permission.MESH_READ)),  # noqa: B008
+    ) -> JSONResponse | dict[str, object]:
+        try:
+            return (await mesh().incident(identity.organization_id, incident_id)).model_dump(mode="json")
+        except IncidentNotFound:
+            return error(request, 404, "INCIDENT_NOT_FOUND", "Incident is not in your organization")
+
+    @app.get("/api/v1/mesh/audit", tags=["mesh"])
+    async def mesh_audit(
+        limit_items: int = Query(default=100, ge=1, le=500, alias="limit"),
+        identity: Principal = Depends(require(Permission.MESH_READ)),  # noqa: B008
+    ) -> AuditReport:
+        """Hash-chained mesh audit trail of the caller organization, with chain integrity."""
+        return await mesh().audit(identity.organization_id, limit_items)
+
+    @app.post("/api/v1/mesh/scan", tags=["mesh"], response_model=None)
+    async def mesh_scan(
+        request: Request,
+        body: MeshScanRequest,
+        identity: Principal = Depends(require(Permission.MESH_OPERATE)),  # noqa: B008
+    ) -> JSONResponse | dict[str, object]:
+        """Scan one authorised asset; validated low-risk fixes run, the rest wait for a human."""
+        await limit(
+            request,
+            f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("mesh_operate", security.admin_requests_per_minute),
+        )
+        out = await mesh_call(request, identity, lambda: mesh().scan(identity.organization_id, body.asset_id), SecurityEventType.MESH_SCANNED)
+        if isinstance(out, JSONResponse):
+            return out
+        return {"incidents": [i.model_dump(mode="json") for i in out]}
+
+    @app.post("/api/v1/mesh/incidents/{incident_id}/approve", tags=["mesh"], response_model=None)
+    async def mesh_approve(
+        request: Request,
+        incident_id: UUID,
+        body: MeshApproveRequest,
+        identity: Principal = Depends(require(Permission.MESH_OPERATE)),  # noqa: B008
+    ) -> JSONResponse | dict[str, object]:
+        """Approve exactly the artifact hash the caller saw; the approver is the authenticated subject."""
+        await limit(
+            request,
+            f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("mesh_operate", security.admin_requests_per_minute),
+        )
+        out = await mesh_call(
+            request,
+            identity,
+            lambda: mesh().approve(identity.organization_id, incident_id, identity.subject, body.artifact_sha256),
+            SecurityEventType.MESH_APPROVED,
+        )
+        if isinstance(out, JSONResponse):
+            return out
+        if out.state is IncidentState.AWAITING_APPROVAL:
+            return error(request, 409, "APPROVAL_NOT_ACCEPTED", "The approval does not apply to this change in its current state")
+        return out.model_dump(mode="json")
+
+    @app.post("/api/v1/mesh/incidents/{incident_id}/reject", tags=["mesh"], response_model=None)
+    async def mesh_reject(
+        request: Request,
+        incident_id: UUID,
+        identity: Principal = Depends(require(Permission.MESH_OPERATE)),  # noqa: B008
+    ) -> JSONResponse | dict[str, object]:
+        await limit(
+            request,
+            f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("mesh_operate", security.admin_requests_per_minute),
+        )
+        out = await mesh_call(
+            request, identity, lambda: mesh().reject(identity.organization_id, incident_id, identity.subject), SecurityEventType.MESH_REJECTED
+        )
+        if isinstance(out, JSONResponse):
+            return out
+        return out.model_dump(mode="json")
 
     @app.get("/api/v1/billing/usage", tags=["billing"])
     async def billing_usage(
