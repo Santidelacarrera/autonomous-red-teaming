@@ -21,6 +21,7 @@ from art_sim.api.services import (
 )
 from art_sim.billing import EntitlementService
 from art_sim.domain.exceptions import ConfigurationError
+from art_sim.intel.attack_catalog import FileAttackSource
 from art_sim.inventory import InventoryService
 from art_sim.mesh.service import MeshService
 from art_sim.observability.sink import (
@@ -68,6 +69,7 @@ def create_production_app(
     inventory_service: InventoryService | None = None,
     inventory_health: Callable[[], Awaitable[None]] | None = None,
     mesh_service: MeshService | None = None,
+    attack_source: FileAttackSource | None = None,
     mesh_health: Callable[[], Awaitable[None]] | None = None,
     entitlements: EntitlementService | None = None,
     entitlements_health: Callable[[], Awaitable[None]] | None = None,
@@ -231,5 +233,6 @@ def create_production_app(
         exposure_service=ExposureService(shadow_scenario_catalog()),
         inventory_service=inventory_service,
         mesh_service=mesh_service,
+        attack_source=attack_source,
         entitlements=entitlements,
     )

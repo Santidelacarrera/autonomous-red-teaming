@@ -42,16 +42,20 @@ class FeedResult:
     bytes_written: int
 
 
-def _check_url(url: str) -> None:
+def _check_url(url: str, allowed_hosts: frozenset[str]) -> None:
     parts = urlsplit(url)
-    if parts.scheme != "https" or parts.hostname not in ALLOWED_HOSTS or parts.username or parts.password:
+    if parts.scheme != "https" or parts.hostname not in allowed_hosts or parts.username or parts.password:
         raise FetchError("refusing a feed URL that is not HTTPS on an allow-listed host")
 
 
-def download(client: httpx.Client, url: str) -> bytes:
-    """GET with manual, allow-listed redirects and a hard streaming size cap."""
+def download(
+    client: httpx.Client, url: str, *, allowed_hosts: frozenset[str] | None = None, max_bytes: int | None = None
+) -> bytes:
+    """GET with manual, allow-listed redirects and a hard streaming size cap (feed defaults unless overridden)."""
+    hosts = ALLOWED_HOSTS if allowed_hosts is None else allowed_hosts
+    limit = MAX_DOWNLOAD_BYTES if max_bytes is None else max_bytes
     for _ in range(MAX_REDIRECTS + 1):
-        _check_url(url)
+        _check_url(url, hosts)
         with client.stream("GET", url, follow_redirects=False) as response:
             if response.status_code in (301, 302, 303, 307, 308):
                 location = response.headers.get("location")
@@ -62,13 +66,13 @@ def download(client: httpx.Client, url: str) -> bytes:
             if response.status_code != 200:
                 raise FetchError(f"unexpected HTTP status {response.status_code}")
             declared = response.headers.get("content-length")
-            if declared is not None and declared.isdigit() and int(declared) > MAX_DOWNLOAD_BYTES:
+            if declared is not None and declared.isdigit() and int(declared) > limit:
                 raise FetchError("feed exceeds the size bound")
             chunks: list[bytes] = []
             total = 0
             for chunk in response.iter_bytes():
                 total += len(chunk)
-                if total > MAX_DOWNLOAD_BYTES:
+                if total > limit:
                     raise FetchError("feed exceeds the size bound")
                 chunks.append(chunk)
             return b"".join(chunks)

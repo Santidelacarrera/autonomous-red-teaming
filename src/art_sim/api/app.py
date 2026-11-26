@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from hashlib import sha256
@@ -37,6 +38,7 @@ from art_sim.domain.exceptions import (
     ExternalDependencyError,
     ResultNotAvailableError,
 )
+from art_sim.intel.attack_catalog import FileAttackSource
 from art_sim.inventory import InventoryBundle, InventoryIntegrityError, InventoryService
 from art_sim.mesh.models import IncidentState
 from art_sim.mesh.orchestrator import InvalidIncidentState, ScopeError
@@ -146,6 +148,7 @@ def create_app(
     token_revocations: TokenRevocationStore | None = None,
     inventory_service: InventoryService | None = None,
     mesh_service: MeshService | None = None,
+    attack_source: FileAttackSource | None = None,
 ) -> FastAPI:
     """Compose the HTTP layer entirely from injected application services."""
     security = security_settings or SecuritySettings()
@@ -790,6 +793,38 @@ def create_app(
             return error(request, 404, "ASSET_NOT_FOUND", "Asset is not in your inventory")
         await emit(request, SecurityEventType.INVENTORY_CHANGED, "succeeded", identity)
         return Response(status_code=204)
+
+    @app.get("/api/v1/attack/catalog", tags=["attack"])
+    async def attack_catalog(
+        identity: Principal = Depends(require(Permission.SIMULATION_READ)),  # noqa: B008
+    ) -> dict[str, object]:
+        """Which official ATT&CK release is loaded, with its provenance; never a made-up version."""
+        if attack_source is None:
+            raise ResultNotAvailableError("ATT&CK catalog is not configured")
+        status = attack_source.status()
+        return {
+            "available": status.available, "domain": "enterprise-attack", "version": status.version,
+            "techniques": status.techniques, "source_url": status.source_url, "source_sha256": status.source_sha256,
+            "built_at": status.built_at, "age_days": status.age_days, "error": status.error,
+        }
+
+    @app.get("/api/v1/attack/techniques/{technique_id}", tags=["attack"], response_model=None)
+    async def attack_technique(
+        request: Request,
+        technique_id: str,
+        identity: Principal = Depends(require(Permission.SIMULATION_READ)),  # noqa: B008
+    ) -> JSONResponse | dict[str, object]:
+        if attack_source is None:
+            raise ResultNotAvailableError("ATT&CK catalog is not configured")
+        if re.fullmatch(r"T\d{4}(\.\d{3})?", technique_id) is None:
+            return error(request, 422, "INVALID_TECHNIQUE_ID", "Technique ids look like T1530 or T1055.011")
+        status = attack_source.status()
+        technique = attack_source.technique(technique_id)
+        if not status.available:
+            return error(request, 409, "ATTACK_CATALOG_UNAVAILABLE", "No ATT&CK catalog is loaded")
+        if technique is None:
+            return error(request, 404, "TECHNIQUE_NOT_FOUND", "The loaded catalog has no such technique")
+        return {"catalog_version": status.version, "source_sha256": status.source_sha256, **technique.model_dump(mode="json")}
 
     # -- Autonomous Mesh Defense -----------------------------------------------------------------
     def mesh() -> MeshService:

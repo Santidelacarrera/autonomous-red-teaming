@@ -7,6 +7,7 @@ incidents; nothing is inferred or invented, and the data source and known limits
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -41,7 +42,7 @@ def _stages(incident: Incident) -> dict[str, bool]:
     }
 
 
-def _incident(incident: Incident) -> dict[str, Any]:
+def _incident(incident: Incident, attack: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
     stages = _stages(incident)
     art = incident.artifact
     return {
@@ -51,6 +52,7 @@ def _incident(incident: Incident) -> dict[str, Any]:
         "certainty": incident.finding.certainty.value,
         "state": incident.state.value,
         "stages": stages,
+        "attack": attack(incident.finding.rule_id),
         "how_executed": ("human-approved" if stages["approved_by_human"] else "automatic-by-policy") if stages["executed"] else None,
         "root_cause": None if incident.analysis is None else {
             "facts": list(incident.analysis.facts), "inferences": list(incident.analysis.inferences)},
@@ -73,9 +75,14 @@ def _incident(incident: Incident) -> dict[str, Any]:
 
 
 def build_report(
-    organization_id: str, incidents: list[Incident], audit: Any, data_source: str, now: datetime
+    organization_id: str,
+    incidents: list[Incident],
+    audit: Any,
+    data_source: str,
+    now: datetime,
+    attack: Callable[[str], dict[str, Any]] = lambda _rule: {"mapped": [], "unresolved": [], "unverified": []},
 ) -> dict[str, Any]:
-    rows = [_incident(i) for i in incidents]
+    rows = [_incident(i, attack) for i in incidents]
     counts = {k: sum(1 for r in rows if r["stages"][k]) for k in ("recommended", "approved_by_human", "executed", "rolled_back", "verified")}
     counts["blocked"] = sum(1 for r in rows if r["state"] in {"BLOCKED", "VALIDATION_FAILED"})
     counts["awaiting_approval"] = sum(1 for r in rows if r["state"] == "AWAITING_APPROVAL")
@@ -106,6 +113,13 @@ def render_pdf(report: dict[str, Any]) -> bytes:
         lay.text(f"{inc['rule_id']} on {inc['asset_id']}  [{inc['state']}]", bold=True)
         stages = ", ".join(k.replace("_", " ") for k, v in inc["stages"].items() if v) or "none"
         lay.text(f"Stages reached: {stages}" + (f" ({inc['how_executed']})" if inc["how_executed"] else ""), indent=14)
+        mapped = inc["attack"]
+        if mapped["mapped"]:
+            names = "; ".join(f"{m['technique_id']} {m['name']} [{', '.join(m['tactics'])}]" for m in mapped["mapped"])
+            lay.text(f"ATT&CK v{mapped['catalog_version']} (operator-asserted mapping): {names}", indent=14)
+        if mapped["unresolved"] or mapped["unverified"]:
+            ids = ", ".join([*mapped["unresolved"], *mapped["unverified"]])
+            lay.text(f"ATT&CK ids NOT verified against a catalog: {ids}", indent=14)
         if inc["root_cause"]:
             lay.text("Facts: " + " ".join(inc["root_cause"]["facts"]), indent=14)
             lay.text("Inference (not confirmed): " + " ".join(inc["root_cause"]["inferences"]), indent=14)

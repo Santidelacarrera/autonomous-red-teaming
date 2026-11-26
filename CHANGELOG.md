@@ -14,6 +14,10 @@ All notable changes to this project are documented here. The format is based on
   snapshot, idempotency, circuit breaker and rollback, live-state verification and recurrence detection, an agent
   registry with tool allowlists and a mediated bus, an 18-state incident workflow and per-tenant hash-chained audit.
   Lab fixture only; no real connector exists yet.
+- **Versioned MITRE ATT&CK catalog** ([docs/attack-catalog.md](docs/attack-catalog.md)): strict STIX parser, validated and
+  atomic download from the official repository (`scripts/fetch_attack_catalog.py`), version + upstream SHA-256 provenance,
+  `GET /api/v1/attack/catalog` and `/attack/techniques/{id}`. The mesh cycle report resolves operator-asserted rule->technique
+  mappings against it and flags ids the catalog does not contain. Verified against the real v20.1 bundle (718 active techniques).
 - **Mesh observation window and cycle report**: `Policy.observation_window_minutes`; `POST /api/v1/mesh/incidents/{id}/monitor`
   re-checks a verified fix, blocks on recurrence/new violations and closes the incident only after a clean window;
   `GET /api/v1/mesh/report?format=json|pdf` counts recommended, human-approved, executed, rolled-back and verified
