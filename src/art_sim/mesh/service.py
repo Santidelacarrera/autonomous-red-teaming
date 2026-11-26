@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypedDict, TypeVar
 from uuid import UUID
 
+from art_sim.intel.attack_catalog import FileAttackSource
 from art_sim.mesh.audit import MeshAuditTrail
 from art_sim.mesh.models import Approval, IncidentState
 from art_sim.mesh.orchestrator import Incident, InvalidIncidentState, MeshOrchestrator
@@ -33,9 +34,16 @@ class IncidentNotFound(Exception):
 
 class MeshService:
     def __init__(
-        self, store: MeshStore, factory: Callable[[str], MeshOrchestrator | None], data_source: str = "unspecified"
+        self,
+        store: MeshStore,
+        factory: Callable[[str], MeshOrchestrator | None],
+        data_source: str = "unspecified",
+        attack: FileAttackSource | None = None,
+        attack_map: Mapping[str, tuple[str, ...]] | None = None,
     ) -> None:
         self._store = store
+        self._attack = attack
+        self._attack_map = dict(attack_map or {})
         self._data_source = data_source
         self._factory = factory
         self._orchestrators: dict[str, MeshOrchestrator] = {}
@@ -68,7 +76,26 @@ class MeshService:
     async def report(self, organization_id: str, now: datetime | None = None) -> dict[str, Any]:
         incidents = await self.incidents(organization_id)
         audit = await self.audit(organization_id, 1)
-        return build_report(organization_id, incidents, audit, self._data_source, now or datetime.now(UTC))
+        return build_report(organization_id, incidents, audit, self._data_source, now or datetime.now(UTC), self._attack_for)
+
+    def _attack_for(self, rule_id: str) -> dict[str, Any]:
+        """Resolve the operator's rule->technique mapping against the loaded catalog; never fill gaps."""
+        ids = self._attack_map.get(rule_id, ())
+        catalog = self._attack.catalog() if self._attack is not None else None
+        if catalog is None:
+            return {"catalog_version": None, "mapped": [], "unresolved": [], "unverified": list(ids)}
+        mapped, unresolved = [], []
+        for technique_id in ids:
+            technique = catalog.get(technique_id)
+            if technique is None:
+                unresolved.append(technique_id)
+            else:
+                mapped.append({
+                    "technique_id": technique.technique_id, "name": technique.name, "tactics": list(technique.tactics),
+                    "url": technique.url, "deprecated": technique.deprecated,
+                })
+        return {"catalog_version": catalog.version, "mapping_source": "operator-asserted", "mapped": mapped,
+                "unresolved": unresolved, "unverified": []}
 
     # -- mutations ---------------------------------------------------------------------------------
     async def scan(self, organization_id: str, asset_id: str, now: datetime | None = None) -> list[Incident]:

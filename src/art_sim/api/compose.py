@@ -30,6 +30,7 @@ from art_sim.adapters.redis_token_revocation import RedisTokenRevocationStore
 from art_sim.api.production import create_production_app
 from art_sim.billing import EntitlementService, SubscriptionRegistry, billing_files_from_environment
 from art_sim.domain.exceptions import ConfigurationError
+from art_sim.intel.attack_catalog import attack_source_from_environment
 from art_sim.inventory import InventoryService, intel_source_from_environment
 from art_sim.mesh.service import MeshService
 from art_sim.platform.config import (
@@ -109,6 +110,7 @@ async def build_production_app() -> FastAPI:
     # Durable incidents + audit. No production connector exists yet, so the factory yields nothing: the
     # API serves persisted incidents read-only and answers 409 MESH_NOT_CONFIGURED to any scan/decision.
     mesh_store = PostgresMeshStore(pool)
+    attack_source = attack_source_from_environment()
     # Metering is optional: both billing files or neither. With them, usage is recorded in the durable,
     # cap-safe PostgreSQL ledger (a process-local ledger would let every replica overshoot a quota).
     billing = billing_files_from_environment()
@@ -133,7 +135,8 @@ async def build_production_app() -> FastAPI:
         scenario_ids=scenario_ids,
         inventory_service=InventoryService(inventory_store, intel_source_from_environment(), entitlements),
         inventory_health=inventory_store.health_check,
-        mesh_service=MeshService(mesh_store, lambda _org: None, "none (no connector configured)"),
+        attack_source=attack_source,
+        mesh_service=MeshService(mesh_store, lambda _org: None, "none (no connector configured)", attack_source),
         mesh_health=mesh_store.health_check,
         entitlements=entitlements,
         entitlements_health=usage_ledger.health_check if usage_ledger is not None else None,

@@ -14,6 +14,13 @@ from art_sim.mesh.models import Policy, Risk, Rule
 from art_sim.mesh.orchestrator import MeshOrchestrator
 
 LAB_ASSET = "lab-1"
+# Illustrative, operator-asserted mapping for the synthetic lab rules (verified against the loaded catalog
+# at report time; an id the catalog does not contain is reported as unresolved, never accepted).
+LAB_ATTACK_MAP = {
+    "LAB-PUBLIC": ("T1530",),
+    "LAB-TLS": ("T1040",),
+    "LAB-MFA": ("T1078",),
+}
 LAB_RULES = {
     "LAB-PUBLIC": Rule(rule_id="LAB-PUBLIC", key="public_access", secure_value=False,
                        description="Lab bucket must not be publicly readable", severity=Risk.HIGH,

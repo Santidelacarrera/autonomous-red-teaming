@@ -31,12 +31,13 @@ from art_sim.billing import (
 )
 from art_sim.compliance import ComplianceEngine, FilesystemInspector
 from art_sim.domain.exceptions import ConfigurationError
+from art_sim.intel.attack_catalog import attack_source_from_environment
 from art_sim.inventory import (
     InMemoryInventoryStore,
     InventoryService,
     intel_source_from_environment,
 )
-from art_sim.mesh.lab import lab_orchestrator
+from art_sim.mesh.lab import LAB_ATTACK_MAP, lab_orchestrator
 from art_sim.mesh.service import MeshService
 from art_sim.mesh.store import InMemoryMeshStore
 from art_sim.platform.checkpoint import sqlite_langgraph_checkpointer
@@ -106,6 +107,7 @@ def create_local_app() -> FastAPI:
             finally:
                 await dispatcher.stop()
 
+    attack_source = attack_source_from_environment()
     entitlements = EntitlementService(
         (
             Plan(
@@ -142,7 +144,10 @@ def create_local_app() -> FastAPI:
         inventory_service=InventoryService(InMemoryInventoryStore(), intel_source_from_environment(), entitlements),
         compliance_service=ComplianceService(ComplianceEngine(FilesystemInspector(_REPOSITORY_ROOT))),
         # Development only: synthetic lab asset per organization (art_sim.mesh.lab); never real infrastructure.
-        mesh_service=MeshService(InMemoryMeshStore(), lab_orchestrator, "lab-fixture (synthetic, not real infrastructure)"),
+        attack_source=attack_source,
+        mesh_service=MeshService(
+            InMemoryMeshStore(), lab_orchestrator, "lab-fixture (synthetic, not real infrastructure)", attack_source, LAB_ATTACK_MAP
+        ),
     )
 
 
