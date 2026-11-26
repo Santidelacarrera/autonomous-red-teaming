@@ -41,7 +41,7 @@ def lab_orchestrator(organization_id: str) -> MeshOrchestrator:
     )
     policy = Policy(
         organization_id=organization_id,
-        version="lab-1",
+        version="lab-policy-1",
         expires_at=datetime.now(UTC) + timedelta(days=30),
         allowed_assets=frozenset({LAB_ASSET}),
         allowed_environments=frozenset({"lab"}),

@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from hashlib import sha256
 from time import perf_counter
-from typing import TypeVar
+from typing import Any, TypeVar
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -40,9 +40,10 @@ from art_sim.domain.exceptions import (
 )
 from art_sim.intel.attack_catalog import FileAttackSource
 from art_sim.inventory import InventoryBundle, InventoryIntegrityError, InventoryService
+from art_sim.mesh.adapter import AdapterError
 from art_sim.mesh.audit import AuditUnavailable
 from art_sim.mesh.models import IncidentState
-from art_sim.mesh.orchestrator import InvalidIncidentState, ScopeError
+from art_sim.mesh.orchestrator import Incident, InvalidIncidentState, ScopeError
 from art_sim.mesh.report import render_pdf as render_mesh_pdf
 from art_sim.mesh.service import (
     ApproverRejected,
@@ -851,15 +852,24 @@ def create_app(
             return error(request, 403, "MESH_OUT_OF_SCOPE", "The asset is not inside your authorised scope")
         except IncidentNotFound:
             return error(request, 404, "INCIDENT_NOT_FOUND", "Incident is not in your organization")
+        except AdapterError:
+            metrics.increment("mesh_connector_error_total")
+            return error(request, 502, "MESH_CONNECTOR_ERROR", "The connector failed; any interrupted incident was blocked for review")
         except ApproverRejected:
             return error(request, 403, "APPROVER_IDENTITY_UNSUPPORTED", "Your identity cannot be recorded as an approver")
         except AuditUnavailable:
+            metrics.increment("mesh_audit_unavailable_total")
             return error(request, 503, "MESH_AUDIT_UNAVAILABLE", "The audit chain failed verification; nothing was executed")
         except InvalidIncidentState:
             return error(request, 409, "INCIDENT_STATE", "The operation does not apply to the incident's current state")
         except MeshStoreError:
+            metrics.increment("mesh_store_error_total")
             return error(request, 503, "MESH_STORE_UNAVAILABLE", "Mesh state could not be read or written; nothing was executed")
         await emit(request, event, "succeeded", identity)
+        metrics.increment(f"mesh_{event.value.split('.')[1]}_total")
+        for item in result if isinstance(result, list) else [result]:
+            if isinstance(item, Incident):
+                metrics.increment(f"mesh_incident_{item.state.value.lower()}_total")
         return result
 
     @app.get("/api/v1/mesh/incidents", tags=["mesh"])
@@ -882,6 +892,13 @@ def create_app(
             return (await mesh().incident(identity.organization_id, incident_id)).model_dump(mode="json")
         except IncidentNotFound:
             return error(request, 404, "INCIDENT_NOT_FOUND", "Incident is not in your organization")
+
+    @app.get("/api/v1/mesh/status", tags=["mesh"])
+    async def mesh_status(
+        identity: Principal = Depends(require(Permission.MESH_READ)),  # noqa: B008
+    ) -> dict[str, Any]:
+        """The caller organization's authorised scope and policy expiry (an expired policy denies everything)."""
+        return mesh().status(identity.organization_id)
 
     @app.get("/api/v1/mesh/audit", tags=["mesh"])
     async def mesh_audit(
@@ -930,7 +947,7 @@ def create_app(
         if isinstance(out, JSONResponse):
             return out
         if out.state is IncidentState.AWAITING_APPROVAL:
-            return error(request, 409, "APPROVAL_NOT_ACCEPTED", "The approval does not apply to this change in its current state")
+            return error(request, 409, "APPROVAL_NOT_ACCEPTED", f"The approval does not apply: {out.refusal or 'see the incident history'}")
         return out.model_dump(mode="json")
 
     @app.post("/api/v1/mesh/incidents/{incident_id}/monitor", tags=["mesh"], response_model=None)

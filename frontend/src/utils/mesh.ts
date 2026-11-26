@@ -1,4 +1,4 @@
-import type { MeshIncident } from "../api/types";
+import type { MeshIncident, MeshStatus } from "../api/types";
 
 export const RISK_LABEL: Record<number, string> = { 1: "low", 2: "medium", 3: "high", 4: "critical" };
 
@@ -17,6 +17,19 @@ export function outcome(incident: MeshIncident): string {
     case "REJECTED": case "CLOSED": return "Closed.";
     default: return "In progress.";
   }
+}
+
+/** One honest line about what the organization may do now; an expired policy denies every change. */
+export function scopeNotice(status: MeshStatus): { readonly tone: "ok" | "warn" | "error"; readonly text: string } {
+  const policy = status.policy;
+  if (!status.configured || policy === null) return { tone: "warn", text: "No connector or policy is configured for your organization: nothing can be scanned or changed." };
+  if (policy.expired) return { tone: "error", text: `Policy ${policy.version} has expired: every change is denied until an administrator renews it.` };
+  const days = Math.floor(policy.minutes_remaining / 1440);
+  const left = days >= 1 ? `${days} day${days === 1 ? "" : "s"}` : `${policy.minutes_remaining} minutes`;
+  return {
+    tone: days < 3 ? "warn" : "ok",
+    text: `Policy ${policy.version} (${left} left) allows ${policy.allowed_assets.join(", ") || "no assets"} in ${policy.allowed_environments.join(", ") || "no environments"}; automatic changes are limited to ${policy.automatic_risk_ceiling} risk. Source: ${status.data_source}.`,
+  };
 }
 
 export const canDecide = (incident: MeshIncident, canOperate: boolean): boolean =>

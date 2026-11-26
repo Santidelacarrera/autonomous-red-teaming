@@ -70,7 +70,7 @@ TRANSITIONS: dict[IncidentState, frozenset[IncidentState]] = {
     S.REJECTED: frozenset({S.CLOSED}),
     S.READY_TO_EXECUTE: frozenset({S.EXECUTING, S.BLOCKED, S.CLOSED}),
     S.EXECUTING: frozenset({S.EXECUTED, S.BLOCKED}),
-    S.EXECUTED: frozenset({S.VERIFYING}),
+    S.EXECUTED: frozenset({S.VERIFYING, S.BLOCKED}),
     S.VERIFYING: frozenset({S.VERIFIED, S.REGRESSION_DETECTED, S.BLOCKED}),
     S.VERIFIED: frozenset({S.CLOSED, S.REGRESSION_DETECTED}),
     S.REGRESSION_DETECTED: frozenset({S.ROLLBACK_PENDING, S.BLOCKED}),
@@ -191,6 +191,8 @@ class Policy(BaseModel):
     #: circuit breaker: at most this many executions per asset inside ``execution_window_minutes``.
     max_executions_per_asset: int = Field(default=3, ge=1, le=20)
     execution_window_minutes: int = Field(default=60, ge=1, le=1_440)
+    #: a validation older than this no longer counts: the asset may have drifted since the sandbox run.
+    max_validation_age_minutes: int = Field(default=1_440, ge=1, le=10_080)
 
     @model_validator(mode="after")
     def _cap_autonomy(self) -> Self:

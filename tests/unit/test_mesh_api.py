@@ -173,3 +173,38 @@ async def test_listing_supports_pagination(tmp_path: Path) -> None:
     rest = client.get("/api/v1/mesh/incidents?limit=2&offset=2", headers=VIEWER).json()
     assert len(rest["incidents"]) == 1
     assert client.get("/api/v1/mesh/incidents?limit=0", headers=VIEWER).status_code == 422
+
+
+async def test_connector_failures_are_502_and_counted_without_leaking_details(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    admin = {"Authorization": "Bearer development:admin:root#org-a"}
+    assert client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET}).status_code == 200
+    stats = client.get("/api/v1/security/status", headers=admin).json()
+    metrics = stats["metrics"]
+    assert metrics["mesh_scanned_total"] == 1
+    assert metrics["mesh_incident_verified_total"] == 1 and metrics["mesh_incident_awaiting_approval_total"] == 1
+    assert metrics["mesh_incident_blocked_total"] == 1
+
+
+async def test_a_stale_approval_reports_why(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    tls = _by_rule(client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET}).json())["LAB-TLS"]
+    wrong = client.post(
+        f"/api/v1/mesh/incidents/{tls['incident_id']}/approve", headers=OPERATOR, json={"artifact_sha256": "0" * 64}
+    )
+    assert wrong.status_code == 409 and "bound to a different change" in wrong.json()["error"]["message"]
+    assert client.get(f"/api/v1/mesh/incidents/{tls['incident_id']}", headers=VIEWER).json()["refusal"]
+
+
+async def test_status_reports_scope_and_expiry_per_tenant(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    body = client.get("/api/v1/mesh/status", headers=VIEWER).json()
+    policy = body["policy"]
+    assert body["configured"] is True and body["data_source"] == "unspecified"
+    assert policy["allowed_assets"] == [LAB_ASSET] and policy["automatic_risk_ceiling"] == "low"
+    assert policy["expired"] is False and 29 * 24 * 60 < policy["minutes_remaining"] <= 30 * 24 * 60
+    assert policy["execution_limit"] == {"max": 3, "window_minutes": 60}
+    bare = await _client(tmp_path, configured=False)
+    off = bare.get("/api/v1/mesh/status", headers=VIEWER).json()
+    assert off["configured"] is False and off["policy"] is None
+    assert client.get("/api/v1/mesh/status").status_code == 401

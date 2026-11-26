@@ -87,6 +87,35 @@ class MeshService:
             raise IncidentNotFound
         return found
 
+    def status(self, organization_id: str, now: datetime | None = None) -> dict[str, Any]:
+        """What the organization may do right now (policy scope and expiry), without touching any asset."""
+        when = now or datetime.now(UTC)
+        orch = self._orchestrators.get(organization_id) or self._factory(organization_id)
+        base: dict[str, Any] = {"organization_id": organization_id, "data_source": self._data_source}
+        if orch is None or orch.organization_id != organization_id or orch.policy is None:
+            return {**base, "configured": False, "policy": None}
+        self._orchestrators[organization_id] = orch
+        policy = orch.policy
+        remaining = int((policy.expires_at - when).total_seconds() // 60)
+        return {
+            **base,
+            "configured": True,
+            "policy": {
+                "version": policy.version,
+                "expires_at": policy.expires_at.isoformat(),
+                "expired": remaining <= 0,
+                "minutes_remaining": max(remaining, 0),
+                "allowed_assets": sorted(policy.allowed_assets),
+                "allowed_environments": sorted(policy.allowed_environments),
+                "allowed_keys": sorted(policy.allowed_keys),
+                "automatic_risk_ceiling": policy.auto_max_risk.name.lower(),
+                "auto_rollback": policy.auto_rollback,
+                "execution_limit": {"max": policy.max_executions_per_asset, "window_minutes": policy.execution_window_minutes},
+                "observation_window_minutes": policy.observation_window_minutes,
+                "max_validation_age_minutes": policy.max_validation_age_minutes,
+            },
+        }
+
     async def audit(self, organization_id: str, limit: int) -> AuditReport:
         envelopes = await self._store.audit_tail(organization_id, None)
         return AuditReport(intact=verify_envelopes(envelopes), total=len(envelopes), events=envelopes[-limit:])
@@ -210,6 +239,13 @@ class MeshService:
             before = {i.incident_id: i.model_dump_json() for i in stored}
             try:
                 return action(orch)
+            except Exception as exc:
+                # An exception (connector outage, bug) must not leave a workflow in a transient state that
+                # cannot be closed: block what this action touched, then let the error propagate.
+                for touched in orch.incidents.values():
+                    if before.get(touched.incident_id) != touched.model_dump_json():
+                        orch.block_interrupted(touched, type(exc).__name__, now)
+                raise
             finally:  # record what really happened, even if the action raised half-way
                 changed = [i for i in orch.incidents.values() if before.get(i.incident_id) != i.model_dump_json()]
                 new = orch.audit.export(organization_id)

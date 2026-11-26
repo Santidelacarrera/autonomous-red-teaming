@@ -45,6 +45,7 @@ cannot be set above `LOW` (validated at construction).
 | `GET /api/v1/mesh/incidents`, `/incidents/{id}`, `/audit` | `mesh:read` (all roles) | tenant-scoped; `audit` reports whether the hash chain verifies |
 | `POST /api/v1/mesh/scan` `{asset_id}` | `mesh:operate` (operator, admin) | asset must be in the organization's policy allowlist, else `403 MESH_OUT_OF_SCOPE` |
 | `POST /api/v1/mesh/incidents/{id}/approve` `{artifact_sha256}` | `mesh:operate` | approver = authenticated subject (`user:<subject>`), never a body field; `409 APPROVAL_NOT_ACCEPTED` if it does not apply |
+| `GET /api/v1/mesh/status` | `mesh:read` | the organization's scope and **policy expiry** (an expired policy denies every change); the console shows it as a banner |
 | `POST /api/v1/mesh/incidents/{id}/reject` | `mesh:operate` | closes without applying |
 | `POST /api/v1/mesh/incidents/{id}/monitor` | `mesh:operate` | observation tick: recurrence/new violations block it; a clean window closes it |
 | `POST /api/v1/mesh/incidents/{id}/close` | `mesh:operate` | human closure of a blocked/verified/rejected incident; reopens detection for that finding |

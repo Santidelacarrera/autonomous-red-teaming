@@ -1,5 +1,5 @@
 import { ApiClient } from "./client";
-import type { MeshAudit, MeshIncident, BillingUsage, ComplianceReport, ExposureReport, Identity, InventoryExposure, InventorySummary, Page, PrioritiesReport, Scenario, SecurityStatus, SimulationLifecycleEvent, SimulationReview, SimulationRun, SimulationStatus } from "./types";
+import type { MeshAudit, MeshIncident, MeshStatus, BillingUsage, ComplianceReport, ExposureReport, Identity, InventoryExposure, InventorySummary, Page, PrioritiesReport, Scenario, SecurityStatus, SimulationLifecycleEvent, SimulationReview, SimulationRun, SimulationStatus } from "./types";
 
 export class SimulationApi {
   constructor(private readonly client: ApiClient) {}
@@ -49,6 +49,7 @@ export class SimulationApi {
   priorities(limit = 50): Promise<PrioritiesReport> { return this.client.request(`/api/v1/inventory/priorities?limit=${limit}`); }
   meshIncidents(limit = 200): Promise<{ incidents: MeshIncident[]; total: number }> { return this.client.request(`/api/v1/mesh/incidents?limit=${limit}`); }
   meshClose(incidentId: string): Promise<MeshIncident> { return this.client.request(`/api/v1/mesh/incidents/${incidentId}/close`, { method: "POST" }); }
+  meshStatus(): Promise<MeshStatus> { return this.client.request("/api/v1/mesh/status"); }
   meshAudit(limit = 100): Promise<MeshAudit> { return this.client.request(`/api/v1/mesh/audit?limit=${limit}`); }
   meshScan(assetId: string): Promise<{ incidents: MeshIncident[] }> {
     return this.client.request("/api/v1/mesh/scan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ asset_id: assetId }) });

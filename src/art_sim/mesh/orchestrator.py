@@ -43,6 +43,12 @@ from art_sim.mesh.validation import ValidationEngine, violations
 from art_sim.mesh.verification import verify
 
 _MESSAGE_TTL = timedelta(minutes=5)
+#: states that only exist while one call is running; none may be left behind by an interruption.
+TRANSIENT = frozenset({
+    IncidentState.DETECTED, IncidentState.ANALYZING, IncidentState.PATCH_PROPOSED, IncidentState.VALIDATING,
+    IncidentState.APPROVED, IncidentState.READY_TO_EXECUTE, IncidentState.EXECUTING, IncidentState.EXECUTED,
+    IncidentState.VERIFYING, IncidentState.REGRESSION_DETECTED, IncidentState.ROLLBACK_PENDING,
+})
 T = TypeVar("T")
 
 
@@ -68,6 +74,8 @@ class Incident(BaseModel):
     validation: ValidationRun | None = None
     execution: ExecutionResult | None = None
     verifications: list[VerificationRun] = Field(default_factory=list)
+    #: why the last approval attempt did not apply (cleared when one does); lets a person see what to fix.
+    refusal: str | None = None
 
 
 class MeshOrchestrator:
@@ -142,8 +150,10 @@ class MeshOrchestrator:
         art = _need(inc.artifact)
         result = self._policy_engine.decide(self.policy, inc.finding, art, inc.validation, approval, when)
         if not result.executable:
+            inc.refusal = "; ".join(result.reasons)
             self._log(inc, "approval.refused", when, reasons=",".join(result.reasons))
             return inc
+        inc.refusal = None
         self._to(inc, IncidentState.APPROVED, f"approved_by={approval.approver}", when)
         self._to(inc, IncidentState.READY_TO_EXECUTE, "approval_valid", when)
         self._execute(inc, approval, when)
@@ -175,6 +185,11 @@ class MeshOrchestrator:
         if when - inc.verifications[0].verified_at >= window:  # clean for the whole window
             self._to(inc, IncidentState.CLOSED, "observation_window_complete", when)
         return inc
+
+    def block_interrupted(self, incident: Incident, reason: str, now: datetime | None = None) -> None:
+        """Stop a workflow an exception cut short, so it is visible, closable and never silently half-done."""
+        if incident.state in TRANSIENT:
+            self._to(incident, IncidentState.BLOCKED, f"interrupted:{reason}", now or datetime.now(UTC))
 
     def close(self, incident_id: UUID, closed_by: str, now: datetime | None = None) -> Incident:
         """Human closure of an incident that will not progress (blocked, verified, rejected...)."""

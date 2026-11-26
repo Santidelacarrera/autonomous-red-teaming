@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MeshAudit, MeshIncident } from "../api/types";
+import { scopeNotice } from "../utils/mesh";
+import type { MeshStatus } from "../api/types";
 import { MeshView } from "./MeshPage";
 
 const base: MeshIncident = {
@@ -73,3 +75,24 @@ describe("MeshView", () => {
     expect(screen.queryByRole("button", { name: /Run observation check/ })).toBeNull();
   });
 });
+
+describe("scopeNotice", () => {
+  const policy = { version: "p1", expires_at: "2027-01-01T00:00:00Z", expired: false, minutes_remaining: 60 * 24 * 10, allowed_assets: ["lab-1"], allowed_environments: ["lab"], allowed_keys: ["k"], automatic_risk_ceiling: "low", auto_rollback: true, execution_limit: { max: 3, window_minutes: 60 }, observation_window_minutes: 30, max_validation_age_minutes: 1440 };
+  const status = (over: Partial<MeshStatus>): MeshStatus => ({ configured: true, data_source: "lab-fixture", policy, ...over });
+
+  it("is explicit when nothing is configured or the policy expired", () => {
+    expect(scopeNotice(status({ configured: false, policy: null })).tone).toBe("warn");
+    const expired = scopeNotice(status({ policy: { ...policy, expired: true, minutes_remaining: 0 } }));
+    expect(expired.tone).toBe("error");
+    expect(expired.text).toMatch(/every change is denied/);
+  });
+
+  it("warns when the policy is about to expire and names the scope otherwise", () => {
+    expect(scopeNotice(status({ policy: { ...policy, minutes_remaining: 90 } })).tone).toBe("warn");
+    const ok = scopeNotice(status({}));
+    expect(ok.tone).toBe("ok");
+    expect(ok.text).toMatch(/lab-1/);
+    expect(ok.text).toMatch(/limited to low risk/);
+  });
+});
+

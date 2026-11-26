@@ -218,4 +218,13 @@ export interface MeshIncident {
   verifications: Array<{ status: string; residual_risk: number | null }>;
   history: Array<[string, string]>;
 }
+export interface MeshStatus {
+  configured: boolean; data_source: string;
+  policy: null | {
+    version: string; expires_at: string; expired: boolean; minutes_remaining: number;
+    allowed_assets: string[]; allowed_environments: string[]; allowed_keys: string[];
+    automatic_risk_ceiling: string; auto_rollback: boolean;
+    execution_limit: { max: number; window_minutes: number }; observation_window_minutes: number; max_validation_age_minutes: number;
+  };
+}
 export interface MeshAudit { intact: boolean; total: number; events: Array<{ seq: number; event: { type: string; reason?: string } }>; }
