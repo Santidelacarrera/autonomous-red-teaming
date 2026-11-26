@@ -4,20 +4,20 @@ import type { SimulationApi } from "../api/simulations";
 import type { MeshAudit, MeshIncident } from "../api/types";
 import { MetricCard, Panel } from "../components/Panel";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
-import { STATE_TONE, canDecide, outcome, riskLabel } from "../utils/mesh";
+import { STATE_TONE, canClose, canDecide, outcome, riskLabel } from "../utils/mesh";
 
-interface Loaded { readonly loading: boolean; readonly error: unknown; readonly incidents: MeshIncident[]; readonly audit: MeshAudit | null; }
+interface Loaded { readonly loading: boolean; readonly error: unknown; readonly incidents: MeshIncident[]; readonly total: number; readonly audit: MeshAudit | null; }
 
 export function MeshPage({ api, canOperate }: { readonly api: SimulationApi; readonly canOperate: boolean }) {
-  const [state, setState] = useState<Loaded>({ loading: true, error: null, incidents: [], audit: null });
+  const [state, setState] = useState<Loaded>({ loading: true, error: null, incidents: [], total: 0, audit: null });
   const [notice, setNotice] = useState<string | null>(null);
   const [asset, setAsset] = useState("");
   const [downloading, setDownloading] = useState(false);
   const reload = useCallback(async () => {
     try {
-      const [{ incidents }, audit] = await Promise.all([api.meshIncidents(), api.meshAudit(50)]);
-      setState({ loading: false, error: null, incidents, audit });
-    } catch (error: unknown) { setState({ loading: false, error, incidents: [], audit: null }); }
+      const [{ incidents, total }, audit] = await Promise.all([api.meshIncidents(), api.meshAudit(50)]);
+      setState({ loading: false, error: null, incidents, total, audit });
+    } catch (error: unknown) { setState({ loading: false, error, incidents: [], total: 0, audit: null }); }
   }, [api]);
   useEffect(() => { void Promise.resolve().then(reload); }, [reload]);
   const act = async (run: () => Promise<unknown>, done: string) => {
@@ -38,10 +38,11 @@ export function MeshPage({ api, canOperate }: { readonly api: SimulationApi; rea
   return <>
     <section className="page-hero compact"><div><span className="eyebrow">AUTONOMOUS MESH DEFENSE · CONTROLLED AUTONOMY</span><h2>Detect. Understand. Remediate. Verify.</h2><p>Only validated, reversible, low-risk changes on allow-listed assets run on their own. Everything else waits for a person, and every step is recorded in a tamper-evident audit trail. Findings, patches and results below come from your organization's authorised assets.</p></div></section>
     {state.loading ? <LoadingState /> : state.error ? <Unavailable error={state.error} /> : <>
-      <MeshView incidents={state.incidents} audit={state.audit} canOperate={canOperate}
+      <MeshView incidents={state.incidents} total={state.total} audit={state.audit} canOperate={canOperate}
         onApprove={(i) => i.artifact ? act(() => api.meshApprove(i.incident_id, i.artifact!.sha256), "Approved: the change was bound to the exact patch you reviewed.") : Promise.resolve()}
         onReject={(i) => act(() => api.meshReject(i.incident_id), "Rejected: nothing was applied.")}
-        onMonitor={(i) => act(() => api.meshMonitor(i.incident_id), "Observation tick recorded.")} />
+        onMonitor={(i) => act(() => api.meshMonitor(i.incident_id), "Observation tick recorded.")}
+        onClose={(i) => act(() => api.meshClose(i.incident_id), "Incident closed.")} />
       <p><button className="secondary-button" disabled={downloading} onClick={() => void download()}>{downloading ? "Preparing PDF…" : "Download cycle report (PDF)"}</button></p>
       {canOperate ? <Panel title="Scan an authorised asset" eyebrow="DETECTION">
         <form className="table-tools" onSubmit={(event) => { event.preventDefault(); if (asset.trim()) void act(() => api.meshScan(asset.trim()), "Scan complete."); }}>
@@ -60,16 +61,17 @@ function Unavailable({ error }: { readonly error: unknown }) {
 }
 
 interface ViewProps {
-  readonly incidents: MeshIncident[]; readonly audit: MeshAudit | null; readonly canOperate: boolean;
+  readonly incidents: MeshIncident[]; readonly total?: number; readonly audit: MeshAudit | null; readonly canOperate: boolean;
   readonly onApprove: (incident: MeshIncident) => Promise<unknown>; readonly onReject: (incident: MeshIncident) => Promise<unknown>;
   readonly onMonitor?: (incident: MeshIncident) => Promise<unknown>;
+  readonly onClose?: (incident: MeshIncident) => Promise<unknown>;
 }
 
-export function MeshView({ incidents, audit, canOperate, onApprove, onReject, onMonitor }: ViewProps) {
+export function MeshView({ incidents, total, audit, canOperate, onApprove, onReject, onMonitor, onClose }: ViewProps) {
   const count = (state: string) => incidents.filter((i) => i.state === state).length;
   return <>
     <div className="metrics-grid">
-      <MetricCard label="Incidents" value={incidents.length} detail="persisted for your organization" />
+      <MetricCard label="Incidents" value={total ?? incidents.length} detail={total !== undefined && total > incidents.length ? `showing the ${incidents.length} most recent` : "persisted for your organization"} />
       <MetricCard label="Awaiting approval" value={count("AWAITING_APPROVAL")} detail="no change applied yet" accent="amber" />
       <MetricCard label="Verified" value={count("VERIFIED")} detail="fix observed on the live state" accent="green" />
       <MetricCard label="Blocked" value={count("BLOCKED") + count("VALIDATION_FAILED")} detail="stopped by policy or validation" accent="violet" />
@@ -77,12 +79,12 @@ export function MeshView({ incidents, audit, canOperate, onApprove, onReject, on
     {audit ? <p className={audit.intact ? "state" : "state error"} role="status">{audit.intact ? `Audit chain verified (${audit.total} events).` : "Audit chain FAILED verification: the trail was altered or is incomplete. No new change will run until this is investigated."}</p> : null}
     {incidents.length === 0 ? <Panel><EmptyState>No incidents yet. Scan an asset that your policy authorises.</EmptyState></Panel> : <Panel title="Incidents" eyebrow="DETECTION → VERIFICATION">
       <div className="table-wrap"><table><thead><tr><th>Rule</th><th>Asset</th><th>State</th><th>Change risk</th><th>Outcome</th></tr></thead>
-        <tbody>{incidents.map((incident) => <IncidentRow key={incident.incident_id} incident={incident} canOperate={canOperate} onApprove={onApprove} onReject={onReject} onMonitor={onMonitor} />)}</tbody></table></div>
+        <tbody>{incidents.map((incident) => <IncidentRow key={incident.incident_id} incident={incident} canOperate={canOperate} onApprove={onApprove} onReject={onReject} onMonitor={onMonitor} onClose={onClose} />)}</tbody></table></div>
     </Panel>}
   </>;
 }
 
-function IncidentRow({ incident, canOperate, onApprove, onReject, onMonitor }: { readonly incident: MeshIncident; readonly canOperate: boolean; readonly onApprove: ViewProps["onApprove"]; readonly onReject: ViewProps["onReject"]; readonly onMonitor: ViewProps["onMonitor"] }) {
+function IncidentRow({ incident, canOperate, onApprove, onReject, onMonitor, onClose }: { readonly incident: MeshIncident; readonly canOperate: boolean; readonly onApprove: ViewProps["onApprove"]; readonly onReject: ViewProps["onReject"]; readonly onMonitor: ViewProps["onMonitor"]; readonly onClose: ViewProps["onClose"] }) {
   const [open, setOpen] = useState(false);
   const art = incident.artifact;
   return <>
@@ -100,6 +102,7 @@ function IncidentRow({ incident, canOperate, onApprove, onReject, onMonitor }: {
       {incident.verifications.length ? <p><b>Verification</b> {incident.verifications.map((v) => `${v.status} (residual risk ${riskLabel(v.residual_risk)})`).join(" → ")}</p> : null}
       <ul className="priority-factors">{incident.history.map(([state, reason], index) => <li key={index}><b>{state}</b> {reason}</li>)}</ul>
       {canOperate && incident.state === "VERIFIED" && onMonitor ? <p><button className="secondary-button" onClick={() => void onMonitor(incident)}>Run observation check</button></p> : null}
+      {canClose(incident, canOperate) && onClose ? <p><button className="secondary-button" onClick={() => void onClose(incident)}>Close incident</button> <small>Closing reopens detection for this finding.</small></p> : null}
       {canDecide(incident, canOperate) ? <p>
         <button className="primary-button" onClick={() => void onApprove(incident)}>Approve this exact patch</button>{" "}
         <button className="danger-button" onClick={() => void onReject(incident)}>Reject</button>

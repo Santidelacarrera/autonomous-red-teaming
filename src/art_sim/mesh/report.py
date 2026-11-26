@@ -81,6 +81,7 @@ def build_report(
     data_source: str,
     now: datetime,
     attack: Callable[[str], dict[str, Any]] = lambda _rule: {"mapped": [], "unresolved": [], "unverified": []},
+    total_incidents: int | None = None,
 ) -> dict[str, Any]:
     rows = [_incident(i, attack) for i in incidents]
     counts = {k: sum(1 for r in rows if r["stages"][k]) for k in ("recommended", "approved_by_human", "executed", "rolled_back", "verified")}
@@ -91,6 +92,7 @@ def build_report(
         "generated_at": now.isoformat(),
         "data_source": data_source,
         "audit_chain": {"intact": audit["intact"], "events": audit["total"]},
+        "coverage": {"included": len(rows), "total": len(rows) if total_incidents is None else total_incidents},
         "summary": {"incidents": len(rows), **counts},
         "incidents": rows,
         "limitations": list(LIMITATIONS),
@@ -104,6 +106,9 @@ def render_pdf(report: dict[str, Any]) -> bytes:
     lay.text(f"Data source: {report['data_source']}", gap_after=2)
     chain = report["audit_chain"]
     lay.text(f"Audit chain: {'verified' if chain['intact'] else 'FAILED VERIFICATION'} ({chain['events']} events)", gap_after=6)
+    cover = report["coverage"]
+    if cover["total"] > cover["included"]:
+        lay.text(f"Covers the {cover['included']} most recently updated of {cover['total']} incidents.", gap_after=2)
     lay.text("Summary (each stage counted separately)", size=12, bold=True, gap_after=3)
     for key, value in report["summary"].items():
         lay.text(f"{key.replace('_', ' ')}: {value}", indent=8)

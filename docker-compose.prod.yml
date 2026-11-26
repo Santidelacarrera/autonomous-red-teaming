@@ -71,6 +71,8 @@ services:
       # Threat-intelligence feeds refreshed by the intel-fetch service (read-only here).
       ART_INTEL_KEV_PATH: "/app/var/intel/kev.json"
       ART_INTEL_EPSS_PATH: "/app/var/intel/epss.csv.gz"
+      # MITRE ATT&CK catalog (scripts/fetch_attack_catalog.py), read-only here.
+      ART_INTEL_DIR: "/app/var/intel"
     ports:
       - "127.0.0.1:${ART_HTTP_PORT:-8080}:8080"
     read_only: true
@@ -93,7 +95,11 @@ services:
     # API reports its age (GET /api/v1/inventory -> intel.*.age_days). Needs egress HTTPS to
     # www.cisa.gov and epss.empiricalsecurity.com.
     image: art-sim:local
-    command: ["sh", "-c", "while true; do python scripts/fetch_intel_feeds.py; sleep 21600; done"]
+    # The ~55 MB ATT&CK bundle changes a few times a year: it is refetched only when the catalog is over 30 days old.
+    command:
+      - sh
+      - -c
+      - "while true; do python scripts/fetch_intel_feeds.py; if [ -z \"$$(find /app/var/intel/attack-catalog.json -mtime -30 2>/dev/null)\" ]; then python scripts/fetch_attack_catalog.py; fi; sleep 21600; done"
     environment:
       ART_INTEL_DIR: "/app/var/intel"
     read_only: true
@@ -102,6 +108,7 @@ services:
     cap_drop: ["ALL"]
     security_opt:
       - no-new-privileges:true
+    mem_limit: 768m  # parsing the ATT&CK bundle peaks near 350 MB
     volumes:
       - intel-data:/app/var/intel
     restart: unless-stopped

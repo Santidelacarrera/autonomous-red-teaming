@@ -127,6 +127,19 @@ that word. Before this work is merged, an environment with real dependencies and
 PostgreSQL/Redis must run `make check`, the new integration tests, and the DR drill, and
 the hosted `ci.yml`/`dr-drill.yml` workflows must run at least once each.
 
+## Mesh defense and ATT&CK catalog (2026-11-26)
+
+| Capability | Status | Evidence | External dependency |
+| --- | --- | --- | --- |
+| Policy & Approval Engine, validation, restricted execution, rollback, verification | **IMPLEMENTED + TESTED** (lab fixture only) | `tests/unit/test_mesh*.py`; key controls mutation-checked (approver, hash binding, integrity, tenant, dedup, idempotency, bus routes, breaker, advisory lock) | A real connector per system |
+| Durable state (PostgreSQL, RLS, append-only audit rows, advisory lock) | **VERIFIED (real PostgreSQL 16, unprivileged role, two pools)** | migrations `0006`/`0007`; `tests/integration/test_postgres_mesh.py`; 4 racing approvals across 2 replicas decide once | Managed PostgreSQL |
+| Production stack readiness | **VERIFIED** | `docker-compose.prod.yml` rebuilt from source: `mesh: ok`, `inventory: ok` as the unprivileged role at migration `0007`, 13 forced-RLS tables | Operator's IdP (only `identity_provider` stays unavailable) |
+| Disaster recovery | **EXECUTED — PASS** | drill seeds and restores `mesh_incidents`/`mesh_audit`; 13/13 tables forced, 14 policies | |
+| Versioned MITRE ATT&CK catalog | **VERIFIED (real official bundle)** | v20.1, 718 active techniques parsed in 0.6 s; fetched by the hardened `intel-fetch` container (read-only rootfs, 768 MiB) and read by the API container; parser/fetch mutation-checked | Egress HTTPS to raw.githubusercontent.com |
+| Connector for any real system | **NOT BUILT** | production composition returns `409 MESH_NOT_CONFIGURED` | Operator's systems and credentials ([runbook](mesh-runbooks.md) section 6) |
+| Model-backed agents | **NOT BUILT** | runtime agents are deterministic rules behind the identity/allowlist contract | Model provider and its spend limits |
+| Hosted CI for these changes | **NOT OBSERVED** | GitHub Actions jobs did not start (account billing) | Fix Billing & plans, rerun |
+
 ## Phase 14 local evidence
 
 | Check | Result |

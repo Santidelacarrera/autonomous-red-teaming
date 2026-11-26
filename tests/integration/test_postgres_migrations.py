@@ -168,7 +168,7 @@ async def test_upgrade_is_idempotent_against_an_already_initialized_database(
         version = await conn.fetchval("SELECT version_num FROM alembic_version")
     finally:
         await conn.close()
-    assert version == "0006"
+    assert version == "0007"
 
 
 async def test_upgrade_head_enables_forced_row_level_security_everywhere(

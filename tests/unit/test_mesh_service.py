@@ -10,7 +10,7 @@ from art_sim.mesh import LabConfigAdapter, MeshOrchestrator, Policy, Risk, Rule
 from art_sim.mesh.audit import AuditUnavailable
 from art_sim.mesh.models import Config, IncidentState
 from art_sim.mesh.orchestrator import InvalidIncidentState
-from art_sim.mesh.service import IncidentNotFound, MeshNotConfigured, MeshService
+from art_sim.mesh.service import ApproverRejected, IncidentNotFound, MeshNotConfigured, MeshService
 from art_sim.mesh.store import InMemoryMeshStore, MeshStoreError
 
 NOW = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
@@ -86,7 +86,7 @@ async def test_tenants_never_see_or_touch_each_other() -> None:
     cfg: Config = {"public_access": False, "tls_min": "1.0"}
     service, _, _ = factory({"org-a": dict(cfg), "org-b": dict(cfg)})
     (a,) = await service.scan("org-a", "lab-1", NOW)
-    assert await service.incidents("org-b") == []
+    assert await service.incidents("org-b") == ([], 0)
     with pytest.raises(IncidentNotFound):
         await service.incident("org-b", a.incident_id)
     with pytest.raises(IncidentNotFound):
@@ -162,3 +162,95 @@ async def test_report_is_empty_and_honest_for_an_organization_without_incidents(
     service, _, _ = factory({"org-a": {"public_access": True}})
     report = await service.report("org-b", NOW)
     assert report["summary"]["incidents"] == 0 and report["incidents"] == []
+
+
+class _CountingStore(InMemoryMeshStore):
+    """Counts how much of the audit chain each call reads."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.full_reads = 0
+        self.tail_reads = 0
+
+    async def audit_tail(self, organization_id: str, after_seq: int | None) -> list[dict[str, object]]:
+        if after_seq is None:
+            self.full_reads += 1
+        else:
+            self.tail_reads += 1
+        return await super().audit_tail(organization_id, after_seq)
+
+
+async def test_mutations_read_only_the_audit_tail_between_periodic_full_verifications() -> None:
+    clock = [0.0]
+    store = _CountingStore()
+    adapters = {"org-a": LabConfigAdapter("org-a", {"lab-1": ("lab", {"public_access": False, "tls_min": "1.0"})})}
+    service = build(store, adapters)
+    service._clock = lambda: clock[0]
+    (inc,) = await service.scan("org-a", "lab-1", NOW)  # first mutation: full verification
+    assert store.full_reads == 1
+    for _ in range(3):  # cheap mutations: tail only
+        await service.monitor("org-a", inc.incident_id, NOW) if inc.state is IncidentState.VERIFIED else await service.scan("org-a", "lab-1", NOW)
+    assert store.full_reads == 1 and store.tail_reads >= 3
+    clock[0] += 901.0  # past VERIFY_INTERVAL
+    await service.scan("org-a", "lab-1", NOW)
+    assert store.full_reads == 2
+
+
+async def test_tampering_after_a_verified_prefix_is_caught_by_the_next_full_verification() -> None:
+    clock = [0.0]
+    service, _, store = factory({"org-a": {"public_access": False, "tls_min": "1.0"}})
+    service._clock = lambda: clock[0]
+    await service.scan("org-a", "lab-1", NOW)
+    store._audit["org-a"][1]["event"]["reason"] = "rewritten"  # type: ignore[index]
+    await service.scan("org-a", "lab-1", NOW)  # prefix cached as verified: a cheap mutation still runs
+    clock[0] += 901.0
+    with pytest.raises(AuditUnavailable):
+        await service.scan("org-a", "lab-1", NOW)
+    assert (await service.audit("org-a", 5))["intact"] is False
+
+
+async def test_unsafe_approver_identities_are_refused_not_written_to_the_audit() -> None:
+    service, _, _ = factory({"org-a": {"public_access": False, "tls_min": "1.0"}})
+    (inc,) = await service.scan("org-a", "lab-1", NOW)
+    assert inc.artifact
+    for bad in ("evil\nuser:ceo", "a b", "x" * 200, ""):
+        with pytest.raises(ApproverRejected):
+            await service.approve("org-a", inc.incident_id, bad, inc.artifact.sha256, NOW)
+        with pytest.raises(ApproverRejected):
+            await service.reject("org-a", inc.incident_id, bad, NOW)
+    assert (await service.incident("org-a", inc.incident_id)).state is IncidentState.AWAITING_APPROVAL
+
+
+async def test_listing_is_paginated_and_counts_closed_history() -> None:
+    service, _, _ = factory({"org-a": {"public_access": True, "tls_min": "1.0"}})
+    await service.scan("org-a", "lab-1", NOW)
+    page, total = await service.incidents("org-a", limit=1, offset=0)
+    assert total == 2 and len(page) == 1
+    rest, _ = await service.incidents("org-a", limit=1, offset=1)
+    assert len(rest) == 1 and rest[0].incident_id != page[0].incident_id
+
+
+async def test_circuit_breaker_is_a_sliding_window_not_a_lifetime_cap() -> None:
+    pol = Policy(organization_id="org-a", version="p", expires_at=NOW + timedelta(days=2),
+                 allowed_assets=frozenset({"lab-1"}), allowed_environments=frozenset({"lab"}),
+                 allowed_keys=frozenset({"public_access"}), max_executions_per_asset=2, execution_window_minutes=60)
+    adapter = LabConfigAdapter("org-a", {"lab-1": ("lab", {"public_access": True})})
+    service = MeshService(InMemoryMeshStore(), lambda org: MeshOrchestrator(org, adapter, RULES, pol))
+
+    async def flap(at: datetime) -> IncidentState:
+        adapter.tamper("lab-1", "public_access", True)  # the misconfiguration comes back
+        (inc,) = await service.scan("org-a", "lab-1", at)
+        if inc.state is IncidentState.VERIFIED:
+            await service.monitor("org-a", inc.incident_id, at + timedelta(minutes=31))  # window clean -> CLOSED
+        return inc.state
+
+    assert await flap(NOW) is IncidentState.VERIFIED
+    assert await flap(NOW + timedelta(minutes=35)) is IncidentState.VERIFIED
+    assert await flap(NOW + timedelta(minutes=40)) is IncidentState.BLOCKED  # 2 runs inside the hour: breaker open
+    assert adapter.read("lab-1")["public_access"] is True  # nothing was applied while open
+    blocked = [i for i in (await service.incidents("org-a"))[0] if i.state is IncidentState.BLOCKED]
+    assert len(blocked) == 1 and blocked[0].history[-1][1] == "execution_blocked:circuit_breaker_open"
+    assert await service.scan("org-a", "lab-1", NOW + timedelta(minutes=200)) == []  # still open: no loop
+    closed = await service.close("org-a", blocked[0].incident_id, "alice", NOW + timedelta(minutes=200))
+    assert closed.state is IncidentState.CLOSED and closed.history[-1][1] == "closed_by=user:alice"
+    assert await flap(NOW + timedelta(minutes=201)) is IncidentState.VERIFIED  # window moved on and a human closed it

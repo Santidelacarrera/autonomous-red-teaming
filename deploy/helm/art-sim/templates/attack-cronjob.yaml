@@ -1,0 +1,58 @@
+{{- if and .Values.intel.enabled .Values.intel.attack.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "art-sim.fullname" . }}-attack
+  labels:
+    {{- include "art-sim.labels" . | nindent 4 }}
+    app.kubernetes.io/component: attack
+spec:
+  schedule: {{ .Values.intel.attack.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: {{ .Values.intel.attack.activeDeadlineSeconds }}
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            {{- include "art-sim.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: attack
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "art-sim.serviceAccountName" . }}
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          containers:
+            - name: attack-fetch
+              image: {{ include "art-sim.image" . | quote }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              securityContext:
+                {{- toYaml .Values.containerSecurityContext | nindent 16 }}
+              # Parses the official STIX bundle with the strict parser before atomically publishing the versioned catalog.
+              command: ["python", "scripts/fetch_attack_catalog.py"]
+              env:
+                - name: ART_INTEL_DIR
+                  value: /app/var/intel
+              resources:
+                {{- toYaml .Values.resources | nindent 16 }}
+              volumeMounts:
+                - name: intel
+                  mountPath: /app/var/intel
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: intel
+              persistentVolumeClaim:
+                claimName: {{ required "intel.existingClaim is required when intel.enabled" .Values.intel.existingClaim }}
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 64Mi
+{{- end }}

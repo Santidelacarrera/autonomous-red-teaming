@@ -59,6 +59,8 @@ spec:
               value: /app/var/intel/kev.json
             - name: ART_INTEL_EPSS_PATH
               value: /app/var/intel/epss.csv.gz
+            - name: ART_INTEL_DIR
+              value: /app/var/intel
             {{- end }}
           livenessProbe:
             httpGet:

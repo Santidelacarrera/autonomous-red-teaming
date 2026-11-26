@@ -46,13 +46,18 @@ cannot be set above `LOW` (validated at construction).
 | `POST /api/v1/mesh/scan` `{asset_id}` | `mesh:operate` (operator, admin) | asset must be in the organization's policy allowlist, else `403 MESH_OUT_OF_SCOPE` |
 | `POST /api/v1/mesh/incidents/{id}/approve` `{artifact_sha256}` | `mesh:operate` | approver = authenticated subject (`user:<subject>`), never a body field; `409 APPROVAL_NOT_ACCEPTED` if it does not apply |
 | `POST /api/v1/mesh/incidents/{id}/reject` | `mesh:operate` | closes without applying |
+| `POST /api/v1/mesh/incidents/{id}/monitor` | `mesh:operate` | observation tick: recurrence/new violations block it; a clean window closes it |
+| `POST /api/v1/mesh/incidents/{id}/close` | `mesh:operate` | human closure of a blocked/verified/rejected incident; reopens detection for that finding |
+| `GET /api/v1/mesh/incidents?limit&offset`, `GET /api/v1/mesh/report?format=json\|pdf` | `mesh:read` | paginated (most recent first); the report counts each stage separately |
 
 - State is persisted by `MeshStore`: `InMemoryMeshStore` (development) or `PostgresMeshStore` (migration `0006`,
   forced RLS; `mesh_audit` has SELECT/INSERT policies only, so the application role cannot UPDATE or DELETE audit rows).
-- Every mutation runs under a per-organization lock (PostgreSQL session advisory lock across replicas), reloads
-  incidents and the *verified* audit chain, acts, and commits incidents plus new audit events in one transaction.
-  A chain that does not verify aborts the operation (fail closed). A restart resumes from stored state: dedup,
-  idempotency and the circuit breaker are rebuilt from persisted executions.
+- Every mutation runs under a per-organization lock (PostgreSQL session advisory lock across replicas), reads only the
+  open/recent incidents and the audit tail after a verified head, acts, and commits incidents plus new audit events in
+  one transaction. The whole chain is re-verified on the first mutation after a start and every 15 minutes; a chain
+  that does not verify blocks mutations (fail closed). A restart resumes from stored state: dedup, idempotency and the
+  circuit breaker (a sliding window: `max_executions_per_asset` per `execution_window_minutes`) are rebuilt from
+  persisted executions. Closed incidents are history and do not count toward the 5,000 open-incident bound.
 - The development composition wires a synthetic **lab fixture** (`art_sim.mesh.lab`) so the three outcomes can be
   seen: an automatic low-risk fix, a fix that waits for a person, and a finding with undetermined risk that never runs.
   The production composition wires the durable store but **no connector**: it serves persisted incidents and answers
@@ -65,6 +70,7 @@ cannot be set above `LOW` (validated at construction).
   need operator credentials and explicit per-organization enablement. Production therefore cannot execute anything.
 - The workflow is synchronous: no timeouts, retries, queues or recovery of a process killed *mid-pipeline*
   (a half-finished incident is re-evaluated by the next scan; compare-and-set keeps a repeat harmless).
+- No scheduler ships for observation checks; see [runbooks](mesh-runbooks.md).
 - Detection/analysis/patch are **deterministic rules** over declarative key/value hardening rules —
   no LLM and no code/dependency/IAM patch generation. The identity/allowlist contract is where a
   model-backed agent would plug in; that is untested.

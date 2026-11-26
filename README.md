@@ -59,6 +59,24 @@ formulas and an honest status table: [docs/ctem-engine.md](docs/ctem-engine.md).
 `GET /api/v1/simulations/{run_id}/exposure` (tenant-scoped, over the run's Shadow topology); the
 intel and FinOps engines are not yet exposed through the API or the dashboard.
 
+### Autonomous Mesh Defense (controlled autonomy: Detect, Understand, Remediate, Verify)
+
+`art_sim.mesh` coordinates specialised runtime agents under a **deterministic, deny-by-default policy**: it detects a
+misconfiguration on an *authorised* asset, explains the root cause (facts apart from inferences), proposes a minimal
+hash-bound patch, proves it in a sandbox copy, and only then decides. Validated, reversible, **LOW-risk** changes on
+allow-listed assets run on their own; everything else waits for a person who approves *that exact patch hash*. The only
+mutation is a compare-and-set of one key through a restricted adapter (no shell), the result is judged on the **observed
+live state**, regressions trigger a checked rollback, and every step lands in a per-tenant hash-chained audit trail
+(persisted in PostgreSQL behind row-level security). JSON/PDF cycle reports count recommended, approved, executed,
+rolled-back and verified separately, and resolve operator-asserted rule->technique mappings against a **versioned MITRE
+ATT&CK catalog** with verified provenance.
+
+Honest status: the core, API (`/api/v1/mesh/*`, `/api/v1/attack/*`), console page and storage are built and tested; the
+only adapter is a **synthetic lab fixture**, so the production composition serves persisted incidents read-only and
+answers `409 MESH_NOT_CONFIGURED` until an operator ships a connector. No LLM is involved yet. Docs:
+[mesh-defense](docs/mesh-defense.md), [demo](docs/demo-mesh.md), [runbooks](docs/mesh-runbooks.md),
+[ATT&CK catalog](docs/attack-catalog.md).
+
 ### Breach-and-attack simulation (lab only, written authorization required)
 
 *Nexus Security & AI Lab.* 34 reproducible attacks in 10 scenarios (tenant isolation, injection,

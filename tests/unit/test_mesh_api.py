@@ -85,7 +85,7 @@ async def test_tenants_are_isolated_over_http(tmp_path: Path) -> None:
     client = await _client(tmp_path)
     tls = _by_rule(client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET}).json())["LAB-TLS"]
     iid = tls["incident_id"]
-    assert client.get("/api/v1/mesh/incidents", headers=OTHER_TENANT).json() == {"incidents": []}
+    assert client.get("/api/v1/mesh/incidents", headers=OTHER_TENANT).json()["incidents"] == []
     assert client.get(f"/api/v1/mesh/incidents/{iid}", headers=OTHER_TENANT).status_code == 404
     reject = client.post(f"/api/v1/mesh/incidents/{iid}/reject", headers=OTHER_TENANT)
     assert reject.status_code == 404
@@ -100,7 +100,7 @@ async def test_unknown_asset_and_unconfigured_organization_fail_closed(tmp_path:
     bare = await _client(tmp_path, configured=False)
     none = bare.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET})
     assert none.status_code == 409 and none.json()["error"]["code"] == "MESH_NOT_CONFIGURED"
-    assert bare.get("/api/v1/mesh/incidents", headers=VIEWER).json() == {"incidents": []}
+    assert bare.get("/api/v1/mesh/incidents", headers=VIEWER).json()["incidents"] == []
 
 
 async def test_unauthenticated_and_unconfigured_service(tmp_path: Path) -> None:
@@ -148,3 +148,28 @@ async def test_report_json_and_pdf_are_tenant_scoped_and_labelled(tmp_path: Path
     assert b"JavaScript" not in pdf.content and b"/URI" not in pdf.content
     assert client.get("/api/v1/mesh/report?format=xml", headers=VIEWER).status_code == 422
     assert client.get("/api/v1/mesh/report").status_code == 401
+
+
+async def test_close_endpoint_and_unsafe_subjects(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    by_rule = _by_rule(client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET}).json())
+    blocked = by_rule["LAB-MFA"]
+    assert blocked["state"] == "BLOCKED"
+    assert client.post(f"/api/v1/mesh/incidents/{blocked['incident_id']}/close", headers=VIEWER).status_code == 403
+    done = client.post(f"/api/v1/mesh/incidents/{blocked['incident_id']}/close", headers=OPERATOR)
+    assert done.status_code == 200 and done.json()["state"] == "CLOSED"
+    again = client.post(f"/api/v1/mesh/incidents/{blocked['incident_id']}/close", headers=OPERATOR)
+    assert again.status_code == 409 and again.json()["error"]["code"] == "INCIDENT_STATE"
+    odd = {"Authorization": "Bearer development:operator:white space#org-a"}
+    out = client.post(f"/api/v1/mesh/incidents/{by_rule['LAB-TLS']['incident_id']}/reject", headers=odd)
+    assert out.status_code in (401, 403)  # either the IdP adapter or the mesh refuses an unrecordable subject
+
+
+async def test_listing_supports_pagination(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET})
+    page = client.get("/api/v1/mesh/incidents?limit=2&offset=0", headers=VIEWER).json()
+    assert page["total"] == 3 and len(page["incidents"]) == 2 and page["limit"] == 2
+    rest = client.get("/api/v1/mesh/incidents?limit=2&offset=2", headers=VIEWER).json()
+    assert len(rest["incidents"]) == 1
+    assert client.get("/api/v1/mesh/incidents?limit=0", headers=VIEWER).status_code == 422

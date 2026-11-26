@@ -186,4 +186,10 @@ intel:
   existingClaim: ""            # name of an existing RWX PVC (required when enabled)
   schedule: "17 4 * * *"       # daily; both feeds publish once a day
   activeDeadlineSeconds: 600
+  # Official MITRE ATT&CK Enterprise catalog (~55 MB bundle, a few releases a year): monthly is plenty. Same claim,
+  # written by its own CronJob. Needs egress HTTPS to raw.githubusercontent.com.
+  attack:
+    enabled: true
+    schedule: "43 3 1 * *"
+    activeDeadlineSeconds: 900
 
