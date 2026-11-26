@@ -186,6 +186,8 @@ class Policy(BaseModel):
     #: highest change risk that may run without a human. Capped at LOW by Nivel 2.
     auto_max_risk: Risk = Risk.LOW
     auto_rollback: bool = True
+    #: how long a verified fix is observed before the incident may close.
+    observation_window_minutes: int = Field(default=30, ge=1, le=10_080)
     max_executions_per_asset: int = Field(default=3, ge=1, le=20)
 
     @model_validator(mode="after")

@@ -9,7 +9,8 @@ from uuid import UUID
 
 from art_sim.mesh.audit import MeshAuditTrail
 from art_sim.mesh.models import Approval, IncidentState
-from art_sim.mesh.orchestrator import Incident, MeshOrchestrator
+from art_sim.mesh.orchestrator import Incident, InvalidIncidentState, MeshOrchestrator
+from art_sim.mesh.report import build_report
 from art_sim.mesh.store import MeshStore
 
 APPROVAL_TTL = timedelta(minutes=15)
@@ -31,8 +32,11 @@ class IncidentNotFound(Exception):
 
 
 class MeshService:
-    def __init__(self, store: MeshStore, factory: Callable[[str], MeshOrchestrator | None]) -> None:
+    def __init__(
+        self, store: MeshStore, factory: Callable[[str], MeshOrchestrator | None], data_source: str = "unspecified"
+    ) -> None:
         self._store = store
+        self._data_source = data_source
         self._factory = factory
         self._orchestrators: dict[str, MeshOrchestrator] = {}
 
@@ -61,6 +65,11 @@ class MeshService:
             intact = False
         return AuditReport(intact=intact, total=len(envelopes), events=envelopes[-limit:])
 
+    async def report(self, organization_id: str, now: datetime | None = None) -> dict[str, Any]:
+        incidents = await self.incidents(organization_id)
+        audit = await self.audit(organization_id, 1)
+        return build_report(organization_id, incidents, audit, self._data_source, now or datetime.now(UTC))
+
     # -- mutations ---------------------------------------------------------------------------------
     async def scan(self, organization_id: str, asset_id: str, now: datetime | None = None) -> list[Incident]:
         return await self._mutate(organization_id, lambda o: o.scan(asset_id, now))
@@ -75,7 +84,7 @@ class MeshService:
             inc = _find(orch, incident_id)
             art = inc.artifact
             if art is None or inc.state is not IncidentState.AWAITING_APPROVAL:
-                return inc  # nothing to approve; the caller sees the unchanged state
+                raise InvalidIncidentState(f"incident is {inc.state.value}, not awaiting approval")
             approval = Approval(
                 organization_id=organization_id,
                 approver=f"user:{approver_subject}",  # identity comes from the token, never the body

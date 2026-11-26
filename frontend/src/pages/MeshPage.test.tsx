@@ -45,4 +45,15 @@ describe("MeshView", () => {
     render(<MeshView incidents={[base]} audit={audit(false)} canOperate onApprove={vi.fn()} onReject={vi.fn()} />);
     expect(screen.getByRole("status").textContent).toMatch(/FAILED verification/);
   });
+
+  it("offers the observation check only for verified incidents and only to operators", () => {
+    const verified = { ...base, state: "VERIFIED" };
+    const onMonitor = vi.fn(() => Promise.resolve());
+    const { rerender } = render(<MeshView incidents={[verified]} audit={audit(true)} canOperate onApprove={vi.fn()} onReject={vi.fn()} onMonitor={onMonitor} />);
+    fireEvent.click(screen.getByRole("button", { name: "LAB-TLS" }));
+    fireEvent.click(screen.getByRole("button", { name: /Run observation check/ }));
+    expect(onMonitor).toHaveBeenCalledWith(verified);
+    rerender(<MeshView incidents={[verified]} audit={audit(true)} canOperate={false} onApprove={vi.fn()} onReject={vi.fn()} onMonitor={onMonitor} />);
+    expect(screen.queryByRole("button", { name: /Run observation check/ })).toBeNull();
+  });
 });

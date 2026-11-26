@@ -52,6 +52,8 @@ export class SimulationApi {
   meshScan(assetId: string): Promise<{ incidents: MeshIncident[] }> {
     return this.client.request("/api/v1/mesh/scan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ asset_id: assetId }) });
   }
+  meshMonitor(incidentId: string): Promise<MeshIncident> { return this.client.request(`/api/v1/mesh/incidents/${incidentId}/monitor`, { method: "POST" }); }
+  meshReportPdf(): Promise<Blob> { return this.client.request("/api/v1/mesh/report?format=pdf", { headers: { Accept: "application/pdf" } }, "blob"); }
   meshApprove(incidentId: string, artifactSha256: string): Promise<MeshIncident> {
     return this.client.request(`/api/v1/mesh/incidents/${incidentId}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ artifact_sha256: artifactSha256 }) });
   }

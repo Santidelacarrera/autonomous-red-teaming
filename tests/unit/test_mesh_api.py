@@ -115,3 +115,36 @@ async def test_reject_closes_without_applying(tmp_path: Path) -> None:
     tls = _by_rule(client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET}).json())["LAB-TLS"]
     done = client.post(f"/api/v1/mesh/incidents/{tls['incident_id']}/reject", headers=OPERATOR)
     assert done.status_code == 200 and done.json()["state"] == "CLOSED" and done.json()["execution"] is None
+
+
+async def test_monitor_and_state_errors_are_409_not_500(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    by_rule = _by_rule(client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET}).json())
+    verified = by_rule["LAB-PUBLIC"]
+    assert verified["state"] == "VERIFIED"
+    tick = client.post(f"/api/v1/mesh/incidents/{verified['incident_id']}/monitor", headers=OPERATOR)
+    assert tick.status_code == 200 and tick.json()["state"] == "VERIFIED"  # still inside the window
+    again = client.post(f"/api/v1/mesh/incidents/{verified['incident_id']}/reject", headers=OPERATOR)
+    assert again.status_code == 409 and again.json()["error"]["code"] == "INCIDENT_STATE"
+    approve = client.post(
+        f"/api/v1/mesh/incidents/{verified['incident_id']}/approve", headers=OPERATOR,
+        json={"artifact_sha256": verified["artifact"]["sha256"]},
+    )
+    assert approve.status_code == 409 and approve.json()["error"]["code"] == "INCIDENT_STATE"
+    assert client.post(f"/api/v1/mesh/incidents/{verified['incident_id']}/monitor", headers=VIEWER).status_code == 403
+
+
+async def test_report_json_and_pdf_are_tenant_scoped_and_labelled(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET})
+    report = client.get("/api/v1/mesh/report", headers=VIEWER)
+    body = report.json()
+    assert report.status_code == 200 and body["summary"]["incidents"] == 3
+    assert body["summary"]["executed"] == 1 and body["summary"]["approved_by_human"] == 0
+    assert client.get("/api/v1/mesh/report", headers=OTHER_TENANT).json()["summary"]["incidents"] == 0
+    pdf = client.get("/api/v1/mesh/report?format=pdf", headers=VIEWER)
+    assert pdf.status_code == 200 and pdf.headers["content-type"] == "application/pdf"
+    assert pdf.content.startswith(b"%PDF-1.4") and pdf.content.rstrip().endswith(b"%%EOF")
+    assert b"JavaScript" not in pdf.content and b"/URI" not in pdf.content
+    assert client.get("/api/v1/mesh/report?format=xml", headers=VIEWER).status_code == 422
+    assert client.get("/api/v1/mesh/report").status_code == 401
