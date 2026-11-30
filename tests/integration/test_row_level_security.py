@@ -22,6 +22,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 
+from art_sim.adapters import postgres_store
 from art_sim.adapters.postgres_store import (
     PostgresOperationalStore,
     create_coordinator_pool,
@@ -256,5 +257,30 @@ async def test_coordinator_scope_survives_connection_recycling(lab: Lab) -> None
                 scope = await conn.fetchval("SELECT current_setting('app.scope', true)")
                 assert scope == "coordinator"
                 assert await conn.fetchval("SELECT count(*) FROM simulation_runs") == 2
+    finally:
+        await pool.close()
+
+
+async def test_coordinator_scope_holds_when_a_pooler_drops_startup_parameters(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Supavisor/PgBouncer/RDS Proxy do not forward custom startup parameters (verified against
+    # Supabase): the scope must come from the connect-time SET and the reset query instead.
+    real_create_pool = asyncpg.create_pool
+
+    def without_startup_settings(*args: object, **kwargs: object) -> object:
+        kwargs.pop("server_settings", None)  # what the pooler does
+        return real_create_pool(*args, **kwargs)
+
+    monkeypatch.setattr(postgres_store.asyncpg, "create_pool", without_startup_settings)
+    pool = await create_coordinator_pool(lab.app_dsn, min_size=1, max_size=1)
+    try:
+        for _ in range(3):
+            async with pool.acquire() as conn:
+                assert await conn.fetchval("SELECT current_setting('app.scope', true)") == "coordinator"
+                await conn.execute("SELECT set_config('app.scope','tenant',false)")  # must not leak
+        async with pool.acquire() as conn:
+            assert await conn.fetchval("SELECT count(*) FROM simulation_runs") == 2
+        await PostgresOperationalStore(pool).health_check()
     finally:
         await pool.close()

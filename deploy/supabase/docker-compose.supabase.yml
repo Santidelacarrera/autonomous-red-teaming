@@ -1,0 +1,13 @@
+# Managed PostgreSQL on Supabase for the API, layered on docker-compose.prod.yml (+ the OIDC
+# rehearsal override). The DSN secret points at the Supavisor *session* pooler (IPv4) as the
+# unprivileged role `artsim_app`, with TLS verified against Supabase's root CA:
+#   postgresql://artsim_app.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=verify-full&sslrootcert=/run/db-ca/prod-ca-2021.crt
+# See deploy/supabase/README.md. Used by: ART_REHEARSAL_EXTERNAL_DSN_FILE=... deploy/dev-idp/rehearse.sh
+services:
+  api:
+    environment:
+      # Free-tier Supavisor session pools are small (shared by every client of the project).
+      ART_DATABASE_POOL_MIN: "1"
+      ART_DATABASE_POOL_MAX: "8"
+    volumes:
+      - ./deploy/supabase/prod-ca-2021.crt:/run/db-ca/prod-ca-2021.crt:ro

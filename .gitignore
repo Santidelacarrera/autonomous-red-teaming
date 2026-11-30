@@ -17,3 +17,4 @@ out/
 
 deploy/dev-idp/certs/
 deploy/dev-idp/.rehearsal/
+deploy/supabase/.secrets/

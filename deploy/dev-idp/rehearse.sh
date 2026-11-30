@@ -2,6 +2,8 @@
 # Go-live rehearsal: production stack + real OIDC issuer (Keycloak) -> /readiness "ready", then
 # real tokens end to end (no token = 401, operator token = 200, tenant isolation). Everything is
 # throw-away (own compose project, own secrets dir, volumes removed). KEEP=1 leaves it running.
+# ART_REHEARSAL_EXTERNAL_DSN_FILE=<file holding the app-role DSN> rehearses against a managed
+# PostgreSQL already migrated and provisioned (e.g. Supabase, deploy/supabase/README.md) instead.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 DIR=deploy/dev-idp/.rehearsal
@@ -18,6 +20,13 @@ export ART_APP_DB_PASSWORD="$(openssl rand -hex 24)"
 openssl rand -hex 32 > "$DIR/secrets/ART_SIM_APPROVAL_SECRET"
 printf 'postgresql://artsim:artsim@postgres:5432/artsim' > "$DIR/secrets/ART_DATABASE_MIGRATION_DSN"
 printf 'postgresql://artsim_app:%s@postgres:5432/artsim' "$ART_APP_DB_PASSWORD" > "$DIR/secrets/ART_DATABASE_DSN"
+SERVICES=(api keycloak)
+if [ -n "${ART_REHEARSAL_EXTERNAL_DSN_FILE:-}" ]; then
+  cp "$ART_REHEARSAL_EXTERNAL_DSN_FILE" "$DIR/secrets/ART_DATABASE_DSN"
+  rm -f "$DIR/secrets/ART_DATABASE_MIGRATION_DSN"   # the managed database is migrated by its owner
+  COMPOSE+=(-f deploy/supabase/docker-compose.supabase.yml)
+  SERVICES=(--no-deps api keycloak redis otel-collector)
+fi
 printf 'redis://redis:6379/1' > "$DIR/secrets/ART_BROKER_CREDENTIAL"
 
 cleanup() {
@@ -25,7 +34,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-"${COMPOSE[@]}" up -d --build api keycloak
+"${COMPOSE[@]}" up -d --build "${SERVICES[@]}"
 
 ready=""
 for _ in $(seq 1 100); do
@@ -54,10 +63,14 @@ check "acme operator lists its runs"      "$(status -H "Authorization: Bearer $A
 check "acme reads its inventory"          "$(status -H "Authorization: Bearer $ACME" "$API/inventory")" 200
 check "globex operator lists its runs"    "$(status -H "Authorization: Bearer $GLOBEX" "$API/simulations")" 200
 VIEWER="$(token acme vera dev-only-vera-pw)"
-ASSET='{"assets":[{"name":"rehearsal-web","asset_type":"compute","environment":"production","provider":"aws"}]}'
+ASSET_ID="$(python -c 'import uuid; print(uuid.uuid4())')"
+ASSET='{"assets":[{"asset_id":"'"$ASSET_ID"'","name":"rehearsal-web","asset_type":"compute","environment":"production","provider":"aws"}]}'
+assets() { curl -s -H "Authorization: Bearer $1" "$API/inventory" | python -c 'import json,sys; print(json.load(sys.stdin)["assets"])'; }
+ACME_BEFORE="$(assets "$ACME")"; GLOBEX_BEFORE="$(assets "$GLOBEX")"
 check "acme viewer cannot import"         "$(status -X POST -H "Authorization: Bearer $VIEWER" -H 'Content-Type: application/json' -d "$ASSET" "$API/inventory/import")" 403
 check "acme operator imports an asset"    "$(status -X POST -H "Authorization: Bearer $ACME" -H 'Content-Type: application/json' -d "$ASSET" "$API/inventory/import")" 201
-assets() { curl -s -H "Authorization: Bearer $1" "$API/inventory" | python -c 'import json,sys; print(json.load(sys.stdin)["assets"])'; }
-check "acme sees its asset"               "$(assets "$ACME")" 1
-check "globex cannot see acme's asset"    "$(assets "$GLOBEX")" 0
+check "acme sees its asset"               "$(assets "$ACME")" "$((ACME_BEFORE + 1))"
+check "globex cannot see acme's asset"    "$(assets "$GLOBEX")" "$GLOBEX_BEFORE"
+check "globex cannot delete acme's asset" "$(status -X DELETE -H "Authorization: Bearer $GLOBEX" "$API/inventory/assets/$ASSET_ID")" 404
+check "acme removes the rehearsal asset"  "$(status -X DELETE -H "Authorization: Bearer $ACME" "$API/inventory/assets/$ASSET_ID")" 204
 [ "$fail" = 0 ] && echo "PASS: production stack is ready against a real OIDC issuer" || exit 1

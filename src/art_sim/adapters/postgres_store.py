@@ -76,20 +76,33 @@ CREATE TABLE IF NOT EXISTS simulation_reviews (
 """
 
 # Row-level security (migration 0003) hides every row from a connection that does not declare a
-# scope. The trusted coordinator declares it in the connection *startup packet*: unlike a
-# session-level ``SET`` it survives the ``RESET ALL`` asyncpg issues when a pooled connection is
-# recycled, and it costs no extra round trip. See docs/operational-store.md.
+# scope. The trusted coordinator declares it in the connection *startup packet* and, because
+# poolers (Supavisor, PgBouncer, RDS Proxy) drop custom startup parameters, also with a session
+# ``SET`` on connect and inside the reset query asyncpg already runs on release (after its
+# ``RESET ALL``), so it costs no extra round trip. See docs/operational-store.md.
 COORDINATOR_SERVER_SETTINGS: dict[str, str] = {"app.scope": "coordinator"}
+_DECLARE_SCOPE = "SET app.scope = 'coordinator';"
+
+
+async def _declare_scope(conn: asyncpg.Connection) -> None:
+    await conn.execute(_DECLARE_SCOPE)
+
+
+async def _reset_keeping_scope(conn: asyncpg.Connection) -> None:
+    # The pool has already rolled back any open transaction; this is asyncpg's own reset + the scope.
+    await conn.execute(f"{conn.get_reset_query()}\n{_DECLARE_SCOPE}")
 
 
 async def create_coordinator_pool(dsn: str, *, min_size: int = 2, max_size: int = 20) -> asyncpg.Pool:
     """Create an asyncpg pool whose connections carry the coordinator scope.
 
-    Every pool handed to :class:`PostgresOperationalStore` must come from here (or pass the same
-    ``server_settings``): with row-level security on, a pool without the scope sees zero rows.
+    Every pool handed to :class:`PostgresOperationalStore` must come from here: with row-level
+    security on, a pool without the scope sees zero rows (and every health check fails closed).
+    Behind a pooler use *session* mode: transaction pooling cannot keep session state.
     """
     pool = await asyncpg.create_pool(
-        dsn, min_size=min_size, max_size=max_size, server_settings=COORDINATOR_SERVER_SETTINGS
+        dsn, min_size=min_size, max_size=max_size, server_settings=COORDINATOR_SERVER_SETTINGS,
+        init=_declare_scope, reset=_reset_keeping_scope,
     )
     if pool is None:  # pragma: no cover - defensive
         raise ConfigurationError("Unable to create a PostgreSQL connection pool")

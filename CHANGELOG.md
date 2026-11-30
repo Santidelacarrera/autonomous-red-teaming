@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- **Managed PostgreSQL on Supabase** (`deploy/supabase/`: provisioning SQL, compose override, pinned root CA,
+  runbook). Verified with the production API through the Supavisor session pooler.
 - **Go-live rehearsal** (`deploy/dev-idp/rehearse.sh` + `docker-compose.rehearsal.yml`): the production compose
   stack against a real OIDC issuer (disposable Keycloak over verified TLS); asserts `/readiness` fully ready and
   real-token authn/authz and tenant isolation end to end, then tears everything down.
@@ -70,6 +72,11 @@ All notable changes to this project are documented here. The format is based on
 - **Priorities page** in the console (ranked table, per-finding explanation, feed-freshness banner,
   unknowns shown as unknown). The asset-count entitlement (`require_asset_count`) is now enforced on
   import and the `assets_monitored` gauge is measured.
+
+### Fixed
+- The coordinator pool now also declares `app.scope` with a session `SET` on connect and in asyncpg's
+  release reset query: poolers (Supavisor, PgBouncer, RDS Proxy) drop custom startup parameters, which left
+  the store seeing no rows behind them (it failed closed). Requires asyncpg >= 0.31.
 
 ### Security
 - **The Helm chart could not start the API (found by comparing it with the application, not by linting).**
