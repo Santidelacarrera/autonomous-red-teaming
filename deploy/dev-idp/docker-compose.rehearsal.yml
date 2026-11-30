@@ -1,0 +1,34 @@
+# Go-live rehearsal: the production stack (docker-compose.prod.yml) wired to a REAL OIDC issuer
+# (disposable Keycloak over verified TLS) instead of the placeholder, so /readiness can reach
+# "ready" and real tokens flow end to end. Throw-away secrets, self-signed CA, start-dev Keycloak:
+# verification only, never exposed. Run it with deploy/dev-idp/rehearse.sh (paths below are
+# relative to the repository root, the compose project directory).
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    command: ["start-dev", "--import-realm", "--hostname=https://keycloak:8443", "--https-port=8443", "--http-enabled=false",
+              "--https-certificate-file=/certs/cert.pem", "--https-certificate-key-file=/certs/key.pem"]
+    ports:
+      - "127.0.0.1:${ART_REHEARSAL_IDP_PORT:-8444}:8443"
+    volumes:
+      - ./deploy/dev-idp/realm-art.json:/opt/keycloak/data/import/realm-art.json:ro
+      - ./deploy/dev-idp/.rehearsal/certs:/certs:ro
+    security_opt:
+      - no-new-privileges:true
+
+  api:
+    depends_on:
+      keycloak:
+        condition: service_started
+    environment:
+      ART_OIDC_ISSUER: "https://keycloak:8443/realms/art"
+      ART_OIDC_JWKS_URL: "https://keycloak:8443/realms/art/protocol/openid-connect/certs"
+      # Trust only the rehearsal CA (the provider builds its HTTP client from the standard env).
+      SSL_CERT_FILE: "/run/idp-ca/cert.pem"
+    volumes:
+      - ./deploy/dev-idp/.rehearsal/secrets:/run/secrets:ro
+      - ./deploy/dev-idp/.rehearsal/certs/cert.pem:/run/idp-ca/cert.pem:ro
+
+  migrate:
+    volumes:
+      - ./deploy/dev-idp/.rehearsal/secrets:/run/secrets:ro

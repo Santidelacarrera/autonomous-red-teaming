@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- **Go-live rehearsal** (`deploy/dev-idp/rehearse.sh` + `docker-compose.rehearsal.yml`): the production compose
+  stack against a real OIDC issuer (disposable Keycloak over verified TLS); asserts `/readiness` fully ready and
+  real-token authn/authz and tenant isolation end to end, then tears everything down.
 - **Autonomous Mesh Defense core** (`art_sim.mesh`, [docs/mesh-defense.md](docs/mesh-defense.md)): deny-by-default
   Policy & Approval Engine (`ALLOW_AUTOMATIC` / `REQUIRE_HUMAN_APPROVAL` / `DENY` / `INSUFFICIENT_CONTEXT`,
   automatic only for validated, reversible, LOW-risk, allow-listed changes), hash-bound patch artifacts,

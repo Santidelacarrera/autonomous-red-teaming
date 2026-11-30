@@ -16,3 +16,4 @@ evidence/
 out/
 
 deploy/dev-idp/certs/
+deploy/dev-idp/.rehearsal/
