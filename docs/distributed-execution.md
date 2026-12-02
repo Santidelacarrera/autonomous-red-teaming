@@ -1,7 +1,9 @@
 # Distributed production execution
 
-Phase 12 defines a provider-neutral distributed execution boundary without claiming that
-a broker or multi-node worker deployment exists in this repository.
+Phase 12 defines a provider-neutral distributed execution boundary. The shipped production
+pairing is Redis Streams plus the worker entrypoint `python -m art_sim.worker.serve`
+(`art_sim/worker/serve.py`), deployed by the Helm chart as the `<release>-worker` Deployment
+(`worker.enabled`, default `true`).
 
 ```text
 FastAPI -> application service -> SimulationDispatcher
@@ -18,14 +20,21 @@ FastAPI -> application service -> SimulationDispatcher
 ```
 
 `BrokerSimulationDispatcher` publishes a strict `SimulationJobV1` through an injected
-`BrokerTransport`. The adapter can be implemented for Redis Streams, RabbitMQ, Kafka,
-SQS, or another broker without changing application or domain code. The repository does
-not connect to any of them.
+`BrokerTransport`. The shipped adapter is Redis Streams
+(`art_sim.adapters.redis_streams_broker`, keys namespaced by `ART_BROKER_QUEUE`); another
+broker can be added behind the same ports without changing application or domain code.
+The production consumer is `python -m art_sim.worker.serve`; without it approved runs are
+accepted but never executed.
 
-An external worker receives the serialized job, validates it, and invokes
-`SimulationWorker.run_serialized()` or `run_job()`. `BrokerJobConsumer` and
-`BrokerJobDelivery` define receive, acknowledge, retry, and dead-letter settlement.
-Deployments own the concrete consumer loop, connection lifecycle, and broker security.
+The worker receives the serialized job, validates it, and invokes
+`SimulationWorker.run_serialized()`. `BrokerJobConsumer` and `BrokerJobDelivery` define
+receive, acknowledge, retry, and dead-letter settlement. `art_sim.worker.serve` runs one job
+at a time per process (scale with replicas): terminal, NOT_CLAIMED and INVALID_JOB results are
+acknowledged; any failure (store or broker outage, unexpected error) is left pending for
+redelivery and dead-lettered after `ART_BROKER_MAX_DELIVERY_ATTEMPTS`. The lease is shorter
+than the broker visibility timeout, so a redelivered job always finds the dead owner's lease
+expired. LangGraph checkpoints are node-local SQLite (`ART_WORKER_CHECKPOINT_DB`): a run
+resumed on another node restarts from its deterministic beginning.
 
 ## Delivery and ownership
 

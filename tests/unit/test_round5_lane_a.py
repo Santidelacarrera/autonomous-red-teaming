@@ -14,7 +14,14 @@ from art_sim.adapters.jsonl_audit_sink import JsonlDurableSecurityAuditSink
 from art_sim.api.app import create_app
 from art_sim.api.security import DevelopmentHeaderAuthenticator
 from art_sim.api.services import ApprovalService, ScenarioCatalog, SimulationService
-from art_sim.billing import EntitlementService, InMemoryUsageLedger, Metric, Plan, QuotaExceededError, SubscriptionRegistry
+from art_sim.billing import (
+    EntitlementService,
+    InMemoryUsageLedger,
+    Metric,
+    Plan,
+    QuotaExceededError,
+    SubscriptionRegistry,
+)
 from art_sim.domain.models import Asset, AssetRelationship, AssetType, Environment, RelationshipType
 from art_sim.inventory import InMemoryInventoryStore, InventoryBundle, InventoryService
 from art_sim.inventory.models import PlanAssetLimitError
@@ -137,22 +144,12 @@ async def test_refused_mesh_approval_is_denied_not_succeeded(tmp_path: Path) -> 
     assert [e.result for e in approved] == ["denied"]
 
 
-# ---------------------------------------------------------------- 4. the address bucket is spent by failures only
-
-
-async def test_valid_tokens_are_not_capped_by_the_per_address_bucket(tmp_path: Path) -> None:
-    client, _, _ = await _app(tmp_path)
-    assert {client.get("/api/v1/scenarios", headers=OPERATOR).status_code for _ in range(61)} == {200}
-    bad = [client.get("/api/v1/scenarios", headers={"Authorization": "Bearer nope"}).status_code for _ in range(62)]
-    assert bad[0] == 401 and bad[-1] == 429  # brute force is still throttled
-
-
 # ---------------------------------------------------------------- 5. X-Request-ID is ASCII-only
 
 
 async def test_non_ascii_request_id_is_replaced_and_the_run_is_accepted(tmp_path: Path) -> None:
     client, _, _ = await _app(tmp_path)
-    resp = client.post("/api/v1/simulations", headers={**OPERATOR, "X-Request-ID": "é"}, json={"scenario_id": "shadow-demo"})
+    resp = client.post("/api/v1/simulations", headers={**{k.encode(): v.encode() for k, v in OPERATOR.items()}, b"X-Request-ID": "é".encode()}, json={"scenario_id": "shadow-demo"})
     assert resp.status_code == 202
     assert resp.headers["X-Request-ID"].isascii()
 

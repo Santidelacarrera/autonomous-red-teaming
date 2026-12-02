@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import itertools
 from uuid import UUID
 
 from art_sim.attack.simulated_graph import SimulatedAttackGraph
-from art_sim.domain.models import Asset, AssetRelationship, AssetType, Criticality, Environment, RelationshipType
+from art_sim.domain.models import (
+    Asset,
+    AssetRelationship,
+    AssetType,
+    Criticality,
+    Environment,
+    RelationshipType,
+)
 from art_sim.remediation.models import NormalizedRemediation, RemediationAction, VerificationStatus
 from art_sim.remediation.verification import RemediationVerifier
 
@@ -37,7 +45,7 @@ def _chain_graph(lengths: tuple[int, ...]) -> tuple[SimulatedAttackGraph, UUID, 
         nodes = [source, *middle, jewel]
         relations.extend(
             AssetRelationship(source_asset_id=a.asset_id, target_asset_id=b.asset_id, relationship_type=NET)
-            for a, b in zip(nodes, nodes[1:], strict=False)
+            for a, b in itertools.pairwise(nodes)
         )
         if chain == 0:
             first_hop = nodes[1].asset_id

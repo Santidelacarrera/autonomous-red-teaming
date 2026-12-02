@@ -276,8 +276,14 @@ async def test_waiting_run_survives_restart_without_losing_its_review_window_anc
 # --------------------------------------------------------------- untrusted checkpoints
 
 
-async def test_wiped_langgraph_checkpoint_after_approval_fails_closed(tmp_path: Path) -> None:
-    """If the signed approval state is gone, the worker must not re-derive an approval."""
+async def test_wiped_langgraph_checkpoint_after_approval_rebuilds_from_the_recorded_decision(
+    tmp_path: Path,
+) -> None:
+    """Checkpoints are pod-local: the store's compare-and-set decision (never the worker) is the authority.
+
+    The approval record is re-derived only from what ``decide`` persisted (actor + reason), so a
+    wiped checkpoint recovers the approved run on any pod instead of losing it.
+    """
     database = tmp_path / "wiped.sqlite3"
     scenario = shadow_demo_scenario()
     store = SqliteOperationalStore(database)
@@ -301,10 +307,10 @@ async def test_wiped_langgraph_checkpoint_after_approval_fails_closed(tmp_path: 
         worker = _worker(store, scenario, DurableSimulationWorkflow(saver, SECRET), "two")
         outcome = await worker.run(run.run_id)
 
-    assert outcome is not WorkerRunResult.SUCCEEDED
-    assert (await store.get_run(run.run_id)).status is not SimulationRunStatus.SUCCEEDED
-    with pytest.raises(OperationalStoreError):
-        await store.get_result(run.run_id)  # nothing was published on an unverifiable decision
+    assert outcome is WorkerRunResult.SUCCEEDED
+    assert (await store.get_run(run.run_id)).status is SimulationRunStatus.SUCCEEDED
+    approval = (await store.get_result(run.run_id)).approval
+    assert approval is not None and approval.operator == "approver"
 
 
 async def test_resuming_with_a_different_signing_secret_fails_closed(tmp_path: Path) -> None:

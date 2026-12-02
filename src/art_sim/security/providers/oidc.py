@@ -11,7 +11,7 @@ from typing import Any, ClassVar
 
 import httpx
 import jwt
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 from tenacity import (
     AsyncRetrying,
     retry_if_exception_type,
@@ -34,6 +34,10 @@ from art_sim.security.identity import (
     IdentityProviderCapability,
 )
 from art_sim.security.permissions import permissions_for_roles
+
+# After a failed JWKS fetch cycle, callers already queued on the lock fail fast instead of each
+# repeating a full retry cycle (N x 15 s hangs). Expired keys are never served meanwhile.
+_FAILED_REFRESH_BACKOFF_SECONDS = 5.0
 
 
 class OidcSettings(BaseModel):
@@ -64,11 +68,12 @@ class OidcSettings(BaseModel):
 
     @field_validator("issuer", "jwks_url")
     @classmethod
-    def require_https(cls, value: str) -> str:
+    def require_https(cls, value: str, info: ValidationInfo) -> str:
         """Prevent insecure metadata or key retrieval."""
         if not value.startswith("https://"):
             raise ValueError("OIDC endpoints must use HTTPS")
-        return value.rstrip("/")
+        # The issuer is compared exactly against the token's ``iss`` (Auth0 issues a trailing "/").
+        return value if info.field_name == "issuer" else value.rstrip("/")
 
     @field_validator("algorithms")
     @classmethod
@@ -109,6 +114,7 @@ class OidcIdentityProvider:
         self._keys: dict[str, dict[str, Any]] = {}
         self._cache_deadline = 0.0
         self._last_forced = float("-inf")  # monotonic time of the latest unknown-kid forced fetch
+        self._failed_until = 0.0  # a failed fetch cycle makes callers queued on the lock fail fast
         self._lock = asyncio.Lock()
 
     @property
@@ -189,6 +195,8 @@ class OidcIdentityProvider:
             # callers collapse into one fetch. An empty cache is never throttled here.
             if force and self._keys and now - self._last_forced < self._settings.jwks_min_refresh_seconds:
                 return
+            if now < self._failed_until:
+                raise DependencyUnavailableError("Identity provider is unavailable")
             if force:
                 self._last_forced = now
             try:
@@ -215,6 +223,7 @@ class OidcIdentityProvider:
                 self._keys = parsed
                 self._cache_deadline = monotonic() + self._settings.jwks_cache_seconds
             except (httpx.HTTPError, TypeError, ValueError) as error:
+                self._failed_until = monotonic() + _FAILED_REFRESH_BACKOFF_SECONDS
                 raise DependencyUnavailableError("Identity provider is unavailable") from error
 
     async def _fetch_jwks(self) -> dict[str, Any]:

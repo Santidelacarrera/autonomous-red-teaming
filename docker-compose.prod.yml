@@ -31,7 +31,7 @@ services:
         condition: service_started
       otel-collector:
         condition: service_started
-    environment:
+    environment: &art-env
       ART_ENV: production
       ART_AUTH_MODE: oidc
       ART_OIDC_ISSUER: "https://identity.example.com"
@@ -89,6 +89,38 @@ services:
       # Docker seeds it from the image's /app/var, which is owned by the non-root app user.
       - app-var:/app/var
       - intel-data:/app/var/intel:ro
+    restart: unless-stopped
+
+  worker:
+    # Consumes the Redis Streams queue and executes approved runs (without it a run is accepted but never runs).
+    image: art-sim:local
+    command: ["python", "-m", "art_sim.worker.serve"]
+    depends_on:
+      db-roles:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+      otel-collector:
+        condition: service_started
+    environment:
+      <<: *art-env
+      # One writer per audit file: the worker never shares the API's chain.
+      ART_AUDIT_PATH: "/app/var/audit/worker.jsonl"
+      ART_WORKER_CHECKPOINT_DB: "/app/var/worker/checkpoints.sqlite3"
+    healthcheck:
+      disable: true  # the image HEALTHCHECK polls the API port; the worker serves no HTTP
+    stop_grace_period: 45s
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 512m
+    volumes:
+      - ./deploy/secrets:/run/secrets:ro
+      - app-var:/app/var
     restart: unless-stopped
 
   intel-fetch:

@@ -118,7 +118,7 @@ def _cluster_sorted_before_real_path() -> ExposureGraph:
 
 def test_exhausted_budget_with_no_routes_is_unknown_exposure_not_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
     g = _cluster_sorted_before_real_path()
-    real = choke_points_module.enumerate_routes
+    from art_sim.exposure.paths import enumerate_routes as real
     monkeypatch.setattr(choke_points_module, "enumerate_routes", lambda graph, **kw: real(graph, max_steps=1_000, **kw))
     report = ChokePointEngine().analyse(g)
     assert report.routes_total == 0 and report.routes_truncated

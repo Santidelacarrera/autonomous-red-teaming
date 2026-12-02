@@ -6,6 +6,60 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Round 6 (2026-12-02)
+- **Worker recovery**: an approved run whose pod-local LangGraph checkpoint is gone (pod restart, other replica) is
+  rebuilt from the decision already recorded by the store's compare-and-set instead of failing
+  `APPROVAL_STATE_INVALID`; checkpoints are deleted once a run is final (the 128Mi `emptyDir` no longer fills up).
+  On the last delivery the worker ends the run FAILED (`MAX_DELIVERY_ATTEMPTS`) before dead-lettering, instead of
+  leaving it RUNNING forever. A lease lost after a successful claim is `LEASE_LOST` (retried, never acknowledged).
+  The recovery-attempt budget restarts after the approval wait (`attempt_base`), so an approved run is not failed
+  `MAX_ATTEMPTS_EXCEEDED` before it runs; fencing tokens and message ids stay monotonic.
+- **Broker**: `ART_BROKER_QUEUE` now namespaces the Redis streams on both the API publisher and the worker (before,
+  every environment sharing one Redis used `art-sim:*` and consumed the others' jobs). A queue name outside
+  `[A-Za-z0-9_:.-]{1,64}` is refused at startup.
+- **API**: `/readiness` is cached for 5 s with one in-flight probe (and returns 404 at the Caddy edge); the
+  per-address authentication bucket is spent only by failed/revoked tokens (valid users behind one NAT no longer
+  lock each other out; `peek` added to the in-memory and Redis limiters); a 429 flood writes at most one audit
+  event per bucket and window; MFA refusals return `403 MFA_REQUIRED`.
+- **OIDC**: the configured issuer keeps its trailing slash (Auth0-style `iss` values authenticated as 401 before);
+  a failed JWKS refresh is remembered for 5 s so queued requests fail fast instead of each retrying for ~15 s.
+- **Inventory/exposure**: organizations above 1,000 assets / 5,000 relationships no longer get a 500 on
+  `/inventory/exposure` and `/inventory/priorities`; exposure uses one multi-source BFS and Dijkstra instead of one
+  per entry×target pair, critical paths are skipped above the work budget, and the budget counts V×(V+E).
+- **Console**: `MFA_REQUIRED` and other curated 403 codes are shown; approve buttons note when step-up sign-in is
+  needed. **Deploy/docs**: worker `terminationGracePeriodSeconds: 45`, compose worker healthcheck disabled (no
+  HTTP port); `docs/deployment.md`, `docs/worker.md`, `docs/distributed-execution.md` and README describe the real
+  entry points (`python -m art_sim.worker.serve`) instead of claiming no broker exists.
+
+### Round 5 (2026-12-02)
+- **Worker (new)**: `python -m art_sim.worker.serve` is the production consumer for the Redis Streams queue (before
+  it, an approved run was accepted but never executed). One job per process; failures stay pending for redelivery
+  and dead-letter after `ART_BROKER_MAX_DELIVERY_ATTEMPTS`; the lease is shorter than the visibility timeout so a
+  redelivery always reclaims a dead owner's lease. A store/broker outage during a run is re-raised (run stays
+  RUNNING, lease expires) instead of being recorded as a failure, and a redelivered attempt-N job may reclaim the
+  expired lease (the store refused it before).
+- **Helm**: new `<release>-worker` Deployment (`worker.enabled`, default `true`) with its own NetworkPolicy and
+  selector labels; `extraEnv` and `serviceAccount.annotations` (IRSA); the image now defaults to
+  `ghcr.io/santidelacarrera/autonomous-red-teaming` and **requires** `image.digest` or `image.tag` (no guessed
+  tag); API egress allows the collector health port 13133. The runtime image now carries the `aws` (boto3) and
+  `vault` (hvac) secret-provider extras.
+- **Billing**: the plan asset cap is re-enforced inside the inventory write (advisory lock per organization), so
+  concurrent imports cannot overshoot it; an over-quota organization is refused BEFORE the exposure analysis runs,
+  and the analysis is metered once per billing period (a replay of an already charged analysis stays free).
+- **Idempotency**: concurrent creates with the same `Idempotency-Key` are serialized with an advisory lock (the
+  loser replays the winner's run instead of racing the insert).
+- **Approvals**: retrying a decision whose dispatch failed (broker outage) re-dispatches the run instead of a 409
+  that never clears (same actor and reason only); a mesh approval refused by the orchestrator (wrong artifact
+  hash) is audited as denied, not succeeded.
+- **API**: `X-Request-ID` must be ASCII; worker correlation ids are validated.
+- **Exposure/remediation**: a route search that exhausts its step budget before finding any route reports exposure
+  as unknown (`skipped: ["routes"]`) instead of "no route"; remediation verification follows paths up to 32 hops
+  and never reports VERIFIED while a longer bypass still reaches the crown jewel.
+- **Audit sink**: tenant-filtered reads scan the log backwards in blocks (bounded to the last 64 MiB) instead of
+  loading the whole file.
+- **Console**: the Risk tab is hidden (and not fetched) without `risk:read`; reject is enabled whenever a reason is
+  given (approval still requires the recommended pre-approval); curated API error messages and codes are shown.
+
 ### Round 4 (2026-12-02)
 - **Approvals**: a reviewer can now reject a run whose automated pre-approval is BLOCKED or whose review package is
   not ready (only approval is gated); the rejection and reason are recorded.

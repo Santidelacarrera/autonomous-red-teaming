@@ -110,6 +110,15 @@ describe("SimulationDetailPage durable lifecycle", () => {
     view.unmount();
   });
 
+  it("notes that step-up sign-in is required but keeps the approve button", async () => {
+    const api = apiFor(run("waiting_approval", { review_ready: true }));
+    render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove stepUpRequired onBack={vi.fn()} />);
+    await screen.findByText(baseRun.run_id);
+    fireEvent.click(screen.getByRole("tab", { name: "Approval" }));
+    expect(await screen.findByText(/requires step-up sign-in \(MFA\)/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve simulated workflow" })).toBeInTheDocument();
+  });
+
   it("shows approval controls only for a waiting authorized operator", async () => {
     const api = apiFor(run("waiting_approval", { review_ready: true }));
     render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove onBack={vi.fn()} />);

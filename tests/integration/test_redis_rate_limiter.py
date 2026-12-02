@@ -83,3 +83,11 @@ async def test_backend_errors_map_to_dependency_unavailable() -> None:
     with pytest.raises(DependencyUnavailableError):
         await adapter.health_check()
     await adapter.close()
+
+
+async def test_peek_reports_capacity_without_recording(limiter: RedisRateLimiter) -> None:
+    policy = RateLimitPolicy("peek", requests=2, window_seconds=60)
+    assert all([(await limiter.peek("10.0.0.1", policy)).allowed for _ in range(5)])  # peeks never spend capacity
+    assert [(await limiter.consume("10.0.0.1", policy)).allowed for _ in range(2)] == [True, True]
+    exhausted = await limiter.peek("10.0.0.1", policy)
+    assert exhausted.allowed is False and exhausted.retry_after_seconds >= 1

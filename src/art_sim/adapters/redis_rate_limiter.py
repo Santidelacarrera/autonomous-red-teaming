@@ -26,7 +26,7 @@ from art_sim.security.rate_limit import RateLimitDecision, RateLimiterScope, Rat
 _DEFAULT_TIMEOUT_SECONDS = 5.0
 _HEALTH_CHECK_INTERVAL_SECONDS = 30
 
-# Atomic sliding-window log. KEYS[1]=bucket; ARGV: now_ms, window_ms, limit, member.
+# Atomic sliding-window log. KEYS[1]=bucket; ARGV: now_ms, window_ms, limit, member, record (1/0).
 # Expired entries are trimmed, the current count is read, and admission + insertion happen
 # in the same server-side call so concurrent replicas cannot exceed the limit.
 _SLIDING_WINDOW_LUA = """
@@ -35,11 +35,14 @@ local now = tonumber(ARGV[1])
 local window = tonumber(ARGV[2])
 local limit = tonumber(ARGV[3])
 local member = ARGV[4]
+local record = ARGV[5] == '1'
 redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
 local count = redis.call('ZCARD', key)
 if count < limit then
-  redis.call('ZADD', key, now, member)
-  redis.call('PEXPIRE', key, window)
+  if record then
+    redis.call('ZADD', key, now, member)
+    redis.call('PEXPIRE', key, window)
+  end
   return {1, 0}
 end
 local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
@@ -90,6 +93,13 @@ class RedisRateLimiter:
 
     async def consume(self, key: str, policy: RateLimitPolicy) -> RateLimitDecision:
         """Atomically admit or reject one request against the shared sliding window."""
+        return await self._decide(key, policy, record=True)
+
+    async def peek(self, key: str, policy: RateLimitPolicy) -> RateLimitDecision:
+        """Report whether the bucket has capacity left, without recording a request."""
+        return await self._decide(key, policy, record=False)
+
+    async def _decide(self, key: str, policy: RateLimitPolicy, *, record: bool) -> RateLimitDecision:
         now_ms = int(time.time() * 1000)
         window_ms = policy.window_seconds * 1000
         member = f"{time.monotonic_ns()}-{secrets.token_hex(8)}"
@@ -106,6 +116,7 @@ class RedisRateLimiter:
                 str(window_ms),
                 str(policy.requests),
                 member,
+                "1" if record else "0",
             )
             result = await pending
         except RedisError as error:

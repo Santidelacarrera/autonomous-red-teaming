@@ -7,8 +7,8 @@ import re
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from hashlib import sha256
-from time import perf_counter
-from typing import Any, TypeVar
+from time import monotonic, perf_counter
+from typing import Any, NoReturn, TypeVar, cast
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -62,7 +62,7 @@ from art_sim.mesh.service import (
 from art_sim.mesh.store import MeshStoreError
 from art_sim.observability.telemetry import MetricsRegistry
 from art_sim.platform.config import RuntimeEnvironment
-from art_sim.platform.health import HealthService
+from art_sim.platform.health import HealthService, HealthStatus
 from art_sim.platform.models import SimulationRun, SimulationRunStatus
 from art_sim.platform.sqlite import CrossOrganizationAccessError, OperationalStoreError
 from art_sim.remediation.models import ApprovalDecision, PreApprovalStatus
@@ -77,6 +77,7 @@ from art_sim.security.client_ip import client_address
 from art_sim.security.config import SecuritySettings
 from art_sim.security.permissions import Permission, authorize
 from art_sim.security.rate_limit import (
+    PeekableRateLimiter,
     RateLimiter,
     RateLimiterScope,
     RateLimitPolicy,
@@ -171,6 +172,11 @@ class MeshApproveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     artifact_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+_MFA_REQUIRED = "MFA_REQUIRED"  # HTTPException.detail marker mapped to the MFA_REQUIRED error code
+_READINESS_CACHE_SECONDS = 5.0
+_MAX_AUDITED_DENIALS = 10_000
 
 
 def create_app(
@@ -339,6 +345,8 @@ def create_app(
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
+        if exc.status_code == 403 and exc.detail == _MFA_REQUIRED:
+            return error(request, 403, "MFA_REQUIRED", "Step-up (MFA) authentication is required for this action")
         code = (
             "AUTHENTICATION_REQUIRED"
             if exc.status_code == 401
@@ -388,14 +396,24 @@ def create_app(
             )
         )
 
+    audited_denials: dict[tuple[str, str], int] = {}
+
+    async def deny(request: Request, key: str, policy: RateLimitPolicy, retry_after_seconds: int) -> NoReturn:
+        metrics.increment("rate_limit_exceeded_total")  # every denial is counted ...
+        window = int(monotonic() // policy.window_seconds)
+        if audited_denials.get((policy.name, key)) != window:  # ... but audited once per bucket and window
+            if len(audited_denials) >= _MAX_AUDITED_DENIALS:
+                audited_denials.clear()
+            audited_denials[(policy.name, key)] = window
+            await emit(request, SecurityEventType.RATE_LIMIT_EXCEEDED, "limited")
+        raise HTTPException(status_code=429, headers={"Retry-After": str(retry_after_seconds)})
+
     async def limit(request: Request, key: str, policy: RateLimitPolicy) -> None:
         if not security.rate_limit_enabled:
             return
         decision = await limiter.consume(key, policy)
         if not decision.allowed:
-            metrics.increment("rate_limit_exceeded_total")
-            await emit(request, SecurityEventType.RATE_LIMIT_EXCEEDED, "limited")
-            raise HTTPException(status_code=429, headers={"Retry-After": str(decision.retry_after_seconds)})
+            await deny(request, key, policy, decision.retry_after_seconds)
 
     async def own_run(request: Request, identity: Principal, run_id: UUID) -> SimulationRun:
         """Load a run only inside the caller's organization (complete tenant mediation).
@@ -419,12 +437,25 @@ def create_app(
             security.trusted_proxy_hops,
         )
         network_key = sha256(host.encode("utf-8")).hexdigest()[:24]
+        auth_policy = RateLimitPolicy("authentication", security.auth_requests_per_minute)
+        # The address bucket counts authentication FAILURES only, so valid users behind one NAT cannot
+        # lock each other out. Limiters without ``peek`` keep the old behaviour: every request consumes.
+        counts_failures_only = security.rate_limit_enabled and hasattr(limiter, "peek")
+        if counts_failures_only:
+            gate = await cast(PeekableRateLimiter, limiter).peek(network_key, auth_policy)
+            if not gate.allowed:
+                await deny(request, network_key, auth_policy, gate.retry_after_seconds)
+        else:
+            await limit(request, network_key, auth_policy)
+
+        async def count_failure() -> None:
+            if counts_failures_only:
+                await limiter.consume(network_key, auth_policy)
+
         try:
             identity = await authenticator.authenticate(authorization)
         except (AuthenticationError, PermissionError) as exc:
-            # The per-address bucket is spent only by failures (brute-force throttle); valid traffic is
-            # bounded by the per-user budget below, so a busy user is not capped under that limit.
-            await limit(request, network_key, RateLimitPolicy("authentication", security.auth_requests_per_minute))
+            await count_failure()
             metrics.increment("authentication_failure_total")
             await emit(request, SecurityEventType.AUTHENTICATION_FAILURE, "failed")
             raise HTTPException(status_code=401, detail="Authentication is required") from exc
@@ -435,7 +466,7 @@ def create_app(
             and identity.token_id is not None
             and await token_revocations.is_revoked(identity.token_id)
         ):
-            await limit(request, network_key, RateLimitPolicy("authentication", security.auth_requests_per_minute))
+            await count_failure()
             metrics.increment("authentication_failure_total")
             await emit(request, SecurityEventType.AUTHENTICATION_FAILURE, "failed", identity)
             raise HTTPException(status_code=401, detail="Authentication is required")
@@ -465,9 +496,27 @@ def create_app(
     async def health() -> dict[str, object]:
         return (await health_service.health()).model_dump()
 
+    readiness_state: dict[str, Any] = {"at": float("-inf"), "result": None, "inflight": None}
+
+    async def cached_readiness() -> HealthStatus:
+        """Public, unauthenticated probe: one real computation per window, shared by concurrent callers."""
+        if readiness_state["result"] is not None and monotonic() - readiness_state["at"] < _READINESS_CACHE_SECONDS:
+            return cast(HealthStatus, readiness_state["result"])
+        inflight = readiness_state["inflight"]
+        if inflight is None:
+            inflight = asyncio.ensure_future(health_service.readiness())
+            readiness_state["inflight"] = inflight
+        try:
+            result = cast(HealthStatus, await asyncio.shield(inflight))
+        finally:
+            if inflight.done() and readiness_state["inflight"] is inflight:
+                readiness_state["inflight"] = None
+        readiness_state["result"], readiness_state["at"] = result, monotonic()
+        return result
+
     @app.get("/readiness", tags=["health"])
     async def readiness(response: Response) -> dict[str, object]:
-        result = await health_service.readiness()
+        result = await cached_readiness()
         if result.status != "ok":
             response.status_code = 503
         return result.model_dump()
@@ -649,7 +698,7 @@ def create_app(
             metrics.increment("approval_denied_total")
             metrics.increment("mfa_failure_total")
             await emit(request, SecurityEventType.MFA_FAILURE, "denied", identity, run_id)
-            raise HTTPException(status_code=403, detail="Step-up authentication is required")
+            raise HTTPException(status_code=403, detail=_MFA_REQUIRED)
         await own_run(request, identity, run_id)
         await limit(request, f"{identity.organization_id}:{identity.subject}", RateLimitPolicy("approval", security.approval_requests_per_minute))
         try:
@@ -1027,7 +1076,7 @@ def create_app(
             # Approving a mesh artifact authorises a change to a real asset: same step-up as run approval.
             metrics.increment("mfa_failure_total")
             await emit(request, SecurityEventType.MFA_FAILURE, "denied", identity)
-            raise HTTPException(status_code=403, detail="Step-up authentication is required")
+            raise HTTPException(status_code=403, detail=_MFA_REQUIRED)
         await limit(
             request,
             f"{identity.organization_id}:{identity.subject}",

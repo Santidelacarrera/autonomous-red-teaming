@@ -37,6 +37,7 @@ interface SimulationDetailProps {
   readonly api: SimulationApi;
   readonly runId: string;
   readonly canApprove: boolean;
+  readonly stepUpRequired?: boolean;
   readonly canCancel?: boolean;
   readonly canReadAudit?: boolean;
   readonly canReadRisk?: boolean;
@@ -47,6 +48,7 @@ export function SimulationDetailPage({
   api,
   runId,
   canApprove,
+  stepUpRequired = false,
   canCancel = false,
   canReadAudit = false,
   canReadRisk = true,
@@ -170,7 +172,7 @@ export function SimulationDetailPage({
           : tab === "exposure"
             ? <ExposurePanel key={run.status} api={api} runId={runId} />
           : tab === "approval"
-            ? <Approval api={api} run={run} canApprove={canApprove} error={actionError} onDecision={decide} />
+            ? <Approval api={api} run={run} canApprove={canApprove} stepUpRequired={stepUpRequired} error={actionError} onDecision={decide} />
             : <ResultPanel key={run.status} api={api} runId={runId} section={tab} />}
     </Panel></div>
   </>;
@@ -215,12 +217,14 @@ function Approval({
   api,
   run,
   canApprove,
+  stepUpRequired,
   error,
   onDecision,
 }: {
   readonly api: SimulationApi;
   readonly run: SimulationRun;
   readonly canApprove: boolean;
+  readonly stepUpRequired: boolean;
   readonly error: unknown;
   readonly onDecision: (decision: "approved" | "rejected", reason: string) => Promise<void>;
 }) {
@@ -281,6 +285,7 @@ function Approval({
         <label className="review-reason">Cybersecurity review rationale
           <textarea value={reason} minLength={10} maxLength={512} onChange={(event) => setReason(event.target.value)} placeholder="Explain why this countermeasure should be approved or rejected." />
         </label>
+        {stepUpRequired ? <p className="permission-note">Approval requires step-up sign-in (MFA); your current session did not use it.</p> : null}
         <div className="decision-actions">
           <button className="primary-button" disabled={!approveReady} onClick={() => void submit("approved")}>Approve simulated workflow</button>
           <button className="danger-button" disabled={!rejectReady} onClick={() => void submit("rejected")}>Reject proposal</button>

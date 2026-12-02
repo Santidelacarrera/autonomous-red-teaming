@@ -6,8 +6,10 @@ Built from the same environment variables and secret provider as the API
     python -m art_sim.worker.serve
 
 Settlement contract per delivery: terminal / NOT_CLAIMED / INVALID_JOB results are acknowledged;
-any failure (dependency outage, transient adapter error, unexpected exception) leaves the message
-pending (``retry_later``) until the consumer's max delivery attempts, then dead-letters it. The
+any failure (dependency outage, transient adapter error, unexpected exception) and LEASE_LOST (the
+worker was fenced out after claiming) leave the message pending (``retry_later``) until the
+consumer's max delivery attempts; the run is then failed best-effort (MAX_DELIVERY_ATTEMPTS) and
+the message dead-lettered. The
 operational store (leases + fencing) stays the correctness authority; this loop only activates it.
 """
 
@@ -23,17 +25,22 @@ from collections.abc import Awaitable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
+from art_sim.worker.broker import BrokerSettings
 from art_sim.worker.ports import BrokerJobConsumer, BrokerJobDelivery
 from art_sim.worker.worker import WorkerRunResult
+
+if TYPE_CHECKING:
+    from art_sim.adapters.redis_streams_broker import RedisStreamsSettings
 
 _LOGGER = logging.getLogger(__name__)
 
 _RECEIVE_TIMEOUT_SECONDS = 5.0
 _RECEIVE_ERROR_BACKOFF_SECONDS = 1.0
 # Where LangGraph checkpoints live. shortcut: node-local SQLite (mount a volume); no server-backed
-# saver exists yet, so a run resumed on another node restarts from the deterministic beginning.
+# saver exists yet, so a run resumed on another node finds no checkpoint and rebuilds the
+# deterministic pre-approval state from the store's recorded decision (see DurableSimulationWorkflow).
 _DEFAULT_CHECKPOINT_DB = "/app/var/worker/checkpoints.sqlite3"
 
 
@@ -41,6 +48,8 @@ class _Runner(Protocol):
     """Structural type of the worker the loop drives (lets tests inject a fake)."""
 
     async def run_serialized(self, payload: bytes | str) -> WorkerRunResult: ...
+
+    async def fail_after_delivery_exhausted(self, payload: bytes | str) -> bool: ...
 
 
 @dataclass(frozen=True)
@@ -96,16 +105,43 @@ async def _handle(item: BrokerJobDelivery, worker: _Runner, settings: LoopSettin
         result = await worker.run_serialized(item.payload)
     except Exception as error:  # noqa: BLE001 - dependency outage, transient error or bug: never lose the job
         _LOGGER.warning("Job failed (%s) on delivery %s", type(error).__name__, item.delivery_attempt)
-        if item.delivery_attempt >= settings.max_delivery_attempts:
-            await _settle(item.dead_letter("MAX_DELIVERY_ATTEMPTS"))
-        else:
-            await _settle(item.retry_later())
+        await _retry_or_dead_letter(item, worker, settings)
     else:
         _LOGGER.info("Job settled: %s", result.value)
-        await _settle(item.acknowledge())
+        if result is WorkerRunResult.LEASE_LOST:
+            await _retry_or_dead_letter(item, worker, settings)
+        else:
+            await _settle(item.acknowledge())
     finally:
         extender.cancel()
         await asyncio.gather(extender, return_exceptions=True)
+
+
+async def _retry_or_dead_letter(
+    item: BrokerJobDelivery, worker: _Runner, settings: LoopSettings
+) -> None:
+    if item.delivery_attempt < settings.max_delivery_attempts:
+        await _settle(item.retry_later())
+        return
+    # Last delivery: end the run FAILED instead of leaving it RUNNING forever behind a dead letter.
+    try:
+        await worker.fail_after_delivery_exhausted(item.payload)
+    except Exception:
+        _LOGGER.exception("Could not fail run after delivery attempts were exhausted")
+    await _settle(item.dead_letter("MAX_DELIVERY_ATTEMPTS"))
+
+
+def _streams_settings(broker: BrokerSettings) -> RedisStreamsSettings:
+    """Namespace Redis keys by the configured queue so environments sharing a Redis stay apart.
+
+    ``queue_name`` is deliberately not sanitised: a value outside the key-prefix pattern (``/`` or
+    longer than 64 characters) fails validation at startup instead of silently sharing keys.
+    """
+    from art_sim.adapters.redis_streams_broker import RedisStreamsSettings
+
+    return RedisStreamsSettings(
+        key_prefix=broker.queue_name, visibility_timeout_seconds=broker.visibility_timeout_seconds
+    )
 
 
 async def _settle(operation: Awaitable[None]) -> None:
@@ -128,7 +164,7 @@ async def _serve() -> None:
     # Imported here so the consume loop (and its tests) does not pull in the whole API composition.
     from art_sim.adapters.otlp_telemetry import OtlpTelemetrySink
     from art_sim.adapters.postgres_store import PostgresOperationalStore, create_coordinator_pool
-    from art_sim.adapters.redis_streams_broker import RedisStreamsJobConsumer, RedisStreamsSettings
+    from art_sim.adapters.redis_streams_broker import RedisStreamsJobConsumer
     from art_sim.adapters.secret_provider_factory import secret_provider_from_environment
     from art_sim.api.compose import (
         DEFAULT_PRODUCTION_APPROVAL_TTL_SECONDS,
@@ -182,7 +218,7 @@ async def _serve() -> None:
         consumer = RedisStreamsJobConsumer.from_url(
             broker_url,
             identity,
-            RedisStreamsSettings(visibility_timeout_seconds=broker.visibility_timeout_seconds),
+            _streams_settings(broker),
         )
         stack.push_async_callback(consumer.close)
         telemetry = OtlpTelemetrySink.from_endpoint(

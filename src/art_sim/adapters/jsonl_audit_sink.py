@@ -30,7 +30,6 @@ from art_sim.security.audit import (
 )
 from art_sim.security.audit_chain import GENESIS_HASH, build_envelope
 
-
 _BLOCK_BYTES = 65_536
 _MAX_SCAN_BYTES = 64 * 1024 * 1024
 
@@ -146,8 +145,7 @@ class JsonlDurableSecurityAuditSink:
             while end > floor and len(found) < limit:
                 start = max(floor, end - _BLOCK_BYTES)
                 handle.seek(start)
-                parts = (handle.read(end - start) + carry).split(b"
-")
+                parts = (handle.read(end - start) + carry).split(b"\n")
                 end = start
                 carry = parts[0] if start > 0 else b""  # a block boundary can cut a line: finish it with the next block
                 for raw in reversed(parts[1:] if start > 0 else parts):

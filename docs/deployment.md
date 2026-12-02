@@ -10,17 +10,44 @@ Client -> TLS/API Gateway/WAF -> FastAPI replicas -> Dispatcher -> Broker
 
 ## Current implementation status
 
-This is an operator contract, not a deployable production bundle. The repository does not
-contain concrete broker, PostgreSQL, managed-secret, distributed-limiter, SIEM or telemetry
-adapters, database migrations, or a production composition entry point that constructs
-them. Creating a Compose/Kubernetes manifest around development adapters would violate the
-production capability checks and is intentionally not done.
+The repository ships the production composition root and concrete adapters; no deployment
+is executed by it. Verified entry points:
 
-Before a reproducible deployment can be produced, operators must select one provider per
-boundary, implement and integration-test the adapter, then bind it through
-`create_production_app`. A manifest is accepted only when it references secrets by managed
-identifier, pins the application image by digest, configures all readiness probes, and
-contains no development identity, SQLite, process queue or in-memory limiter.
+- **API:** `python -m art_sim.api.serve` builds the fail-closed app through
+  `art_sim.api.compose.build_production_app()` (PostgreSQL operational store, Redis Streams
+  broker, Redis rate limiter, mounted/Vault/AWS secret providers, JSONL/SIEM audit sinks and
+  an OTLP telemetry sink are under `src/art_sim/adapters/`).
+- **Worker:** `python -m art_sim.worker.serve` is the production consumer of the Redis
+  Streams queue. **Without at least one worker, approved runs are accepted but never
+  executed.** Run it as its own Deployment/service: Helm `worker.enabled` (default `true`,
+  `worker-deployment.yaml`) or the `worker` service in `docker-compose.prod.yml`.
+- **Migrations:** `python scripts/run_migrations.py upgrade head` (Alembic, `migrations/`)
+  runs as the schema owner before API/worker start: the Helm migration Job or the compose
+  `migrate` service. The API and worker use the unprivileged application role.
+
+Operators still provide the external services (PostgreSQL, Redis, secret manager, OIDC
+tenant, SIEM, OTLP collector, TLS edge) and must pass the production capability checks. A
+manifest is accepted only when it references secrets by managed identifier, pins the
+application image by digest, configures all readiness probes, and contains no development
+identity, SQLite operational store, process queue or in-memory limiter.
+
+### Worker requirements
+
+The worker reads the same `ART_*` dependency environment and secrets as the API
+(`ART_ENV=production`, `ART_BROKER_*` including `ART_BROKER_QUEUE`, `ART_DATABASE_*`,
+`ART_SECRET_PROVIDER`, `ART_APPROVAL_SECRET_NAME`), plus:
+
+- `ART_BROKER_QUEUE` also namespaces the Redis keys (jobs, dead-letter and cancellation
+  streams): use the same value for the API and every worker of an environment, and a
+  different one when environments share a Redis.
+- `ART_OTLP_ENDPOINT` (required) and optionally `ART_OTLP_HEALTH_URL` for worker telemetry.
+- A writable `ART_WORKER_CHECKPOINT_DB` (default `/app/var/worker/checkpoints.sqlite3`).
+  The checkpoint file is node-local; if it is lost, the approval checkpoint is rebuilt from
+  the decision already recorded in the database, so nothing approved is lost.
+- A separate `ART_AUDIT_PATH` per process (one writer per audit file).
+
+The worker serves no HTTP and has no readiness probe; scale it with replicas. See
+[worker](worker.md) and [distributed execution](distributed-execution.md).
 
 ## Procedure
 
@@ -28,10 +55,11 @@ contains no development identity, SQLite, process queue or in-memory limiter.
    network policies, workload identities and a controlled Shadow-data source.
 2. **Secrets:** create separate approval HMAC, database, broker and optional OIDC client
    values in a managed provider; grant read-only workload access and record rotation.
-3. **Database:** deploy PostgreSQL/equivalent, implement/certify `ServerOperationalStore`,
-   enable TLS, backups, row locking/CAS and least privilege.
-4. **Broker:** implement one `BrokerTransport`/consumer adapter with ack/nack, visibility,
-   DLQ, backpressure, bounded retry and workload authentication.
+3. **Database:** deploy PostgreSQL, enable TLS, backups and least privilege. The shipped
+   `PostgresOperationalStore` provides the row locking/CAS; create the unprivileged
+   application role used by the API and workers.
+4. **Broker:** deploy Redis for the Redis Streams adapter (ack/nack, visibility, DLQ, bounded
+   retry) with workload authentication, and set `ART_BROKER_QUEUE`.
 5. **Identity:** configure a production OIDC resource server, audience, HTTPS JWKS,
    asymmetric algorithms, role claims and trusted MFA contract.
 6. **Telemetry:** inject an external OTLP/Prometheus-compatible sink with redaction,
@@ -42,8 +70,9 @@ contains no development identity, SQLite, process queue or in-memory limiter.
    user, create, approval, cancellation and admin endpoints.
 9. **API gateway:** terminate TLS, configure WAF/request/connection/time limits, preserve
    request IDs, and trust only the configured proxy hop count.
-10. **Workers:** deploy independently with no cloud/Kubernetes mutation credentials;
-    configure graceful drain, lease/heartbeat, broker visibility and concurrency.
+10. **Workers:** deploy `python -m art_sim.worker.serve` independently (Helm
+    `worker.enabled`, compose `worker`) with no cloud/Kubernetes mutation credentials;
+    configure graceful drain, lease/heartbeat, broker visibility and replicas.
 11. **Migrations:** back up first, apply reviewed forward migrations once, then verify the
     schema and adapter capability before replicas become ready.
 12. **Health:** use `/health` only for process liveness and `/readiness` for database,
@@ -71,5 +100,5 @@ migration. No CI workflow in this repository deploys or rolls back production re
 Build with `docker build -t art-sim:<immutable-version> .`. Run as UID/GID 10001 with a
 read-only root filesystem, `/tmp` tmpfs and only the required data mount. Never bake
 `.env` or credentials. The shipped `art_sim.api.main` is development-only and deliberately
-rejects `ART_ENV=production`; a deployment package must construct `create_production_app`
-with certified adapters.
+rejects `ART_ENV=production`; production runs `python -m art_sim.api.serve` (API) and
+`python -m art_sim.worker.serve` (worker) from the same image.

@@ -22,7 +22,12 @@ from art_sim.intel.prioritization import (
     prioritize,
 )
 from art_sim.inventory.intel_source import FileIntelSource
-from art_sim.inventory.models import ImportReceipt, InventoryBundle, InventorySnapshot, PlanAssetLimitError
+from art_sim.inventory.models import (
+    ImportReceipt,
+    InventoryBundle,
+    InventorySnapshot,
+    PlanAssetLimitError,
+)
 from art_sim.inventory.store import InventoryStore
 
 if TYPE_CHECKING:
@@ -179,7 +184,7 @@ class InventoryService:
         if not snap.assets or not snap.relationships:
             return {"available": False, "reason": "The inventory has no relationships: import them to analyse attack paths.", "data_source": DATA_SOURCE}
         graph = ExposureGraph.build(
-            SimulatedAttackGraph(assets=snap.assets, relationships=snap.relationships),
+            _topology(snap),
             [f.vulnerability for f in snap.findings],
         )
         if not graph.entry_points:
@@ -206,12 +211,16 @@ class InventoryService:
             basis = "unavailable: attack-path analysis exceeded its time budget for an inventory this size"
         elif snap.assets and snap.relationships:
             graph = ExposureGraph.build(
-                SimulatedAttackGraph(assets=snap.assets, relationships=snap.relationships),
+                _topology(snap),
                 [f.vulnerability for f in snap.findings],
             )
             if graph.entry_points and graph.targets:
                 path_share, truncated = route_mass_share(graph)
-                basis = "route mass through the asset (entry points: INTERNET assets; targets: crown jewels)"
+                basis = (
+                    "route mass through the asset (entry points: INTERNET assets; targets: crown jewels)"
+                    if path_share is not None
+                    else "unavailable: the route search budget ran out before any route was found (exposure unknown)"
+                )
         findings = [
             Finding(f.vulnerability, f.status, f.evidence_refs) for f in snap.findings
         ]
@@ -227,6 +236,11 @@ class InventoryService:
             "items": [_item(entry) for entry in ranked[:limit]],
             "truncated": len(ranked) > limit,
         }
+
+
+def _topology(snap: InventorySnapshot) -> SimulatedAttackGraph:
+    # The store already validated every row (up to 20k assets); the fixture's 1k/5k caps must not apply.
+    return SimulatedAttackGraph.model_construct(assets=snap.assets, relationships=snap.relationships)
 
 
 def _intel_block(

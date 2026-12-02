@@ -17,7 +17,7 @@ pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="helm is no
 @pytest.fixture(scope="module")
 def docs() -> list[dict[str, Any]]:
     out = subprocess.run(
-        ["helm", "template", "rel", str(CHART), "--set", "retention.enabled=true",
+        ["helm", "template", "rel", str(CHART), "--set", "image.tag=test", "--set", "retention.enabled=true",
          "--set", "intel.enabled=true", "--set", "intel.attack.enabled=true",
          "--set", "intel.existingClaim=intel", "--set", "billing.enabled=false"],
         check=True, capture_output=True, text=True,

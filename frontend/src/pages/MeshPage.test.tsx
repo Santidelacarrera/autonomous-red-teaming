@@ -28,6 +28,15 @@ describe("MeshView", () => {
     expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
   });
 
+  it("notes that step-up sign-in is required without hiding the approve button", () => {
+    const { rerender } = render(<MeshView incidents={[base]} audit={audit(true)} canOperate stepUpRequired onApprove={vi.fn()} onReject={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "LAB-TLS" }));
+    expect(screen.getByText(/requires step-up sign-in \(MFA\)/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Approve this exact patch/ })).toBeEnabled();
+    rerender(<MeshView incidents={[base]} audit={audit(true)} canOperate onApprove={vi.fn()} onReject={vi.fn()} />);
+    expect(screen.queryByText(/requires step-up sign-in/)).toBeNull();
+  });
+
   it("approves the exact artifact the operator reviewed", () => {
     const onApprove = vi.fn(() => Promise.resolve());
     render(<MeshView incidents={[base]} audit={audit(true)} canOperate onApprove={onApprove} onReject={vi.fn()} />);

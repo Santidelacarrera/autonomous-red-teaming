@@ -40,4 +40,13 @@ describe("ErrorState", () => {
     rerender(<ErrorState error={new ApiClientError("limited", 429, "RATE_LIMIT_EXCEEDED", null)} />);
     expect(screen.getByText(/rate limit exceeded/)).toBeInTheDocument();
   });
+
+  it("shows a curated step-up message for MFA_REQUIRED and the safe message for other curated 403 codes", () => {
+    const { rerender } = render(<ErrorState error={new ApiClientError("Step-up (MFA) authentication is required for this action", 403, "MFA_REQUIRED", "request-4")} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/Step-up sign-in \(MFA\) is required.*MFA_REQUIRED.*Request ID: request-4/);
+    rerender(<ErrorState error={new ApiClientError("The asset is not inside your authorised scope", 403, "MESH_OUT_OF_SCOPE", null)} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("The asset is not inside your authorised scope (MESH_OUT_OF_SCOPE)");
+    rerender(<ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", null)} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/do not have permission/);
+  });
 });

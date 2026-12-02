@@ -145,6 +145,10 @@ class _Worker:
             raise self.outcome
         return self.outcome
 
+    async def fail_after_delivery_exhausted(self, payload: bytes | str) -> bool:
+        del payload
+        return False
+
 
 def _settings(**overrides: Any) -> LoopSettings:
     values: dict[str, Any] = {

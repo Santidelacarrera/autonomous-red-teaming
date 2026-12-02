@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from typing import Any, cast
+from uuid import UUID
 
 from langchain_core.runnables.config import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -138,25 +139,29 @@ class DurableSimulationWorkflow:
                 checkpoint_namespace="remediation",
             )
             current = await approval_workflow.current(run.run_id)
+            flow_state = RemediationFlowState(
+                run_id=run.run_id,
+                source_asset_id=scenario.source_asset_id,
+                simulated_graph=scenario.graph,
+                remediation=remediation,
+                risk_score=assessment.score,
+                approval_required=True,
+                approval_status=ApprovalStatus.PENDING,
+            )
             if run.approval_status is ApprovalStatus.PENDING:
                 if current is None:
-                    await approval_workflow.start(
-                        RemediationFlowState(
-                            run_id=run.run_id,
-                            source_asset_id=scenario.source_asset_id,
-                            simulated_graph=scenario.graph,
-                            remediation=remediation,
-                            risk_score=assessment.score,
-                            approval_required=True,
-                            approval_status=ApprovalStatus.PENDING,
-                        )
-                    )
+                    await approval_workflow.start(flow_state)
                 elif current.get("approval_status") is not ApprovalStatus.PENDING:
                     raise WorkerStateError("Approval checkpoint conflicts with operational state")
                 return WorkflowOutcome(
                     status=WorkflowOutcomeStatus.WAITING_APPROVAL,
                     review=review,
                 )
+
+            if current is None:
+                # Checkpoints are pod-local: a new pod has none. The store's compare-and-set already
+                # recorded the decision, so rebuild the deterministic pending state and replay it.
+                await approval_workflow.start(flow_state)
 
             if run.approval_actor is None:
                 raise ApprovalRequiredError("Recorded approval is missing its verified actor")
@@ -217,6 +222,11 @@ class DurableSimulationWorkflow:
             trace_id=tracer.trace_id,
         )
         return WorkflowOutcome(status=WorkflowOutcomeStatus.SUCCEEDED, artifacts=artifacts)
+
+    async def discard_checkpoints(self, run_id: UUID) -> None:
+        """Delete every checkpoint thread of a run that reached a final state (best effort)."""
+        for suffix in ("attack", "remediation"):
+            await self._checkpointer.adelete_thread(f"{run_id}:{suffix}")
 
     async def _attack_state(
         self,

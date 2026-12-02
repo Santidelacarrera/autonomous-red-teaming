@@ -42,7 +42,7 @@ from art_sim.platform.models import (
     WorkflowCheckpoint,
 )
 from art_sim.platform.ports import OperationalStoreCapability
-from art_sim.platform.sqlite import CheckpointCorruptionError, OperationalStoreError
+from art_sim.platform.sqlite import CheckpointCorruptionError, LeaseLostError, OperationalStoreError
 from art_sim.remediation.models import ApprovalDecision, ApprovalStatus
 from art_sim.worker.models import SimulationArtifacts, SimulationReview
 
@@ -513,7 +513,9 @@ class PostgresOperationalStore:
                     run_id, review.workflow_version, review_payload,
                     hashlib.sha256(review_payload.encode("utf-8")).hexdigest(), review.generated_at,
                 )
-            updated = run.model_copy(update={"status": target, "review_ready": review is not None, "approval_requested_at": now, "updated_at": now})
+            attempt = await conn.fetchval("SELECT attempt FROM worker_leases WHERE run_id=$1", run_id)
+            # Recovery budget restarts for the post-approval phase; attempts stay monotonic.
+            updated = run.model_copy(update={"status": target, "review_ready": review is not None, "approval_requested_at": now, "updated_at": now, "attempt_base": int(attempt) if attempt is not None else 0})
             await self._write_run(conn, updated)
             await conn.execute("UPDATE worker_leases SET lease_expires_at=$1 WHERE run_id=$2", now, run_id)
             await self._append_event(conn, AuditEvent(
@@ -780,7 +782,7 @@ class PostgresOperationalStore:
             or int(row["fencing_token"]) != fencing_token
             or row["lease_expires_at"] <= now
         ):
-            raise OperationalStoreError("Worker does not own this simulation run")
+            raise LeaseLostError("Worker does not own this simulation run")
         return SimulationRun.model_validate_json(str(row["payload"]))
 
     @staticmethod

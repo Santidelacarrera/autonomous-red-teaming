@@ -143,8 +143,8 @@ jobs:
       - name: Helm chart lint and render (pinned helm image, no cluster needed)
         run: |
           helm="docker run --rm -v $PWD/deploy/helm:/charts alpine/helm:3.16.2"
-          $helm lint /charts/art-sim
-          $helm template r /charts/art-sim --set secrets.databaseMigrationDsnSecretName=ART_DATABASE_MIGRATION_DSN > /dev/null
+          $helm lint /charts/art-sim --set image.tag=ci
+          $helm template r /charts/art-sim --set image.tag=ci --set secrets.databaseMigrationDsnSecretName=ART_DATABASE_MIGRATION_DSN > /dev/null
       - name: Verify the AegisTrace forensic chains
         run: |
           for log in evidence/bas-sqlite/aegistrace.jsonl evidence/bas-postgres/aegistrace.jsonl; do
