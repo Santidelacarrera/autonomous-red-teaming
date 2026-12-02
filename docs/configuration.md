@@ -14,7 +14,7 @@ references. Neither proves an external service is present.
 | `ART_CORS_ALLOWED_ORIGINS` | Comma-separated exact local origins. |
 | `ART_RATE_LIMIT_ENABLED` | Local process limiter toggle; cannot disable production limiting. |
 | `ART_*_REQUESTS_PER_MINUTE` | Positive bounded endpoint policies. |
-| `ART_COMPLIANCE_EVIDENCE_ROOT` | Directory holding the compliance evidence artifacts (`docs/`, `tests/`, ...). Unset outside a source checkout = compliance reporting unavailable (never fabricated). |
+| `ART_COMPLIANCE_EVIDENCE_ROOT` | Directory holding the compliance evidence artifacts (`docs/`, `tests/`, ...). Unset outside a source checkout = compliance reporting unavailable (never fabricated). Read by both the development and the production composition (production has no checkout fallback; a startup warning is logged when unset). |
 | `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` | Optional local Shadow seed/E2E; password is secret. |
 | `VITE_*` | Frontend API, auth-mode and polling development settings. |
 

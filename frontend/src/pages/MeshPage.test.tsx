@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MeshAudit, MeshIncident } from "../api/types";
 import { scopeNotice } from "../utils/mesh";
@@ -93,6 +93,21 @@ describe("scopeNotice", () => {
     expect(ok.tone).toBe("ok");
     expect(ok.text).toMatch(/lab-1/);
     expect(ok.text).toMatch(/limited to low risk/);
+  });
+
+  it("disables both decision buttons while a decision is in flight so it cannot be submitted twice", async () => {
+    let finish: () => void = () => undefined;
+    const onApprove = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    render(<MeshView incidents={[base]} audit={audit(true)} canOperate onApprove={onApprove} onReject={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "LAB-TLS" }));
+    const approve = screen.getByRole("button", { name: /Approve this exact patch/ });
+    fireEvent.click(approve);
+    fireEvent.click(approve);
+    expect(onApprove).toHaveBeenCalledTimes(1);
+    expect((approve as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Reject" }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { finish(); await Promise.resolve(); });
+    expect((approve as HTMLButtonElement).disabled).toBe(false);
   });
 });
 

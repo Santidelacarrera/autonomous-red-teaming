@@ -22,6 +22,10 @@ from redis.exceptions import RedisError
 from art_sim.domain.exceptions import DependencyUnavailableError
 from art_sim.security.rate_limit import RateLimitDecision, RateLimiterScope, RateLimitPolicy
 
+# A hung Redis must fail closed (RedisError -> DependencyUnavailableError), not stall requests forever.
+_DEFAULT_TIMEOUT_SECONDS = 5.0
+_HEALTH_CHECK_INTERVAL_SECONDS = 30
+
 # Atomic sliding-window log. KEYS[1]=bucket; ARGV: now_ms, window_ms, limit, member.
 # Expired entries are trimmed, the current count is read, and admission + insertion happen
 # in the same server-side call so concurrent replicas cannot exceed the limit.
@@ -67,9 +71,22 @@ class RedisRateLimiter:
         self._settings = settings or RedisRateLimiterSettings()
 
     @classmethod
-    def from_url(cls, url: str, settings: RedisRateLimiterSettings | None = None) -> RedisRateLimiter:
+    def from_url(
+        cls,
+        url: str,
+        settings: RedisRateLimiterSettings | None = None,
+        *,
+        timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
+    ) -> RedisRateLimiter:
         """Build an adapter from a redis(s):// URL owned by the deployment."""
-        return cls(Redis.from_url(url, decode_responses=False), settings)
+        client = Redis.from_url(
+            url,
+            decode_responses=False,
+            socket_connect_timeout=timeout_seconds,
+            socket_timeout=timeout_seconds,
+            health_check_interval=_HEALTH_CHECK_INTERVAL_SECONDS,
+        )
+        return cls(client, settings)
 
     async def consume(self, key: str, policy: RateLimitPolicy) -> RateLimitDecision:
         """Atomically admit or reject one request against the shared sliding window."""

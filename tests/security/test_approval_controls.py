@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -23,7 +24,12 @@ from fastapi.testclient import TestClient
 
 from art_sim.api.app import create_app
 from art_sim.api.security import DevelopmentHeaderAuthenticator
-from art_sim.api.services import ApprovalService, ScenarioCatalog, SimulationService
+from art_sim.api.services import (
+    ApprovalService,
+    ScenarioCatalog,
+    SimulationReviewService,
+    SimulationService,
+)
 from art_sim.attack.risk import RiskScorer
 from art_sim.attack.simulated_graph import SimulatedAttackGraph
 from art_sim.domain.exceptions import (
@@ -48,6 +54,7 @@ from art_sim.remediation.models import (
     ApprovalRecord,
     ApprovalStatus,
     NormalizedRemediation,
+    PreApprovalStatus,
 )
 from art_sim.remediation.normalization import RemediationPlanner
 from art_sim.remediation.verification import RemediationVerifier
@@ -99,7 +106,14 @@ class _Harness:
         return self.client.post(f"/api/v1/simulations/{run_id}/approval", headers=headers, json=body)
 
 
-async def _harness(tmp_path: Path, *, ttl: timedelta | None = TTL) -> _Harness:
+class _BlockedReview:
+    """Review package whose automated pre-approval blocked the countermeasure."""
+
+    async def get(self, run_id: UUID) -> object:
+        return SimpleNamespace(automated_preapproval=SimpleNamespace(status=PreApprovalStatus.BLOCKED))
+
+
+async def _harness(tmp_path: Path, *, ttl: timedelta | None = TTL, review: bool = False) -> _Harness:
     clock = _Clock()
     store = SqliteOperationalStore(tmp_path / "controls.sqlite3", clock=clock, approval_ttl=ttl)
     await store.initialize()
@@ -110,6 +124,7 @@ async def _harness(tmp_path: Path, *, ttl: timedelta | None = TTL) -> _Harness:
         HealthService({"store": _healthy}),
         DevelopmentHeaderAuthenticator(enabled=True),
         security_audit=audit,
+        review_service=cast(SimulationReviewService, _BlockedReview()) if review else None,
     )
     return _Harness(TestClient(app), store, clock, audit)
 
@@ -137,6 +152,18 @@ async def test_valid_approval_inside_the_window_succeeds_and_is_audited(tmp_path
     persisted = await h.store.list_events(run_id)
     assert [e.event_type for e in persisted][-1] == "simulation.approved"
     assert persisted[-1].actor == "alice"
+
+
+async def test_a_blocked_review_stops_approval_but_never_a_human_rejection(tmp_path: Path) -> None:
+    h = await _harness(tmp_path, review=True)
+    run_id = await h.waiting_run()
+    assert h.decide(run_id, OPERATOR, APPROVE).status_code == 409  # pre-approval gate still binds approvals
+    assert (await h.store.get_run(run_id)).approval_status is ApprovalStatus.PENDING
+
+    rejected = h.decide(run_id, OPERATOR, REJECT)
+
+    assert rejected.status_code == 200 and rejected.json()["approval_status"] == "rejected"
+    assert SecurityEventType.APPROVAL_REJECTED in await _audit_types(h)
 
 
 async def test_window_boundary_is_inclusive(tmp_path: Path) -> None:

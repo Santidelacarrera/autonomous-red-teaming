@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from hashlib import sha256
+from pathlib import Path
 from uuid import UUID
 
 from art_sim.compliance import (
     Attestation,
     ComplianceEngine,
     ComplianceReport,
+    FilesystemInspector,
     Framework,
+    evidence_root_from_environment,
     render_markdown,
     render_pdf,
     report_dict,
@@ -326,3 +330,18 @@ class ComplianceService:
     def report_pdf(self, framework: str | None = None) -> bytes:
         """The same evidence report as a PDF document. Raises ValueError for an unknown framework."""
         return render_pdf(self._assess(framework))
+
+
+def compliance_service_from_environment(checkout: Path | None = None) -> ComplianceService | None:
+    """Evidence reporting only where the artifacts really are; otherwise unavailable, never fabricated.
+
+    ``ART_COMPLIANCE_EVIDENCE_ROOT`` wins. ``checkout`` is a development-only fallback: production passes
+    none, because an installed image has no docs/tests to inspect.
+    """
+    root = evidence_root_from_environment(checkout)
+    if root is None:
+        logging.getLogger(__name__).warning(
+            "Compliance evidence unavailable: set ART_COMPLIANCE_EVIDENCE_ROOT to a directory holding the evidence artifacts"
+        )
+        return None
+    return ComplianceService(ComplianceEngine(FilesystemInspector(root)))

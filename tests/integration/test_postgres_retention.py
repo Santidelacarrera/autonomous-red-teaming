@@ -196,3 +196,25 @@ async def test_job_keeps_results_still_inside_their_longer_window(store: Postgre
     async with store._pool.acquire() as conn:
         assert await conn.fetchval("SELECT count(*) FROM simulation_results WHERE run_id=$1", run.run_id) == 1
     assert (await store.get_run(run.run_id)).run_id == run.run_id
+
+
+async def test_purge_runs_in_batches_until_the_backlog_is_gone(
+    store: PostgresOperationalStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from art_sim.adapters import postgres_store
+
+    monkeypatch.setattr(postgres_store, "_PURGE_BATCH_SIZE", 2)
+    old = datetime.now(UTC) - timedelta(days=100)
+    expired = [_run(SimulationRunStatus.COMPLETED) for _ in range(5)]
+    recent = _run(SimulationRunStatus.COMPLETED)
+    for run in (*expired, recent):
+        await store.create_run(run)
+    for run in expired:
+        await _backdate_run(store, run.run_id, old)
+
+    cutoff = datetime.now(UTC) - timedelta(days=90)
+    assert await store.purge_expired_runs(older_than=cutoff, dry_run=True) == 5
+    assert await store.purge_expired_runs(older_than=cutoff, dry_run=False) == 5  # 2 + 2 + 1
+    async with store._pool.acquire() as conn:
+        left = [r["run_id"] for r in await conn.fetch("SELECT run_id FROM simulation_runs")]
+    assert left == [recent.run_id]

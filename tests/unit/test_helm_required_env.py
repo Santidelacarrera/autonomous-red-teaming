@@ -8,6 +8,8 @@ test compares the variables the application requires with what the chart and com
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -111,3 +113,22 @@ def test_secret_provider_factory_builds_each_supported_provider_and_refuses_the_
     for unsupported in ("gcp_secret_manager", "azure_key_vault", "plaintext"):
         with pytest.raises(ConfigurationError, match="Unsupported"):
             secret_provider_from_environment(unsupported)
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not installed")
+def test_migration_job_requires_the_owner_dsn_secret_name() -> None:
+    chart = str(REPO / "deploy/helm/art-sim")
+    base = ["helm", "template", "rel", chart]
+    assert subprocess.run(base, capture_output=True, text=True, check=False).returncode == 0
+    refused = subprocess.run(
+        [*base, "--set", "secrets.databaseMigrationDsnSecretName="], capture_output=True, text=True, check=False
+    )
+    assert refused.returncode != 0
+    assert "databaseMigrationDsnSecretName is required" in refused.stderr
+    disabled = subprocess.run(
+        [*base, "--set", "secrets.databaseMigrationDsnSecretName=", "--set", "migrations.enabled=false"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert disabled.returncode == 0

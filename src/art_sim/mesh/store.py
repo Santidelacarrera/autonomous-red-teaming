@@ -42,6 +42,9 @@ class MeshStore(Protocol):
     async def audit_tail(self, organization_id: str, after_seq: int | None) -> list[dict[str, object]]:
         """Audit envelopes with ``seq > after_seq`` in order (``None`` = the whole chain)."""
 
+    async def audit_recent(self, organization_id: str, limit: int) -> tuple[list[dict[str, object]], int]:
+        """The last ``limit`` envelopes in order, plus the chain's total length (bounded read for reporting)."""
+
     async def commit(
         self, organization_id: str, incidents: Sequence[Incident], envelopes: Sequence[dict[str, object]]
     ) -> None:
@@ -78,6 +81,10 @@ class InMemoryMeshStore:
     async def audit_tail(self, organization_id: str, after_seq: int | None) -> list[dict[str, object]]:
         chain = self._audit.get(organization_id, [])
         return [dict(e) for e in (chain if after_seq is None else chain[after_seq + 1 :])]
+
+    async def audit_recent(self, organization_id: str, limit: int) -> tuple[list[dict[str, object]], int]:
+        chain = self._audit.get(organization_id, [])
+        return [dict(e) for e in chain[max(len(chain) - limit, 0) :]], len(chain)
 
     async def commit(
         self, organization_id: str, incidents: Sequence[Incident], envelopes: Sequence[dict[str, object]]

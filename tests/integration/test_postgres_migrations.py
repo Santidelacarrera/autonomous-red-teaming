@@ -265,3 +265,31 @@ async def test_0008_hot_path_indexes_exist_after_upgrade_and_are_dropped_by_down
     assert await present() == set()
     await _upgrade(config, "head")  # re-applies cleanly (IF NOT EXISTS / IF EXISTS)
     assert await present() == _HOT_PATH_INDEXES
+
+
+async def test_0008_replaces_an_invalid_leftover_index(migration_dsn: str) -> None:
+    """A cancelled CREATE INDEX CONCURRENTLY leaves an INVALID index that IF NOT EXISTS would keep."""
+    config = _config_for(migration_dsn)
+    await _upgrade(config, "0007")
+    conn = await asyncpg.connect(migration_dsn)
+    try:
+        await conn.execute("CREATE INDEX ix_audit_events_run_seq ON audit_events (run_id, sequence)")
+        await conn.execute("CREATE INDEX ix_api_idempotency_run_id ON api_idempotency (run_id)")
+        await conn.execute(  # needs a superuser, like the rest of this module's throwaway database
+            "UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'ix_audit_events_run_seq'::regclass"
+        )
+    finally:
+        await conn.close()
+
+    await _upgrade(config, "0008")
+
+    conn = await asyncpg.connect(migration_dsn)
+    try:
+        rows = await conn.fetch(
+            "SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+            "WHERE c.relname = ANY($1::text[])",
+            sorted(_HOT_PATH_INDEXES),
+        )
+    finally:
+        await conn.close()
+    assert {r["relname"]: r["indisvalid"] for r in rows} == dict.fromkeys(_HOT_PATH_INDEXES, True)

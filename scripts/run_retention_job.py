@@ -32,23 +32,27 @@ from art_sim.retention.job import RetentionJob
 from art_sim.security.audit import AuditRetentionPolicy
 
 
-async def _resolve_dsn() -> str:
-    pre_resolved = os.environ.get("ART_DATABASE_DSN")
+async def _resolve_secret(pre_resolved_env: str, secret_name_env: str) -> str:
+    """Value from ``pre_resolved_env`` if set, else the secret named by ``secret_name_env``."""
+    pre_resolved = os.environ.get(pre_resolved_env)
     if pre_resolved:
         return pre_resolved
     provider_name = os.environ.get("ART_SECRET_PROVIDER")
-    secret_name = os.environ.get("ART_DATABASE_DSN_SECRET_NAME")
+    secret_name = os.environ.get(secret_name_env)
     if not provider_name or not secret_name:
         raise RuntimeError(
-            "Set ART_DATABASE_DSN directly, or ART_SECRET_PROVIDER + "
-            "ART_DATABASE_DSN_SECRET_NAME so this script can resolve it"
+            f"Set {pre_resolved_env} directly, or ART_SECRET_PROVIDER + "
+            f"{secret_name_env} so this script can resolve it"
         )
     provider = secret_provider_from_environment(provider_name, default_secrets_dir="/run/secrets")
     try:
-        dsn = await provider.get_secret(secret_name)
-        return dsn.get_secret_value()
+        return (await provider.get_secret(secret_name)).get_secret_value()
     finally:
         await provider.close()
+
+
+async def _resolve_dsn() -> str:
+    return await _resolve_secret("ART_DATABASE_DSN", "ART_DATABASE_DSN_SECRET_NAME")
 
 
 def _retention_settings_from_environment() -> DataRetentionSettings:
@@ -94,11 +98,13 @@ async def _run(dry_run: bool) -> int:
     store = PostgresOperationalStore(pool)
 
     broker = None
-    broker_endpoint = os.environ.get("ART_BROKER_ENDPOINT")
-    if broker_endpoint and broker_endpoint.startswith(("redis://", "rediss://")):
-        from art_sim.adapters.redis_streams_broker import RedisStreamsBrokerTransport
+    # Same secret the API/worker use (credentials + db index); the plain ART_BROKER_ENDPOINT carries neither.
+    if os.environ.get("ART_BROKER_CREDENTIAL_SECRET_NAME"):
+        broker_url = await _resolve_secret("ART_BROKER_URL", "ART_BROKER_CREDENTIAL_SECRET_NAME")
+        if broker_url.startswith(("redis://", "rediss://")):
+            from art_sim.adapters.redis_streams_broker import RedisStreamsBrokerTransport
 
-        broker = RedisStreamsBrokerTransport.from_url(broker_endpoint)
+            broker = RedisStreamsBrokerTransport.from_url(broker_url)
 
     job = RetentionJob(store, settings, broker=broker, audit_sink=audit_sink)
     try:

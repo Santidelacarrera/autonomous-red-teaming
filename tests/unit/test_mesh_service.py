@@ -103,9 +103,12 @@ async def test_unconfigured_organization_cannot_scan_or_decide() -> None:
 
 
 async def test_tampered_stored_audit_chain_blocks_all_mutations() -> None:
+    clock = [0.0]
     service, adapters, store = factory({"org-a": {"public_access": False, "tls_min": "1.0"}})
+    service._clock = lambda: clock[0]
     await service.scan("org-a", "lab-1", NOW)
     store._audit["org-a"][2]["event"]["reason"] = "rewritten"  # type: ignore[index]
+    clock[0] += 901.0  # the verified prefix is re-checked in full once VERIFY_INTERVAL has passed
     assert (await service.audit("org-a", 10))["intact"] is False
     with pytest.raises(AuditUnavailable):
         await build(store, adapters).scan("org-a", "lab-1", NOW)  # restart recovers a bad chain: refuse
@@ -195,6 +198,23 @@ async def test_mutations_read_only_the_audit_tail_between_periodic_full_verifica
     clock[0] += 901.0  # past VERIFY_INTERVAL
     await service.scan("org-a", "lab-1", NOW)
     assert store.full_reads == 2
+
+
+async def test_audit_and_report_read_a_bounded_window_not_the_whole_chain() -> None:
+    store = _CountingStore()
+    adapters = {"org-a": LabConfigAdapter("org-a", {"lab-1": ("lab", {"public_access": False, "tls_min": "1.0"})})}
+    service = build(store, adapters)
+    (inc,) = await service.scan("org-a", "lab-1", NOW)
+    assert inc.artifact
+    await service.approve("org-a", inc.incident_id, "alice", inc.artifact.sha256, NOW)
+    full_before = store.full_reads
+    for _ in range(3):
+        audit = await service.audit("org-a", 2)
+        await service.report("org-a", NOW)
+    assert audit["intact"] is True and len(audit["events"]) == 2 and audit["total"] > 10
+    assert audit["events"][-1]["seq"] == audit["total"] - 1
+    assert store.full_reads == full_before  # only the incremental tail is read between full verifications
+    assert (await service.audit("org-b", 2))["total"] == 0
 
 
 async def test_tampering_after_a_verified_prefix_is_caught_by_the_next_full_verification() -> None:

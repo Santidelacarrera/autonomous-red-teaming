@@ -46,6 +46,9 @@ from art_sim.platform.sqlite import CheckpointCorruptionError, OperationalStoreE
 from art_sim.remediation.models import ApprovalDecision, ApprovalStatus
 from art_sim.worker.models import SimulationArtifacts, SimulationReview
 
+# Runs deleted per retention transaction (bounded lock/WAL footprint on a large backlog).
+_PURGE_BATCH_SIZE = 1000
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS simulation_runs (
   run_id UUID PRIMARY KEY, payload TEXT NOT NULL, status TEXT NOT NULL,
@@ -653,65 +656,89 @@ class PostgresOperationalStore:
 
     # ---- retention purge (RetentionPurgeStore; see art_sim.retention.job) --------------
 
+    async def _purge_batched(
+        self,
+        *,
+        source: str,
+        where: str,
+        alias: str,
+        deletes: tuple[str, ...],
+        older_than: datetime,
+        dry_run: bool,
+    ) -> int:
+        """Purge terminal-run rows in short transactions of ``_PURGE_BATCH_SIZE`` runs each.
+
+        One giant DELETE would hold row locks and WAL for the whole backlog; batching keeps each
+        transaction short. SKIP LOCKED leaves rows another worker holds for the next run.
+        """
+        terminal = [status.value for status in SimulationRunStateMachine.TERMINAL]
+        if dry_run:
+            async with self._pool.acquire() as conn:
+                return int(
+                    await conn.fetchval(
+                        f"SELECT count(*) FROM {source} WHERE {where}",  # nosec B608 - module constants
+                        terminal, older_than,
+                    )
+                )
+        total = 0
+        while True:
+            async with self._pool.acquire() as conn, conn.transaction():
+                rows = await conn.fetch(
+                    f"SELECT {alias}.run_id FROM {source} WHERE {where} "  # nosec B608 - module constants
+                    f"LIMIT $3 FOR UPDATE OF {alias} SKIP LOCKED",
+                    terminal, older_than, _PURGE_BATCH_SIZE,
+                )
+                run_ids = [row["run_id"] for row in rows]
+                for table in deletes:
+                    # `table` comes from the constant tuples at the call sites; run IDs are bound.
+                    await conn.execute(
+                        f"DELETE FROM {table} WHERE run_id = ANY($1::uuid[])",  # nosec B608
+                        run_ids,
+                    )
+            total += len(run_ids)
+            if len(run_ids) < _PURGE_BATCH_SIZE:
+                return total
+
     async def purge_expired_runs(self, *, older_than: datetime, dry_run: bool) -> int:
         """Delete terminal runs (and every dependent row) last updated before ``older_than``."""
-        terminal = [status.value for status in SimulationRunStateMachine.TERMINAL]
-        async with self._pool.acquire() as conn, conn.transaction():
-            rows = await conn.fetch(
-                "SELECT run_id FROM simulation_runs WHERE status = ANY($1::text[]) "
-                "AND updated_at < $2 FOR UPDATE SKIP LOCKED",
-                terminal, older_than,
-            )
-            run_ids = [row["run_id"] for row in rows]
-            if dry_run or not run_ids:
-                return len(run_ids)
-            for table in (
+        return await self._purge_batched(
+            source="simulation_runs sr",
+            where="sr.status = ANY($1::text[]) AND sr.updated_at < $2",
+            alias="sr",
+            deletes=(
                 "simulation_reviews",
                 "simulation_results",
                 "workflow_checkpoints",
                 "worker_leases",
                 "audit_events",
                 "api_idempotency",
-            ):
-                # `table` iterates the constant tuple above; run IDs are bound as a parameter.
-                await conn.execute(
-                    f"DELETE FROM {table} WHERE run_id = ANY($1::uuid[])",  # nosec B608
-                    run_ids,
-                )
-            await conn.execute("DELETE FROM simulation_runs WHERE run_id = ANY($1::uuid[])", run_ids)
-            return len(run_ids)
+                "simulation_runs",
+            ),
+            older_than=older_than,
+            dry_run=dry_run,
+        )
 
     async def purge_expired_checkpoints(self, *, older_than: datetime, dry_run: bool) -> int:
         """Delete checkpoints of terminal runs created before ``older_than``."""
-        terminal = [status.value for status in SimulationRunStateMachine.TERMINAL]
-        async with self._pool.acquire() as conn, conn.transaction():
-            rows = await conn.fetch(
-                "SELECT wc.run_id FROM workflow_checkpoints wc "
-                "JOIN simulation_runs sr ON sr.run_id = wc.run_id "
-                "WHERE sr.status = ANY($1::text[]) AND wc.created_at < $2 FOR UPDATE OF wc SKIP LOCKED",
-                terminal, older_than,
-            )
-            run_ids = [row["run_id"] for row in rows]
-            if dry_run or not run_ids:
-                return len(run_ids)
-            await conn.execute("DELETE FROM workflow_checkpoints WHERE run_id = ANY($1::uuid[])", run_ids)
-            return len(run_ids)
+        return await self._purge_batched(
+            source="workflow_checkpoints wc JOIN simulation_runs sr ON sr.run_id = wc.run_id",
+            where="sr.status = ANY($1::text[]) AND wc.created_at < $2",
+            alias="wc",
+            deletes=("workflow_checkpoints",),
+            older_than=older_than,
+            dry_run=dry_run,
+        )
 
     async def purge_expired_results(self, *, older_than: datetime, dry_run: bool) -> int:
         """Delete result artifacts of terminal runs created before ``older_than``."""
-        terminal = [status.value for status in SimulationRunStateMachine.TERMINAL]
-        async with self._pool.acquire() as conn, conn.transaction():
-            rows = await conn.fetch(
-                "SELECT res.run_id FROM simulation_results res "
-                "JOIN simulation_runs sr ON sr.run_id = res.run_id "
-                "WHERE sr.status = ANY($1::text[]) AND res.created_at < $2 FOR UPDATE OF res SKIP LOCKED",
-                terminal, older_than,
-            )
-            run_ids = [row["run_id"] for row in rows]
-            if dry_run or not run_ids:
-                return len(run_ids)
-            await conn.execute("DELETE FROM simulation_results WHERE run_id = ANY($1::uuid[])", run_ids)
-            return len(run_ids)
+        return await self._purge_batched(
+            source="simulation_results res JOIN simulation_runs sr ON sr.run_id = res.run_id",
+            where="sr.status = ANY($1::text[]) AND res.created_at < $2",
+            alias="res",
+            deletes=("simulation_results",),
+            older_than=older_than,
+            dry_run=dry_run,
+        )
 
     # ---- lifecycle ---------------------------------------------------------------------
 

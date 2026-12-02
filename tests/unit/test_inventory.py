@@ -82,6 +82,16 @@ def test_empty_bundle_and_duplicates_are_rejected(topology: tuple[Asset, Asset, 
         InventoryBundle(assets=(topology[0], topology[0]))
 
 
+def test_duplicate_relationship_key_is_rejected(topology: tuple[Asset, Asset, Asset, Asset]) -> None:
+    edge = AssetRelationship(
+        source_asset_id=topology[0].asset_id,
+        target_asset_id=topology[1].asset_id,
+        relationship_type=RelationshipType.ACCESS,
+    )
+    with pytest.raises(ValueError, match="duplicate relationship"):
+        InventoryBundle(assets=topology[:2], relationships=(edge, edge.model_copy(update={"properties": {"k": "v"}})))
+
+
 def test_confirmed_finding_requires_evidence(topology: tuple[Asset, Asset, Asset, Asset]) -> None:
     with pytest.raises(ValueError, match="CONFIRMED"):
         _finding(topology[1], "CVE-2024-0001", 9.0, FindingStatus.CONFIRMED)
@@ -256,15 +266,30 @@ async def test_asset_cap_refuses_an_import_that_would_exceed_it(topology: tuple[
     assert await service._store.asset_count("acme") == 0
     ok = InventoryBundle(assets=topology[:3])
     receipt = await service.import_bundle("acme", ok)
-    assert receipt.assets_total == 3 and entitlements.assets_monitored("acme") == 3
+    assert receipt.assets_total == 3 and await entitlements.assets_monitored("acme") == 3
     # Re-sending known assets does not count twice; one new asset does.
     await service.import_bundle("acme", ok)
     with pytest.raises(QuotaExceededError):
         await service.import_bundle("acme", InventoryBundle(assets=(topology[3],)))
     # Deleting frees quota and updates the gauge.
     assert await service.delete_asset("acme", topology[0].asset_id)
-    assert entitlements.assets_monitored("acme") == 2
+    assert await entitlements.assets_monitored("acme") == 2
     await service.import_bundle("acme", InventoryBundle(assets=(topology[3],)))
+
+
+async def test_billing_counts_assets_from_the_shared_store_not_a_per_replica_copy(
+    topology: tuple[Asset, Asset, Asset, Asset],
+) -> None:
+    shared = InMemoryInventoryStore()
+
+    def replica() -> tuple[InventoryService, EntitlementService]:
+        ent = EntitlementService(_plan(None), SubscriptionRegistry(development_default_plan_id="p"), InMemoryUsageLedger())
+        return InventoryService(shared, entitlements=ent), ent
+
+    (writer, _), (_, other_ent) = replica(), replica()
+    await writer.import_bundle("acme", InventoryBundle(assets=topology[:3]))
+    other = await other_ent.summary("acme")  # this replica never saw the import
+    assert other["assets_monitored"] == 3 and other["usage"]["assets_monitored"]["used"] == 3  # type: ignore[index]
 
 
 async def test_no_subscription_denies_inventory(topology: tuple[Asset, Asset, Asset, Asset]) -> None:

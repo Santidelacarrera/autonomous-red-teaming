@@ -37,7 +37,7 @@ export interface SecurityStatus {
   audit_logging: string;
   cors_origins_configured: number;
   recent_events: SecurityAuditEvent[];
-  metrics: Record<string, number>;
+  metrics?: Record<string, number>; // platform organization only
 }
 
 export type SimulationStatus = "created" | "running" | "waiting_approval" | "resuming" | "succeeded" | "completed" | "failed" | "rejected" | "cancelled";
@@ -117,6 +117,8 @@ export interface ExposureReport {
   dangerous_trusts: { source: string; target: string; relationship: string }[];
   escalation_relationships: { source: string; target: string; relationship: string }[];
   notes: string[];
+  /** Analyses the server did not run because the graph exceeds its work budget (e.g. "ranking", "betweenness", "single_points_of_failure"). */
+  skipped?: string[];
 }
 
 export interface SimulationReview {

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import calendar
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Protocol
 
@@ -174,7 +174,7 @@ class EntitlementService:
         self._subscriptions = subscriptions
         self._ledger = ledger
         self._clock = clock
-        self._assets: dict[str, int] = {}  # latest measured gauge per organization (not durable)
+        self._asset_counter: Callable[[str], Awaitable[int]] | None = None
 
     @property
     def ledger_durable(self) -> bool:
@@ -237,22 +237,18 @@ class EntitlementService:
             raise FeatureNotInPlanError(feature)
 
     # ------------------------------------------------------------------ assets gauge
-    def report_assets(self, organization_id: str, count: int) -> None:
-        """Record how many assets the organization monitors now. Only the inventory may call this."""
-        if count < 0:
-            raise ValueError("asset count must not be negative")
-        self._assets[organization_id] = count
+    def bind_asset_counter(self, counter: Callable[[str], Awaitable[int]]) -> None:
+        """Measure assets from the shared inventory store, so every replica reports the same count."""
+        self._asset_counter = counter
 
-    def assets_monitored(self, organization_id: str) -> int | None:
-        """Latest measured asset count, or ``None`` when nothing has measured it (unknown, not 0)."""
-        return self._assets.get(organization_id)
+    async def assets_monitored(self, organization_id: str) -> int | None:
+        """Current asset count, or ``None`` when no inventory is bound (unknown, not 0)."""
+        return None if self._asset_counter is None else await self._asset_counter(organization_id)
 
-    def check_assets(self, organization_id: str) -> EntitlementDecision | None:
+    async def check_assets(self, organization_id: str) -> EntitlementDecision | None:
         """Compare the measured asset count with the plan cap; ``None`` when it is not measured."""
-        count = self.assets_monitored(organization_id)
-        if count is None:
-            return None
-        return self._decide_assets(organization_id, count)
+        count = await self.assets_monitored(organization_id)
+        return None if count is None else self._decide_assets(organization_id, count)
 
     def require_asset_count(self, organization_id: str, count: int) -> EntitlementDecision:
         """Raise :class:`QuotaExceededError` unless holding ``count`` assets fits the plan."""
@@ -332,11 +328,12 @@ class EntitlementService:
                     "note": "No subscription: every metered action is denied."}
         plan = self._plans.get(sub.plan_id)
         window = self._period(organization_id)
+        assets = await self.assets_monitored(organization_id)
         usage: dict[str, dict[str, int | None]] = {}  # used is None for an unmeasured gauge
         if plan and window:
             for metric, limit in plan.limits.items():
                 used = (
-                    self._assets.get(organization_id)
+                    assets
                     if metric is Metric.ASSETS_MONITORED
                     else await self._ledger.total(organization_id, metric, *window)
                 )
@@ -346,7 +343,7 @@ class EntitlementService:
                     "remaining": None if limit is None or used is None else max(limit - used, 0),
                 }
         preview = (
-            compute_invoice_preview(plan, sub, self._assets.get(organization_id))
+            compute_invoice_preview(plan, sub, assets)
             if plan
             else InvoicePreview(None, "USD", basis=("subscription references an unknown plan",))
         )
@@ -356,7 +353,7 @@ class EntitlementService:
             "period": {"start": window[0].isoformat(), "end": window[1].isoformat()} if window else None,
             "usage": usage,
             "features": sorted(plan.features) if plan else [],
-            "assets_monitored": self._assets.get(organization_id),
+            "assets_monitored": assets,
             "invoice_preview": {
                 "amount": None if preview.amount is None else str(preview.amount),
                 "currency": preview.currency,

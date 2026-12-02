@@ -190,3 +190,27 @@ async def test_extend_visibility_keeps_attempt_and_owner(
     )
     assert pending[0]["times_delivered"] == 1
     assert pending[0]["consumer"] in (b"worker-1", "worker-1")
+
+
+async def test_reclaim_cursor_reaches_an_idle_entry_behind_recently_claimed_ones(redis_client: Redis) -> None:
+    """XAUTOCLAIM scans ~10 pending entries per call: restarting at 0 each time would starve entry 12."""
+    transport = RedisStreamsBrokerTransport(redis_client, FAST)
+    first = RedisStreamsJobConsumer(redis_client, "worker-a", FAST)
+    second = RedisStreamsJobConsumer(redis_client, "worker-b", FAST)
+    for index in range(12):
+        await transport.publish(_job(), f"dedup-{index}")
+    deliveries = [await first.receive(timeout_seconds=0.05) for _ in range(12)]
+    assert all(deliveries)
+    await asyncio.sleep(1.2)  # every pending entry is now past the 1s visibility timeout
+    for delivery in deliveries[:11]:
+        assert delivery is not None
+        await delivery.extend_visibility(1)  # refresh the idle timer of the first eleven only
+    last = deliveries[11]
+    assert last is not None
+
+    got = None
+    for _ in range(5):
+        got = await second.receive(timeout_seconds=0.05)
+        if got is not None:
+            break
+    assert got is not None and got.delivery_id == last.delivery_id

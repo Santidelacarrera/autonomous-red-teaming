@@ -6,6 +6,34 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Round 4 (2026-12-02)
+- **Approvals**: a reviewer can now reject a run whose automated pre-approval is BLOCKED or whose review package is
+  not ready (only approval is gated); the rejection and reason are recorded.
+- **Compliance**: the production app wires `ART_COMPLIANCE_EVIDENCE_ROOT` (it previously answered 409 regardless);
+  a warning is logged when it is unset.
+- **Tenancy/audit**: `/security/status` returns process metrics only to the platform organization; refused mesh
+  operations (out of scope, unsupported approver) are audited as `AUTHORIZATION_DENIED`; a JWKS outage answers
+  503 `DEPENDENCY_UNAVAILABLE` instead of 401 and no longer floods the log with authentication failures.
+- **Inventory/billing**: duplicate relationships in one bundle are a 422 (were a retry-forever 503); the monitored
+  asset count is read from the shared store, so every replica shows the same invoice preview.
+- **Mesh**: `/mesh/audit` and `/mesh/report` read only the last N envelopes; `intact` comes from the incrementally
+  verified head (same 15-minute full-verify bound mutations already use).
+- **API config**: `ART_MAX_REQUEST_BYTES` now drives the streamed body cap; the unused `ART_REQUEST_TIMEOUT_SECONDS`
+  was removed. `docs/api.md` documents the streaming cap and the `/review` route.
+- **Retention**: the job resolves the broker URL from `ART_BROKER_CREDENTIAL_SECRET_NAME` (or a pre-resolved
+  `ART_BROKER_URL`) instead of the credential-less endpoint, and purges dead letters last so a broker failure can no
+  longer block the database purge; purges run in 1000-row batches so a large backlog completes.
+- **Redis**: every client has connect/socket timeouts (5 s; the consumer adds its block time), so a black-holed Redis
+  answers 503 instead of hanging requests; stalled-message reclaim keeps its `XAUTOCLAIM` cursor.
+- **Migration 0008**: an index left INVALID by an interrupted `CREATE INDEX CONCURRENTLY` is dropped and rebuilt.
+- **Helm**: `secrets.databaseMigrationDsnSecretName` is required (default `ART_DATABASE_MIGRATION_DSN`); the app-role
+  DSN cannot run migrations once `app-role.sql` is applied. Installs that set it to empty must set a name.
+- **Audit sink**: reading recent events no longer blocks appends.
+- **Console**: skipped exposure analyses are labelled instead of shown as "no risk"; analysis calls wait 30 s
+  (server budget 20 s); polling retries 502/503/504; a failed logout still ends the IdP session and says the token
+  stays valid until expiry; result tabs refetch when a run finishes; approve/reject cannot double-submit; the
+  dashboard ignores the list filter; a page render error no longer signs the user out.
+
 ### Round 3 (2026-12-02)
 - **Console**: navigating between runs remounts the detail page, so a late response for run A can no longer be shown
   (or approved) under run B; the run list ignores stale responses and fetches once per page change; a retried

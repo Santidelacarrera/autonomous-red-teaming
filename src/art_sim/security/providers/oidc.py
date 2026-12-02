@@ -19,7 +19,11 @@ from tenacity import (
     wait_exponential_jitter,
 )
 
-from art_sim.domain.exceptions import AuthenticationError
+from art_sim.domain.exceptions import (
+    AuthenticationError,
+    DependencyUnavailableError,
+    ExternalDependencyError,
+)
 from art_sim.security.identity import (
     ORGANIZATION_ID_PATTERN,
     ApiRole,
@@ -147,8 +151,8 @@ class OidcIdentityProvider:
             if float(claims["exp"]) - float(claims["iat"]) > self._settings.max_token_lifetime_seconds:
                 raise AuthenticationError("Authentication credential is invalid")
             return self._identity(claims, token)
-        except AuthenticationError:
-            raise
+        except (AuthenticationError, ExternalDependencyError):
+            raise  # an IdP outage is a 503, never a failed login
         except (jwt.PyJWTError, KeyError, TypeError, ValueError) as error:
             raise AuthenticationError("Authentication credential is invalid") from error
 
@@ -211,7 +215,7 @@ class OidcIdentityProvider:
                 self._keys = parsed
                 self._cache_deadline = monotonic() + self._settings.jwks_cache_seconds
             except (httpx.HTTPError, TypeError, ValueError) as error:
-                raise AuthenticationError("Identity provider is unavailable") from error
+                raise DependencyUnavailableError("Identity provider is unavailable") from error
 
     async def _fetch_jwks(self) -> dict[str, Any]:
         if self._client is not None:

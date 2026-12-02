@@ -49,6 +49,8 @@ class InventoryService:
         self._store = store
         self._intel = intel
         self._entitlements = entitlements
+        if entitlements is not None:  # billing reads the count from the shared store, never a per-replica copy
+            entitlements.bind_asset_counter(store.asset_count)
 
     @property
     def durable(self) -> bool:
@@ -61,16 +63,10 @@ class InventoryService:
             known = {asset.asset_id for asset in current.assets}
             prospective = len(known | {asset.asset_id for asset in bundle.assets})
             self._entitlements.require_asset_count(organization_id, prospective)
-        receipt = await self._store.merge(organization_id, bundle)
-        if self._entitlements is not None:
-            self._entitlements.report_assets(organization_id, receipt.assets_total)
-        return receipt
+        return await self._store.merge(organization_id, bundle)
 
     async def delete_asset(self, organization_id: str, asset_id: UUID) -> bool:
-        removed = await self._store.delete_asset(organization_id, asset_id)
-        if removed and self._entitlements is not None:
-            self._entitlements.report_assets(organization_id, await self._store.asset_count(organization_id))
-        return removed
+        return await self._store.delete_asset(organization_id, asset_id)
 
     async def summary(self, organization_id: str) -> dict[str, object]:
         snap = await self._store.snapshot(organization_id)

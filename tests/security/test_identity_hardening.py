@@ -826,3 +826,97 @@ def test_production_rejects_a_missing_or_process_local_revocation_store(tmp_path
                 dependency_settings=_dependency_settings(),
                 scenario_ids=("shadow-demo",),
             )
+
+
+# ---------------------------------------------------------------- round-4 production composition
+
+
+def _prod_app(
+    tmp_path: Path,
+    issuer: _Issuer,
+    *,
+    audit: _DurableAudit | None = None,
+    settings: SecuritySettings | None = None,
+    dependencies: ProductionDependencySettings | None = None,
+    **extra: Any,
+) -> FastAPI:
+    return create_production_app(
+        authenticator=issuer.provider(),
+        rate_limiter=_DistributedLimiter(),
+        security_audit=audit or _DurableAudit(),
+        secret_provider=_SecretProvider(),
+        store=_ServerStore(tmp_path / "production.sqlite3"),
+        dispatcher=_DistributedDispatcher(),
+        telemetry=_ExternalTelemetry(),
+        token_revocations=_DistributedRevocations(),
+        security_settings=settings or _production_settings(issuer),
+        operational_settings=_operational_settings(tmp_path),
+        dependency_settings=dependencies or _dependency_settings(),
+        scenario_ids=("shadow-demo",),
+        **extra,
+    )
+
+
+def test_production_serves_the_compliance_report_when_an_evidence_root_is_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from art_sim.api.services import compliance_service_from_environment
+
+    issuer = _Issuer()
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    monkeypatch.setenv("ART_COMPLIANCE_EVIDENCE_ROOT", str(evidence))
+    settings = _production_settings(issuer).model_copy(update={"platform_organization_id": "platform"})
+    app = _prod_app(tmp_path, issuer, settings=settings, compliance_service=compliance_service_from_environment())
+    platform = {"Authorization": f"Bearer {issuer.token(roles=('platform_admin',), overrides={'org_id': 'platform'})}"}
+    with TestClient(app) as client:
+        assert client.get("/api/v1/compliance/report", headers=platform).status_code == 200
+
+    monkeypatch.delenv("ART_COMPLIANCE_EVIDENCE_ROOT")
+    assert compliance_service_from_environment() is None  # production: no checkout fallback, never fabricated
+    with TestClient(_prod_app(tmp_path, issuer, settings=settings)) as client:
+        assert client.get("/api/v1/compliance/report", headers=platform).status_code == 409
+
+
+def test_production_applies_the_configured_request_body_limit(tmp_path: Path) -> None:
+    issuer = _Issuer()
+    dependencies = _dependency_settings().model_copy(update={"max_request_bytes": 2048})
+    app = _prod_app(tmp_path, issuer, dependencies=dependencies)
+    with TestClient(app) as client:
+        too_big = client.post("/api/v1/simulations", content=b"x" * 3000)
+        assert too_big.status_code == 413 and too_big.json()["error"]["code"] == "REQUEST_TOO_LARGE"
+
+        def stream() -> Any:  # no Content-Length: counted as it streams
+            for _ in range(4):
+                yield b"x" * 1000
+
+        assert client.post("/api/v1/simulations", content=stream()).status_code == 413
+        assert client.post("/api/v1/simulations", content=b"x" * 500).status_code == 401  # under the cap: reaches auth
+
+
+async def test_jwks_outage_is_a_503_and_not_an_authentication_failure(tmp_path: Path) -> None:
+    issuer = _Issuer()
+
+    async def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("idp unreachable", request=request)
+
+    store = SqliteOperationalStore(tmp_path / "outage.sqlite3")
+    await store.initialize()
+    audit = InMemorySecurityAuditSink()
+    settings = SecuritySettings(
+        environment=RuntimeEnvironment.STAGING,
+        authentication_provider=AuthenticationProviderKind.OIDC,
+        oidc=issuer.settings(),
+    )
+    app = create_app(
+        SimulationService(store, ScenarioCatalog(("shadow-demo",))),
+        ApprovalService(store),
+        HealthService({"store": _healthy}),
+        OidcIdentityProvider(settings.oidc, httpx.AsyncClient(transport=httpx.MockTransport(down))),  # type: ignore[arg-type]
+        security_settings=settings,
+        rate_limiter=InMemoryRateLimiter(),
+        security_audit=audit,
+    )
+    out = TestClient(app).get("/api/v1/simulations", headers={"Authorization": f"Bearer {issuer.token()}"})
+    assert out.status_code == 503 and out.json()["error"]["code"] == "DEPENDENCY_UNAVAILABLE"
+    assert SecurityEventType.AUTHENTICATION_FAILURE not in [e.event_type for e in await audit.recent(limit=50)]

@@ -30,6 +30,9 @@ from art_sim.worker.jobs import SimulationJobV1
 
 _PAYLOAD_FIELD = b"payload"
 _CORRELATION_FIELD = b"correlation_id"
+# A hung Redis must surface as RedisError (fail closed), never as an indefinitely stalled coroutine.
+_DEFAULT_TIMEOUT_SECONDS = 5.0
+_HEALTH_CHECK_INTERVAL_SECONDS = 30
 
 
 class RedisStreamsSettings(BaseModel):
@@ -65,8 +68,21 @@ class RedisStreamsBrokerTransport:
         self._settings = settings or RedisStreamsSettings()
 
     @classmethod
-    def from_url(cls, url: str, settings: RedisStreamsSettings | None = None) -> RedisStreamsBrokerTransport:
-        return cls(Redis.from_url(url, decode_responses=False), settings)
+    def from_url(
+        cls,
+        url: str,
+        settings: RedisStreamsSettings | None = None,
+        *,
+        timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
+    ) -> RedisStreamsBrokerTransport:
+        client = Redis.from_url(
+            url,
+            decode_responses=False,
+            socket_connect_timeout=timeout_seconds,
+            socket_timeout=timeout_seconds,
+            health_check_interval=_HEALTH_CHECK_INTERVAL_SECONDS,
+        )
+        return cls(client, settings)
 
     async def publish(self, job: SimulationJobV1, deduplication_key: str) -> bool:
         """Publish once logically; return False when the dedup key already exists."""
@@ -207,6 +223,33 @@ class RedisStreamsJobConsumer:
         self._settings = settings or RedisStreamsSettings()
         self._paused = False
         self._group_ready = False
+        # XAUTOCLAIM scans only a few pending entries per call; resume where the last scan stopped.
+        self._reclaim_cursor = "0-0"
+
+    @classmethod
+    def from_url(
+        cls,
+        url: str,
+        consumer_name: str,
+        settings: RedisStreamsSettings | None = None,
+        *,
+        timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
+        max_block_seconds: float = 30.0,
+    ) -> RedisStreamsJobConsumer:
+        """Build a consumer whose socket timeout exceeds the longest ``receive`` block time.
+
+        ``receive(timeout_seconds=...)`` blocks inside XREADGROUP; the socket read timeout must
+        be longer than that block or every idle poll would raise a spurious timeout. Keep
+        ``receive`` timeouts at or below ``max_block_seconds``.
+        """
+        client = Redis.from_url(
+            url,
+            decode_responses=False,
+            socket_connect_timeout=timeout_seconds,
+            socket_timeout=timeout_seconds + max_block_seconds,
+            health_check_interval=_HEALTH_CHECK_INTERVAL_SECONDS,
+        )
+        return cls(client, consumer_name, settings)
 
     async def _ensure_group(self) -> None:
         if self._group_ready:
@@ -251,9 +294,13 @@ class RedisStreamsJobConsumer:
             self._settings.consumer_group,
             self._consumer,
             min_idle_time=min_idle,
-            start_id="0",
+            start_id=self._reclaim_cursor,
             count=1,
         )
+        next_id = claimed[0]
+        next_id = next_id.decode("utf-8") if isinstance(next_id, bytes) else str(next_id)
+        # "0-0" means the scan reached the end of the pending list: start over next time.
+        self._reclaim_cursor = "0-0" if next_id in ("0", "0-0") else next_id
         entries = claimed[1] if len(claimed) >= 2 else []
         if not entries:
             return None

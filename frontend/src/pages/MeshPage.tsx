@@ -101,7 +101,13 @@ export function MeshView({ incidents, total, audit, canOperate, onApprove, onRej
 
 function IncidentRow({ incident, canOperate, onApprove, onReject, onMonitor, onClose }: { readonly incident: MeshIncident; readonly canOperate: boolean; readonly onApprove: ViewProps["onApprove"]; readonly onReject: ViewProps["onReject"]; readonly onMonitor: ViewProps["onMonitor"]; readonly onClose: ViewProps["onClose"] }) {
   const [open, setOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const art = incident.artifact;
+  // Disable both buttons while a decision is in flight so it cannot be submitted twice.
+  const decide = async (run: ViewProps["onApprove"]): Promise<void> => {
+    setSubmitting(true);
+    try { await run(incident); } finally { setSubmitting(false); }
+  };
   return <>
     <tr>
       <td><button className="text-button" aria-expanded={open} onClick={() => setOpen(!open)}>{incident.finding.rule_id}</button></td>
@@ -119,8 +125,8 @@ function IncidentRow({ incident, canOperate, onApprove, onReject, onMonitor, onC
       {canOperate && incident.state === "VERIFIED" && onMonitor ? <p><button className="secondary-button" onClick={() => void onMonitor(incident)}>Run observation check</button></p> : null}
       {canClose(incident, canOperate) && onClose ? <p><button className="secondary-button" onClick={() => void onClose(incident)}>Close incident</button> <small>Closing reopens detection for this finding.</small></p> : null}
       {canDecide(incident, canOperate) ? <p>
-        <button className="primary-button" onClick={() => void onApprove(incident)}>Approve this exact patch</button>{" "}
-        <button className="danger-button" onClick={() => void onReject(incident)}>Reject</button>
+        <button className="primary-button" disabled={submitting} onClick={() => void decide(onApprove)}>Approve this exact patch</button>{" "}
+        <button className="danger-button" disabled={submitting} onClick={() => void decide(onReject)}>Reject</button>
       </p> : null}
     </td></tr> : null}
   </>;

@@ -37,10 +37,8 @@ spec:
           env:
             - name: ART_DATABASE_DSN_SECRET_NAME
               value: {{ .Values.secrets.databaseDsnSecretName | quote }}
-            {{- if .Values.secrets.databaseMigrationDsnSecretName }}
             - name: ART_MIGRATION_DATABASE_DSN_SECRET_NAME
-              value: {{ .Values.secrets.databaseMigrationDsnSecretName | quote }}
-            {{- end }}
+              value: {{ required "secrets.databaseMigrationDsnSecretName is required when migrations.enabled (migrations must run as the schema owner, not the unprivileged application role)" .Values.secrets.databaseMigrationDsnSecretName | quote }}
             - name: ART_SECRET_PROVIDER
               value: {{ .Values.config.ART_SECRET_PROVIDER | quote }}
             - name: ART_SECRETS_DIR

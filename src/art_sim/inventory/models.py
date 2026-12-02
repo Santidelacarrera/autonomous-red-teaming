@@ -60,6 +60,10 @@ class InventoryBundle(BaseModel):
             raise ValueError("an import must contain at least one asset, relationship or finding")
         if len({a.asset_id for a in self.assets}) != len(self.assets):
             raise ValueError("duplicate asset_id in one import")
+        # Same key as the store's ON CONFLICT target: a duplicate would otherwise fail inside PostgreSQL.
+        edges = {(r.source_asset_id, r.target_asset_id, r.relationship_type) for r in self.relationships}
+        if len(edges) != len(self.relationships):
+            raise ValueError("duplicate relationship (source, target, type) in one import")
         if len({f.finding_id for f in self.findings}) != len(self.findings):
             raise ValueError("duplicate vulnerability_id in one import")
         return self

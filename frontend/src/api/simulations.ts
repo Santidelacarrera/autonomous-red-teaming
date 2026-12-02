@@ -1,6 +1,8 @@
 import { ApiClient } from "./client";
 import type { AttackCatalogStatus, InventoryGraph, MeshAudit, MeshIncident, MeshStatus, BillingUsage, ComplianceReport, ExposureReport, InventoryExposure, Page, PrioritiesReport, Scenario, SecurityStatus, SimulationLifecycleEvent, SimulationReview, SimulationRun, SimulationStatus } from "./types";
 
+const ANALYSIS_TIMEOUT_MS = 30_000;
+
 export class SimulationApi {
   constructor(private readonly client: ApiClient) {}
 
@@ -40,9 +42,10 @@ export class SimulationApi {
     return this.client.request(`/api/v1/compliance/report?${query}`, { headers: { Accept: "application/pdf" } }, "blob");
   }
   billingUsage(): Promise<BillingUsage> { return this.client.request("/api/v1/billing/usage"); }
-  inventoryExposure(): Promise<InventoryExposure> { return this.client.request("/api/v1/inventory/exposure"); }
+  // Server analysis budget is 20 s; the default 10 s client timeout would abort a valid slow analysis.
+  inventoryExposure(): Promise<InventoryExposure> { return this.client.request("/api/v1/inventory/exposure", {}, "json", ANALYSIS_TIMEOUT_MS); }
   inventoryGraph(): Promise<InventoryGraph> { return this.client.request("/api/v1/inventory/graph"); }
-  priorities(limit = 50): Promise<PrioritiesReport> { return this.client.request(`/api/v1/inventory/priorities?limit=${limit}`); }
+  priorities(limit = 50): Promise<PrioritiesReport> { return this.client.request(`/api/v1/inventory/priorities?limit=${limit}`, {}, "json", ANALYSIS_TIMEOUT_MS); }
   meshIncidents(limit = 200): Promise<{ incidents: MeshIncident[]; total: number }> { return this.client.request(`/api/v1/mesh/incidents?limit=${limit}`); }
   meshClose(incidentId: string): Promise<MeshIncident> { return this.client.request(`/api/v1/mesh/incidents/${incidentId}/close`, { method: "POST" }); }
   attackCatalog(): Promise<AttackCatalogStatus> { return this.client.request("/api/v1/attack/catalog"); }

@@ -75,9 +75,11 @@ class RetentionJob:
     async def run(self, *, dry_run: bool = True) -> RetentionRunReport:
         """Purge (or, under ``dry_run``, count) every expired record class.
 
-        Narrow checkpoint/result/dead-letter purges run first, then the run purge, so a
+        Narrow checkpoint/result purges run first, then the run purge, so a
         dry run counts exactly what an execute run deletes (a run purge first would make the
-        narrower purges report 0 under execute but not under dry-run).
+        narrower purges report 0 under execute but not under dry-run). The broker dead-letter
+        purge runs after all database purges so a broker failure cannot block them (it is still
+        audited as ``failed`` and re-raised).
 
         A run is purged only once *every* dependent window has elapsed: ``purge_expired_runs``
         deletes the run and all its dependent rows together, so its cutoff is the oldest of the
@@ -97,10 +99,6 @@ class RetentionJob:
             counts["results"] = await self._store.purge_expired_results(
                 older_than=self._cutoff(self._settings.result_artifact_days), dry_run=dry_run
             )
-            if self._broker is not None:
-                counts["dead_letter"] = await self._broker.purge_dead_letter(
-                    older_than=self._cutoff(self._settings.dead_letter_days), dry_run=dry_run
-                )
             run_days = max(
                 self._settings.simulation_days,
                 self._settings.result_artifact_days,
@@ -109,6 +107,11 @@ class RetentionJob:
             counts["runs"] = await self._store.purge_expired_runs(
                 older_than=self._cutoff(run_days), dry_run=dry_run
             )
+            # Last: a broker outage must not block the (already committed) database purges.
+            if self._broker is not None:
+                counts["dead_letter"] = await self._broker.purge_dead_letter(
+                    older_than=self._cutoff(self._settings.dead_letter_days), dry_run=dry_run
+                )
         except Exception:
             # Best effort: never let an audit failure mask the purge error being re-raised.
             with contextlib.suppress(Exception):

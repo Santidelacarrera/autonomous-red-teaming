@@ -28,6 +28,7 @@ from art_sim.adapters.redis_streams_broker import RedisStreamsBrokerTransport, R
 from art_sim.adapters.redis_token_revocation import RedisTokenRevocationStore
 from art_sim.adapters.secret_provider_factory import secret_provider_from_environment
 from art_sim.api.production import create_production_app
+from art_sim.api.services import compliance_service_from_environment
 from art_sim.billing import EntitlementService, SubscriptionRegistry, billing_files_from_environment
 from art_sim.domain.exceptions import ConfigurationError
 from art_sim.intel.attack_catalog import attack_source_from_environment
@@ -147,4 +148,6 @@ async def build_production_app() -> FastAPI:
         mesh_health=mesh_store.health_check,
         entitlements=entitlements,
         entitlements_health=usage_ledger.health_check if usage_ledger is not None else None,
+        # No checkout fallback in production: the image ships no docs/tests to inspect.
+        compliance_service=compliance_service_from_environment(),
     )

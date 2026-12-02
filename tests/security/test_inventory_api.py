@@ -143,6 +143,13 @@ async def test_dangling_references_are_a_422_and_change_nothing(api: httpx.Async
     assert (await api.get("/api/v1/inventory", headers=bearer("viewer", "v", "acme"))).json()["assets"] == 0
 
 
+async def test_duplicate_relationship_in_one_bundle_is_a_422(api: httpx.AsyncClient) -> None:
+    body = _payload()
+    body["relationships"].append({**body["relationships"][0], "properties": {"note": "dup"}})
+    bad = await api.post("/api/v1/inventory/import", headers=bearer("operator", "op", "acme"), json=body)
+    assert bad.status_code == 422 and bad.json()["error"]["code"] == "INVALID_REQUEST"
+
+
 async def test_plan_cap_is_enforced_with_a_generic_402(api: httpx.AsyncClient) -> None:
     body = _payload()
     extra = [

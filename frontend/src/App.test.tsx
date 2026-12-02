@@ -179,6 +179,24 @@ describe("App data loading races", () => {
     await waitFor(() => expect(api.calls).toContain(`POST /api/v1/simulations/${idB}/approval`));
     expect(api.calls.some((c) => c.includes(`${idA}/approval`))).toBe(false);
   });
+
+describe("App resilience", () => {
+  it("does not apply the list page's status filter to the dashboard", async () => {
+    const fetchMock = stubApi(makeIdentity("viewer", ["simulation:read"]));
+    window.location.hash = "/simulations";
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to development" }));
+    await screen.findByRole("navigation");
+    fireEvent.change(await screen.findByLabelText("Status"), { target: { value: "failed" } });
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes("status=failed"))).toBe(true));
+    const before = fetchMock.mock.calls.length;
+    act(() => { window.location.hash = "/"; });
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(before));
+    const dashboardCalls = fetchMock.mock.calls.slice(before).map(([url]) => String(url)).filter((url) => url.includes("/api/v1/simulations?"));
+    expect(dashboardCalls.length).toBeGreaterThan(0);
+    expect(dashboardCalls.every((url) => !url.includes("status="))).toBe(true);
+  });
+});
 });
 
 function reviewFor(runId: string) {
