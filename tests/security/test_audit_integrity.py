@@ -72,10 +72,11 @@ async def test_first_link_chains_from_genesis(tmp_path: Path) -> None:
     assert json.loads(_lines(path)[0])["prev"] == GENESIS_HASH
 
 
-async def test_empty_log_is_valid(tmp_path: Path) -> None:
+async def test_empty_log_is_valid_only_when_legacy_is_allowed(tmp_path: Path) -> None:
     path = tmp_path / "audit.jsonl"
     JsonlDurableSecurityAuditSink(path, POLICY)
-    assert verify_audit_log(path).ok
+    assert verify_audit_log(path).kinds() == {"no_chain"}
+    assert verify_audit_log(path, allow_legacy=True).ok
 
 
 async def test_chain_survives_restart_and_concurrent_writers(tmp_path: Path) -> None:
@@ -235,6 +236,19 @@ async def test_legacy_pre_chain_lines_are_counted_and_still_readable(tmp_path: P
     assert (report.legacy_events, report.chained_events) == (1, 1)
     assert report.ok
     assert [e.subject for e in await sink.recent(10)] == ["user1", "user0"]
+
+
+async def test_bare_lines_after_the_chain_began_and_unchained_files_are_not_ok(tmp_path: Path) -> None:
+    path = tmp_path / "audit.jsonl"
+    await _log(path, 3)
+    forged = json.dumps(_event(99).model_dump(mode="json"))
+    _write(path, [*_lines(path), forged, json.dumps({"seq": 9, "event": None})])
+    assert [i.kind for i in verify_audit_log(path).issues] == ["unchained", "unchained"]
+    for content in ("", forged + "\n"):  # empty or all-legacy: forged-bare-file guard
+        bare = tmp_path / "bare.jsonl"
+        bare.write_text(content, encoding="utf-8")
+        assert verify_audit_log(bare).kinds() == {"no_chain"}
+        assert verify_audit_log(bare, allow_legacy=True).ok
 
 
 @pytest.mark.parametrize("garbage", ["not json", "[1,2,3]", '{"seq":"x","prev":1,"hash":2,"event":{}}'])

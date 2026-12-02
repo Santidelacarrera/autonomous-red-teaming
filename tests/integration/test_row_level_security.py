@@ -100,6 +100,7 @@ async def lab() -> AsyncGenerator[Lab]:
             f'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "{role}"'
         )
         await owner.execute(f'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO "{role}"')
+        await owner.execute(f'REVOKE ALL ON TABLE alembic_version FROM "{role}"')  # as deploy/postgres/app-role.sql
     finally:
         await owner.close()
     app_dsn = _with(admin_dsn, user=role, password=password)
@@ -283,3 +284,14 @@ async def test_coordinator_scope_holds_when_a_pooler_drops_startup_parameters(
         await PostgresOperationalStore(pool).health_check()
     finally:
         await pool.close()
+
+
+async def test_the_app_role_cannot_touch_the_migration_ledger(lab: Lab) -> None:
+    assert "REVOKE ALL ON TABLE alembic_version" in (REPO_ROOT / "deploy/postgres/app-role.sql").read_text()
+    conn = await asyncpg.connect(lab.app_dsn)
+    try:
+        for statement in ("UPDATE alembic_version SET version_num = '0001'", "SELECT * FROM alembic_version"):
+            with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                await conn.execute(statement)
+    finally:
+        await conn.close()

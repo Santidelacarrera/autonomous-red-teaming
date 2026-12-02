@@ -4,6 +4,7 @@ Usage:
 
     python scripts/verify_audit_log.py var/audit/security.jsonl
     python scripts/verify_audit_log.py audit.jsonl --expected-last-seq 120 --expected-head <sha256>
+    python scripts/verify_audit_log.py old.jsonl --allow-legacy   # empty / pre-chain file is otherwise a failure
     python scripts/verify_audit_log.py audit.jsonl --siem-ids siem-export.txt   # one event_id/line
 
 Exit status is 0 only when the log is intact (and, with ``--siem-ids``, the SIEM holds every
@@ -25,6 +26,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("log", type=Path, help="path to the JSONL audit log")
     parser.add_argument("--expected-last-seq", type=int, help="newest sequence number recorded elsewhere")
     parser.add_argument("--expected-head", help="head hash recorded elsewhere (needs --expected-last-seq)")
+    parser.add_argument(
+        "--allow-legacy", action="store_true", help="accept an empty or pre-chain-only log (default: fail)"
+    )
     parser.add_argument("--siem-ids", type=Path, help="file with the event_ids the SIEM received")
     args = parser.parse_args(argv)
 
@@ -32,7 +36,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {args.log} does not exist", file=sys.stderr)
         return 2
     report = verify_audit_log(
-        args.log, expected_last_seq=args.expected_last_seq, expected_head_hash=args.expected_head
+        args.log, expected_last_seq=args.expected_last_seq, expected_head_hash=args.expected_head,
+        allow_legacy=args.allow_legacy,
     )
     print(
         f"lines={report.total_lines} chained={report.chained_events} legacy={report.legacy_events} "

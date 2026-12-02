@@ -20,7 +20,9 @@ implemented** as `art_sim.retention.job.RetentionJob`, which applies the configu
 - `PostgresOperationalStore.purge_expired_runs` — deletes terminal simulation runs (and, in
   the same transaction, every dependent row: checkpoints, results, reviews, leases,
   idempotency records, operational audit events) once `updated_at` is older than
-  `ART_SIMULATION_RETENTION_DAYS`. A run that can still resume or has a pending approval is
+  `ART_SIMULATION_RETENTION_DAYS` **and** the result-artifact and checkpoint windows: the job
+  passes the oldest of the three cutoffs, so `simulation=90` / `result=365` keeps a
+  100-day-old run (and its results) until 365 days. A run that can still resume or has a pending approval is
   never selected (its status is not in `SimulationRunStateMachine.TERMINAL`).
 - `PostgresOperationalStore.purge_expired_checkpoints` /
   `purge_expired_results` — narrower, independent windows
@@ -32,8 +34,12 @@ implemented** as `art_sim.retention.job.RetentionJob`, which applies the configu
   (payload + failure reason), there is no separate raw-payload store to leave behind.
 
 Every purge method is dry-run capable (`dry_run=True` reports the count it would delete
-without deleting anything) and `RetentionJob.run()` writes one
-`SecurityEventType.DATA_RETENTION_PURGED` audit event per execution — a job that silently
+without deleting anything; the job runs the narrow purges before the run purge so dry-run
+counts equal what execute deletes) and `RetentionJob.run()` writes one
+`SecurityEventType.DATA_RETENTION_PURGED` audit event per execution — `result="succeeded"`
+with per-category counts in `subject`, or `result="failed"` with what was already deleted
+before the error is re-raised. `scripts/run_retention_job.py --execute` refuses to run
+(exit 2) without `ART_AUDIT_PATH`; `--dry-run` may run without it. A job that silently
 deletes historical data without leaving its own evidence of having run would defeat the
 audit trail the rest of this system is built around.
 

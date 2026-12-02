@@ -14,6 +14,7 @@ from art_sim.compliance import (
     ExecutionResult,
     FilesystemInspector,
     Framework,
+    evidence_root_from_environment,
     render_markdown,
     report_dict,
 )
@@ -151,3 +152,28 @@ def test_rendering_never_claims_compliance() -> None:
     payload = report_dict(report)
     assert payload["data_source"] == "repository-artifacts+operator-attestations"
     assert report_dict(report) == payload  # deterministic for a fixed clock
+
+
+def test_test_evidence_without_a_supplied_result_is_a_gap_not_evidence_available() -> None:
+    cap = Capability("c", "C", (Artifact(EvidenceKind.TEST, "tests/t.py", "t"),))
+    ctl = ControlMapping(Framework.CIS, "1.1", "t", ("c",))
+    engine = ComplianceEngine(_Fake({"tests/t.py"}), capabilities=(cap,), controls=(ctl,))
+    unsupplied = engine.assess(now=NOW).assessments[0]
+    assert unsupplied.status is ControlStatus.PARTIAL_EVIDENCE
+    assert unsupplied.gaps == ("tests/t.py: test execution result not supplied",)
+    assert engine.assess(now=NOW, test_results={"tests/t.py": True}).assessments[0].status is (
+        ControlStatus.EVIDENCE_AVAILABLE
+    )
+
+
+def test_evidence_root_comes_from_the_environment_and_never_from_a_missing_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ART_COMPLIANCE_EVIDENCE_ROOT", raising=False)
+    assert evidence_root_from_environment() is None
+    assert evidence_root_from_environment(tmp_path) == tmp_path
+    assert evidence_root_from_environment(tmp_path / "absent") is None
+    monkeypatch.setenv("ART_COMPLIANCE_EVIDENCE_ROOT", str(tmp_path))
+    assert evidence_root_from_environment(None) == tmp_path
+    monkeypatch.setenv("ART_COMPLIANCE_EVIDENCE_ROOT", str(tmp_path / "absent"))
+    assert evidence_root_from_environment(tmp_path) is None  # a bad explicit root is not silently replaced

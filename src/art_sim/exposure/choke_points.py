@@ -29,9 +29,14 @@ from art_sim.exposure.algorithms import (
     MinCut,
     betweenness_centrality,
     minimum_cut,
+    within_quadratic_budget,
 )
 from art_sim.exposure.graph import ExposureGraph
 from art_sim.exposure.paths import AttackRoute, RouteEnumeration, enumerate_routes
+
+# candidates x routes drives ranking (1 pass) and the greedy plan (up to 5 more); above this the
+# ranking is skipped and reported instead of burning minutes of CPU.
+MAX_RANKING_WORK = 1_000_000
 
 
 class CandidateKind(StrEnum):
@@ -139,6 +144,7 @@ class ChokePointReport:
     min_cut: MinCut
     min_cut_labels: tuple[str, ...]
     notes: tuple[str, ...]
+    skipped: tuple[str, ...] = ()  # analyses not run because the graph is above the work budget
 
 
 class ChokePointEngine:
@@ -164,7 +170,11 @@ class ChokePointEngine:
         mass = [self._mass(graph, r) for r in routes]
         total_mass = sum(mass)
         notes: list[str] = []
-        if enumeration.truncated:
+        if enumeration.steps_exhausted:
+            notes.append(
+                "Route enumeration hit its step budget (dense graph); routes found so far are a lower bound."
+            )
+        elif enumeration.truncated:
             notes.append(
                 f"Route enumeration hit the bound of {self._max_routes}; reductions are lower bounds."
             )
@@ -173,14 +183,24 @@ class ChokePointEngine:
             empty = minimum_cut(graph)
             return ChokePointReport(0, enumeration.truncated, 0.0, (), (), empty, (), tuple(notes))
 
-        between = betweenness_centrality(graph)
+        skipped: list[str] = []
+        between: dict[UUID, float] = {}
+        if within_quadratic_budget(graph):
+            between = betweenness_centrality(graph)
+        else:
+            skipped.append("betweenness")
+            notes.append("Graph too large for betweenness: skipped; betweenness is reported as 0, ranking uses route reduction only.")
         between_rank = {
             n: i + 1 for i, n in enumerate(sorted(between, key=lambda n: (-between[n], str(n))))
         }
         candidates = self._candidates(graph, routes)
+        rank_it = len(candidates) * len(routes) <= MAX_RANKING_WORK
+        if not rank_it:
+            skipped.append("ranking")
+            notes.append("Graph too large to rank mitigations: ranking and mitigation plan skipped.")
         scored = [
             self._evaluate(graph, c, routes, mass, total_mass, enumeration, between, between_rank)
-            for c in candidates
+            for c in (candidates if rank_it else [])
         ]
         scored.sort(
             key=lambda cp: (
@@ -203,7 +223,7 @@ class ChokePointEngine:
             )
         if self._catalog_is_unknown(ranked):
             notes.append("No mitigation cost/time catalog supplied: cost and effort are UNKNOWN, not zero.")
-        plan = self._greedy_plan(graph, candidates, routes, mass, total_mass, plan_steps)
+        plan = self._greedy_plan(graph, candidates, routes, mass, total_mass, plan_steps) if rank_it else ()
         return ChokePointReport(
             routes_total=len(routes),
             routes_truncated=enumeration.truncated,
@@ -213,6 +233,7 @@ class ChokePointEngine:
             min_cut=cut,
             min_cut_labels=labels,
             notes=tuple(notes),
+            skipped=tuple(skipped),
         )
 
     # ------------------------------------------------------------------ internals

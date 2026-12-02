@@ -61,16 +61,21 @@ export function SimulationDetailPage({
   const [actionError, setActionError] = useState<unknown>(null);
   const [tab, setTab] = useState<DetailTab>("overview");
 
-  const refresh = useCallback(async (): Promise<SimulationRun> => {
+  // `isActive` is false once the effect that started the refresh was cleaned up (runId changed or unmount): late responses must not touch state.
+  const refresh = useCallback(async (isActive: () => boolean): Promise<SimulationRun> => {
     try {
       const runValue = await api.get(runId);
-      setRun(runValue);
-      setRisk(isSuccessfulSimulation(runValue.status) ? await api.risk(runId) : null);
-      if (canReadAudit) setEvents((await api.events(runId)).items);
-      setError(null);
+      if (isActive()) setRun(runValue);
+      const riskValue = isSuccessfulSimulation(runValue.status) ? await api.risk(runId) : null;
+      if (isActive()) setRisk(riskValue);
+      const eventItems = canReadAudit ? (await api.events(runId)).items : null;
+      if (isActive()) {
+        if (eventItems) setEvents(eventItems);
+        setError(null);
+      }
       return runValue;
     } catch (reason: unknown) {
-      setError(reason);
+      if (isActive()) setError(reason);
       throw reason;
     }
   }, [api, canReadAudit, runId]);
@@ -81,7 +86,7 @@ export function SimulationDetailPage({
     let delay = pollInterval();
     const poll = async (): Promise<void> => {
       try {
-        const current = await refresh();
+        const current = await refresh(() => active);
         delay = pollInterval();
         if (active && shouldPollSimulation(current.status)) {
           timer = globalThis.setTimeout(() => void poll(), delay);

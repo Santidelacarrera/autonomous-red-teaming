@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -40,6 +41,20 @@ class ArtifactInspector(Protocol):
 
     def inspect(self, path: str) -> tuple[bool, str | None]:
         """Return (present, sha256-of-file-or-None-for-directories)."""
+
+
+EVIDENCE_ROOT_ENV = "ART_COMPLIANCE_EVIDENCE_ROOT"
+
+
+def evidence_root_from_environment(default: Path | None = None) -> Path | None:
+    """Directory holding the evidence artifacts, or None when none is available.
+
+    ``ART_COMPLIANCE_EVIDENCE_ROOT`` wins; ``default`` (a source checkout) is only for development.
+    A root that is not an existing directory is unavailable: callers must report that, never guess a path.
+    """
+    configured = os.getenv(EVIDENCE_ROOT_ENV)
+    root = Path(configured) if configured else default
+    return root if root is not None and root.is_dir() else None
 
 
 class FilesystemInspector:
@@ -181,6 +196,8 @@ class ComplianceEngine:
             return f"{item.ref}: {what}"
         if item.execution is ExecutionResult.FAILED:
             return f"{item.ref}: test run failed"
+        if item.execution is ExecutionResult.NOT_SUPPLIED:
+            return f"{item.ref}: test execution result not supplied"
         return None
 
     def _assess_control(

@@ -55,3 +55,9 @@ export function chokeIds(nodes: GraphNode[], chokeLabels: string[]): Set<string>
 }
 
 export const CRITICALITY_COLOR: Record<string, string> = { low: "#58d89a", medium: "#ecbd55", high: "#f08a5d", critical: "#f07b7b" };
+
+/** Node caption: crown jewels carry a star so the distinction does not rely on colour alone (crown jewel and critical share a red). */
+export function nodeLabel(node: Pick<GraphNode, "name" | "crown_jewel">, max = 18): string {
+  const label = `${node.crown_jewel ? "★ " : ""}${node.name}`;
+  return label.length > max ? `${label.slice(0, max - 1)}…` : label;
+}

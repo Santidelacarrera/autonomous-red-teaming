@@ -15,12 +15,12 @@ standards' text is not reproduced, consult the official documents).
 Every capability lists the artifacts that back it (design docs, tests, configuration/pipelines) and
 the **operational requirements** only an operator can attest (production TLS edge, SIEM, backups
 actually restored, a production IdP...). The engine checks each artifact on disk (existence + SHA-256;
-paths escaping the repository root count as absent) and each attestation.
+paths escaping the evidence root count as absent) and each attestation.
 
 | Status | Meaning |
 |---|---|
 | `evidence_available` | every artifact exists, no test run failed, every operational requirement has a valid attestation |
-| `partial_evidence` | some evidence exists but there are named gaps (missing file, failed test, missing/stale attestation) |
+| `partial_evidence` | some evidence exists but there are named gaps (missing file, failed test, test with no supplied execution result, missing/stale attestation) |
 | `no_evidence` | nothing usable, **or** no platform capability evidences the control (e.g. encryption at rest, delegated to the operator's storage) |
 | `out_of_platform_scope` | organizational controls (policies, people, incident-response plans) that software cannot evidence |
 
@@ -31,8 +31,16 @@ None of these means "compliant". Every report carries disclaimers saying so.
 * An **attestation** is `(requirement_id, attested_by, attested_at, reference)`. It does not count if
   it is future-dated, older than 365 days, or lacks an owner or reference.
 * **Test evidence** proves a test *exists*. Pass `test_results={path: bool}` (e.g. from CI) to record
-  that it ran; a failed result becomes a gap. Without results the report says so
-  (`test_results_supplied: false`, `test_evidence_without_execution_result: N`).
+  that it ran; a failed result becomes a gap. A test artifact with **no supplied result** is also a gap
+  (`<path>: test execution result not supplied`), so without CI results a control that relies on tests is at best
+  `partial_evidence`, never `evidence_available`. The report says so (`test_results_supplied: false`,
+  `test_evidence_without_execution_result: N`).
+* **Evidence root.** Artifacts are read from `ART_COMPLIANCE_EVIDENCE_ROOT` (a directory laid out like the
+  repository: `docs/`, `tests/`, ...). Unset, `art_sim.api.main` falls back to the source checkout only when it
+  really is one (`pyproject.toml` present). In the runtime image (`docs/` and `tests/` are excluded, and the
+  package lives in site-packages) nothing is found, so compliance reporting stays **unavailable**
+  (`409 RESULT_NOT_AVAILABLE`, warning in the log) instead of listing every artifact as missing or pretending
+  they exist. Mount or copy the evidence tree and set the variable to enable it.
 * With default composition **no control that needs an operational fact is `evidence_available`**:
   that is intended.
 

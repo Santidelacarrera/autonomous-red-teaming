@@ -168,7 +168,7 @@ async def test_upgrade_is_idempotent_against_an_already_initialized_database(
         version = await conn.fetchval("SELECT version_num FROM alembic_version")
     finally:
         await conn.close()
-    assert version == "0007"
+    assert version == "0008"
 
 
 async def test_upgrade_head_enables_forced_row_level_security_everywhere(
@@ -241,3 +241,27 @@ async def test_downgrade_0004_removes_only_the_inventory(migration_dsn: str) -> 
         await conn.close()
     assert (inventory, forced) == (0, 7)
 
+
+
+_HOT_PATH_INDEXES = {"ix_audit_events_run_seq", "ix_api_idempotency_run_id", "ix_inventory_rel_target"}
+
+
+async def test_0008_hot_path_indexes_exist_after_upgrade_and_are_dropped_by_downgrade(
+    migration_dsn: str,
+) -> None:
+    config = _config_for(migration_dsn)
+
+    async def present() -> set[str]:
+        conn = await asyncpg.connect(migration_dsn)
+        try:
+            rows = await conn.fetch("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'")
+        finally:
+            await conn.close()
+        return {r["indexname"] for r in rows} & _HOT_PATH_INDEXES
+
+    await _upgrade(config, "head")
+    assert await present() == _HOT_PATH_INDEXES
+    await _downgrade(config, "0007")
+    assert await present() == set()
+    await _upgrade(config, "head")  # re-applies cleanly (IF NOT EXISTS / IF EXISTS)
+    assert await present() == _HOT_PATH_INDEXES

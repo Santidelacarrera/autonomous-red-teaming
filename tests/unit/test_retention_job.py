@@ -132,6 +132,54 @@ async def test_every_run_emits_an_audit_event() -> None:
     assert audit_sink.events[0].result == "succeeded"
 
 
+async def test_success_event_carries_per_category_counts() -> None:
+    audit_sink = FakeAuditSink()
+    job = RetentionJob(FakeRetentionStore(), _settings(), broker=FakeRetentionBroker(), audit_sink=audit_sink)
+    await job.run(dry_run=False)
+    assert audit_sink.events[0].subject == "execute runs=3 checkpoints=2 results=1 dead_letter=5"
+
+
+async def test_run_cutoff_is_the_oldest_dependent_window() -> None:
+    frozen_now = datetime(2026, 1, 1, tzinfo=UTC)
+    store = FakeRetentionStore()
+    job = RetentionJob(
+        store, _settings(simulation_days=90, result_artifact_days=365, checkpoint_days=30), clock=lambda: frozen_now
+    )
+    await job.run(dry_run=True)
+    cutoffs = {name: older_than for name, older_than, _dry_run in store.calls}
+    assert cutoffs["runs"] == frozen_now - timedelta(days=365)  # results still in scope keep the run
+    assert cutoffs["results"] == frozen_now - timedelta(days=365)
+
+
+async def test_failure_mid_purge_emits_failed_event_and_reraises() -> None:
+    class FailingStore(FakeRetentionStore):
+        async def purge_expired_results(self, *, older_than: datetime, dry_run: bool) -> int:
+            raise RuntimeError("db down")
+
+    audit_sink = FakeAuditSink()
+    job = RetentionJob(FailingStore(), _settings(), audit_sink=audit_sink)
+    with pytest.raises(RuntimeError, match="db down"):
+        await job.run(dry_run=False)
+    assert len(audit_sink.events) == 1
+    event = audit_sink.events[0]
+    assert event.event_type == SecurityEventType.DATA_RETENTION_PURGED
+    assert event.result == "failed"
+    assert event.subject == "execute runs=0 checkpoints=2 results=0 dead_letter=0"  # what was already deleted
+
+
+async def test_audit_failure_does_not_mask_the_purge_error() -> None:
+    class BrokenSink(FakeAuditSink):
+        async def append(self, event: SecurityAuditEvent) -> None:
+            raise OSError("audit disk full")
+
+    class FailingStore(FakeRetentionStore):
+        async def purge_expired_runs(self, *, older_than: datetime, dry_run: bool) -> int:
+            raise RuntimeError("db down")
+
+    with pytest.raises(RuntimeError, match="db down"):
+        await RetentionJob(FailingStore(), _settings(), audit_sink=BrokenSink()).run(dry_run=False)
+
+
 async def test_missing_audit_sink_does_not_fail_the_run() -> None:
     store = FakeRetentionStore()
     job = RetentionJob(store, _settings(), audit_sink=None)

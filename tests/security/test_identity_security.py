@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -338,3 +339,40 @@ async def test_oversized_request_body_is_rejected_before_routing(tmp_path: Path)
     )
     assert response.status_code == 413
     assert response.json()["error"]["code"] == "REQUEST_TOO_LARGE"
+
+
+async def test_streamed_body_without_content_length_is_capped(tmp_path: Path) -> None:
+    """A chunked body has no Content-Length to pre-check; the byte count is enforced while it streams."""
+    client, _ = await _secured_client(tmp_path)
+    headers = {"Authorization": "Bearer development:operator:operator-user"}
+
+    def chunks() -> Iterator[bytes]:
+        yield b'{"scenario_id": "'
+        for _ in range(40):
+            yield b"x" * 2_000
+        yield b'"}'
+
+    response = client.post("/api/v1/simulations", headers=headers, content=chunks())
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "REQUEST_TOO_LARGE"
+    assert response.headers["X-Request-ID"] == response.json()["error"]["request_id"]
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+
+    def small() -> Iterator[bytes]:
+        yield b'{"scenario_id": '
+        yield b'"shadow-demo"}'
+
+    ok = client.post("/api/v1/simulations", headers=headers | {"Content-Type": "application/json"}, content=small())
+    assert ok.status_code == 202
+
+
+async def test_rate_limit_bucket_is_per_organization_not_per_subject(tmp_path: Path) -> None:
+    """The same `sub` in two organizations must not share a bucket (and still limits within one)."""
+    client, _ = await _secured_client(tmp_path, settings=SecuritySettings(simulation_creates_per_minute=1))
+    body = {"scenario_id": "shadow-demo"}
+    org_a = {"Authorization": "Bearer development:operator:alice#org-a"}
+    org_b = {"Authorization": "Bearer development:operator:alice#org-b"}
+
+    assert client.post("/api/v1/simulations", headers=org_a, json=body).status_code == 202
+    assert client.post("/api/v1/simulations", headers=org_b, json=body).status_code == 202
+    assert client.post("/api/v1/simulations", headers=org_a, json=body).status_code == 429

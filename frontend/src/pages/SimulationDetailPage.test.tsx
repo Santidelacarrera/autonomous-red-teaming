@@ -173,4 +173,19 @@ describe("SimulationDetailPage durable lifecycle", () => {
     fireEvent.keyDown(screen.getByRole("tab", { name: "Overview" }), { key: "ArrowLeft" });
     expect(screen.getByRole("tab", { name: "Report" })).toHaveAttribute("aria-selected", "true");
   });
+
+  it("ignores a late response for the previous run after the runId changes", async () => {
+    const idB = "bbbbbbbb-1234-4234-9234-123456789abc";
+    let resolveA: (value: SimulationRun) => void = () => undefined;
+    const api = apiFor(run("created"));
+    api.get.mockImplementation((id: string) => id === idB
+      ? Promise.resolve(run("failed", { run_id: idB, error_code: "B_ERROR" }))
+      : new Promise<SimulationRun>((resolve) => { resolveA = resolve; }));
+    const view = render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove onBack={vi.fn()} />);
+    view.rerender(<SimulationDetailPage api={api as unknown as SimulationApi} runId={idB} canApprove onBack={vi.fn()} />);
+    expect(await screen.findByText("B_ERROR")).toBeInTheDocument();
+    await act(async () => { resolveA(run("created")); await Promise.resolve(); });
+    expect(screen.getByText(idB)).toBeInTheDocument();
+    expect(screen.queryByText(baseRun.run_id)).toBeNull();
+  });
 });

@@ -17,6 +17,14 @@ from art_sim.exposure.graph import Edge, ExposureGraph
 
 _EPS = 1e-9
 INF_CAPACITY = 1e18
+# Per-node sweeps (betweenness, closeness, single points of failure) and community merging cost
+# ~nodes x edges; above this product (e.g. 1,000 x 1,000) they are skipped and reported as such.
+QUADRATIC_MAX_WORK = 1_000_000
+
+
+def within_quadratic_budget(graph: ExposureGraph) -> bool:
+    """True when the O(V x E) analyses are cheap enough to run for this graph."""
+    return len(graph.assets) * len(graph.edges) <= QUADRATIC_MAX_WORK
 
 
 # --------------------------------------------------------------------------- shortest paths

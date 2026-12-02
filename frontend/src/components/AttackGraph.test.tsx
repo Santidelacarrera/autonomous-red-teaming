@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { GraphEdge, GraphNode } from "../api/types";
-import { chokeIds, layoutLayers } from "../utils/graph";
+import { chokeIds, layoutLayers, nodeLabel } from "../utils/graph";
 import { AttackGraph } from "./AttackGraph";
 
 const node = (id: string, name: string, over: Partial<GraphNode> = {}): GraphNode => ({ id, name, type: "compute", criticality: "medium", environment: "production", crown_jewel: false, entry: false, findings: 0, ...over });
@@ -43,10 +43,26 @@ describe("chokeIds", () => {
   });
 });
 
+describe("nodeLabel", () => {
+  it("marks crown jewels with a star and truncates to the limit", () => {
+    expect(nodeLabel({ name: "db", crown_jewel: true })).toBe("★ db");
+    expect(nodeLabel({ name: "web", crown_jewel: false })).toBe("web");
+    expect(nodeLabel({ name: "a-very-long-asset-name", crown_jewel: true })).toHaveLength(18);
+  });
+});
+
 describe("AttackGraph", () => {
+  it("keeps focusable nodes reachable (group, not img) and shows non-colour cues and the criticality legend", () => {
+    render(<AttackGraph nodes={nodes} edges={edges} />);
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.getByRole("button", { name: /^db, database, high, crown jewel$/ })).toBeTruthy();
+    expect(screen.getByText("★ db")).toBeTruthy();
+    for (const level of ["low", "medium", "high", "critical"]) expect(screen.getByText(level)).toBeTruthy();
+  });
+
   it("draws every asset and explains what an asset reaches when it is selected", () => {
     render(<AttackGraph nodes={nodes} edges={edges} chokeLabels={["web"]} />);
-    expect(screen.getByRole("img", { name: /5 assets and 3 relationships/ })).toBeTruthy();
+    expect(screen.getByRole("group", { name: /5 assets and 3 relationships/ })).toBeTruthy();
     expect(screen.getByText(/1 asset\(s\) in the last column cannot be reached/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^web,/ }));
     expect(screen.getByRole("status").textContent).toMatch(/named as a choke point/);

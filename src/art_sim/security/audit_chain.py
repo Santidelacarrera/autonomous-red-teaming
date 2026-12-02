@@ -88,8 +88,14 @@ def verify_audit_log(
     *,
     expected_last_seq: int | None = None,
     expected_head_hash: str | None = None,
+    allow_legacy: bool = False,
 ) -> AuditVerificationReport:
-    """Re-derive the chain of ``path`` and report every integrity defect found."""
+    """Re-derive the chain of ``path`` and report every integrity defect found.
+
+    Strict by default: a file with no chained line (empty, or only pre-chain lines) is not OK,
+    or a forged bare-event file would pass. ``allow_legacy`` accepts that case for a file that
+    really predates the chain; a bare line *after* the first chained one is always a defect.
+    """
     lines = path.read_text(encoding="utf-8").splitlines()
     issues: list[ChainIssue] = []
     seen_event_ids: dict[str, int] = {}
@@ -113,8 +119,11 @@ def verify_audit_log(
             continue
         event = document.get("event")
         if event is None:
-            # Pre-chain format: the line *is* the event. Counted, never silently trusted.
+            # Pre-chain format: the line *is* the event. Counted, never silently trusted, and
+            # only plausible before the chain starts: afterwards it is a forged/unchained line.
             legacy += 1
+            if chained:
+                issues.append(ChainIssue("unchained", number, "bare event after the chain began"))
             _track_event_id(document, number, seen_event_ids, issues)
             continue
         seq, prev, claimed = document.get("seq"), document.get("prev"), document.get("hash")
@@ -148,6 +157,8 @@ def verify_audit_log(
         prev_hash = claimed
         prev_seq = seq if prev_seq is None else max(prev_seq, seq)
 
+    if not chained and not allow_legacy:
+        issues.append(ChainIssue("no_chain", len(lines), "log holds no chained event"))
     if expected_last_seq is not None and (prev_seq is None or prev_seq < expected_last_seq):
         issues.append(
             ChainIssue(

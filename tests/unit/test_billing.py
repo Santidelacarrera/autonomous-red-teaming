@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -150,3 +150,20 @@ async def test_invalid_inputs_are_rejected() -> None:
         Subscription("o", "p", datetime(2026, 1, 31, tzinfo=UTC))  # day > 28
     with pytest.raises(ValueError):
         await _service(_Clock(ANCHOR)).check("acme", Metric.SIMULATION_RUN, 0)
+
+
+@pytest.mark.parametrize("offset", [-12, -5, 0, 5, 14])
+@pytest.mark.parametrize("anchor_day", [1, 15, 29, 31])
+def test_billing_period_always_contains_now_across_offsets_and_month_ends(offset: int, anchor_day: int) -> None:
+    anchor = datetime(2026, 1, anchor_day, 0, 0, tzinfo=timezone(timedelta(hours=offset)))
+    for month, day in ((1, 31), (2, 28), (2, 1), (3, 1), (3, 31), (12, 31)):
+        for hour in (0, 12, 20, 23):
+            now = datetime(2026, month, day, hour, 59, tzinfo=UTC)
+            if now < anchor:
+                continue
+            start, end = billing_period(anchor, now)
+            assert start <= now < end
+    # the reported case: already Feb 1 at +05, so Jan 1..Feb 1 would leave now outside
+    plus5 = datetime(2026, 1, 1, tzinfo=timezone(timedelta(hours=5)))
+    start, end = billing_period(plus5, datetime(2026, 1, 31, 20, 0, tzinfo=UTC))
+    assert (start, end) == (plus5.replace(month=2), plus5.replace(month=3))
