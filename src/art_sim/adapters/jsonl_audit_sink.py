@@ -117,11 +117,13 @@ class JsonlDurableSecurityAuditSink:
         """
         if not 1 <= limit <= 200:
             raise ValueError("Audit limit must be 1..200")
-        async with self._lock:
-            try:
-                raw = await asyncio.to_thread(self._read_tail_sync, limit, organization_id)
-            except OSError as error:
-                raise DependencyUnavailableError("Audit storage is unavailable") from error
+        # No append lock: the file is append-only, so a concurrent writer can at worst leave a
+        # torn last line, which ``_is_json_object`` skips. Holding it would block every audit
+        # append (and so every request) for the duration of a whole-file scan.
+        try:
+            raw = await asyncio.to_thread(self._read_tail_sync, limit, organization_id)
+        except OSError as error:
+            raise DependencyUnavailableError("Audit storage is unavailable") from error
         events = [_event_from_line(entry) for entry in raw]
         if organization_id is not None:
             events = [event for event in events if event.organization_id == organization_id]

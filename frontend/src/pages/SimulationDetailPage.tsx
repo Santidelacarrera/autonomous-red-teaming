@@ -164,10 +164,10 @@ export function SimulationDetailPage({
         : tab === "risk"
           ? <RiskCard before={risk?.risk_before ?? null} after={risk?.risk_after ?? null} />
           : tab === "exposure"
-            ? <ExposurePanel api={api} runId={runId} />
+            ? <ExposurePanel key={run.status} api={api} runId={runId} />
           : tab === "approval"
             ? <Approval api={api} run={run} canApprove={canApprove} error={actionError} onDecision={decide} />
-            : <ResultPanel api={api} runId={runId} section={tab} />}
+            : <ResultPanel key={run.status} api={api} runId={runId} section={tab} />}
     </Panel></div>
   </>;
 }
@@ -223,6 +223,7 @@ function Approval({
   const [reason, setReason] = useState("");
   const [review, setReview] = useState<SimulationReview | null>(null);
   const [reviewError, setReviewError] = useState<unknown>(null);
+  const [submitting, setSubmitting] = useState(false);
   const pending = run.status === "waiting_approval" && run.approval_status === "pending";
   useEffect(() => {
     let active = true;
@@ -239,7 +240,12 @@ function Approval({
       });
     return () => { active = false; };
   }, [api, run.review_ready, run.run_id]);
-  const decisionReady = review?.automated_preapproval.status === "recommended_for_human_approval" && reason.trim().length >= 10;
+  // Block a second click while the first decision is in flight (a double submit would hit the approval gate twice).
+  const submit = async (decision: "approved" | "rejected"): Promise<void> => {
+    setSubmitting(true);
+    try { await onDecision(decision, reason.trim()); } finally { setSubmitting(false); }
+  };
+  const decisionReady = !submitting && review?.automated_preapproval.status === "recommended_for_human_approval" && reason.trim().length >= 10;
   return <div className="approval">
     <span className="proposal-label">SIMULATED REMEDIATION · HUMAN REVIEW GATE</span>
     <h3>{run.approval_status}</h3>
@@ -269,8 +275,8 @@ function Approval({
           <textarea value={reason} minLength={10} maxLength={512} onChange={(event) => setReason(event.target.value)} placeholder="Explain why this countermeasure should be approved or rejected." />
         </label>
         <div className="decision-actions">
-          <button className="primary-button" disabled={!decisionReady} onClick={() => void onDecision("approved", reason.trim())}>Approve simulated workflow</button>
-          <button className="danger-button" disabled={!decisionReady} onClick={() => void onDecision("rejected", reason.trim())}>Reject proposal</button>
+          <button className="primary-button" disabled={!decisionReady} onClick={() => void submit("approved")}>Approve simulated workflow</button>
+          <button className="danger-button" disabled={!decisionReady} onClick={() => void submit("rejected")}>Reject proposal</button>
         </div>
       </>
       : <p className="permission-note">{pending ? "Your verified identity cannot approve this workflow." : "No pending approval is available for this run."}</p>}

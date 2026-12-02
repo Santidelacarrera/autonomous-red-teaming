@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 
 from art_sim.api.app import create_app
 from art_sim.api.services import ApprovalService, ScenarioCatalog, SimulationService
-from art_sim.domain.exceptions import AuthenticationError
+from art_sim.domain.exceptions import AuthenticationError, DependencyUnavailableError
 from art_sim.platform.config import RuntimeEnvironment
 from art_sim.platform.health import HealthService
 from art_sim.platform.sqlite import SqliteOperationalStore
@@ -126,7 +126,7 @@ async def test_untrusted_tls_is_a_provider_outage_not_an_acceptance() -> None:
     # No CA bundle -> the self-signed certificate must not be trusted.
     client = httpx.AsyncClient(timeout=5.0)
     try:
-        with pytest.raises(AuthenticationError):
+        with pytest.raises(DependencyUnavailableError):
             await OidcIdentityProvider(_settings(), client=client).health_check()
     finally:
         await client.aclose()

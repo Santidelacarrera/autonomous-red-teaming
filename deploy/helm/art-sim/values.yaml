@@ -98,9 +98,10 @@ secrets:
   # security (migration 0003) only protects data from a role that is neither the schema owner nor
   # a superuser/BYPASSRLS role -- provision it with deploy/postgres/app-role.sql.
   databaseDsnSecretName: ART_DATABASE_DSN
-  # DSN of the schema OWNER, read only by the migration Job. Leave empty to fall back to the
-  # application DSN (works, but then the application runs with owner rights: not recommended).
-  databaseMigrationDsnSecretName: ""
+  # DSN of the schema OWNER, read only by the migration Job. REQUIRED while migrations.enabled
+  # (the chart refuses to render without it): migrating with the application DSN would force the
+  # unprivileged role to own the schema and defeat row-level security.
+  databaseMigrationDsnSecretName: ART_DATABASE_MIGRATION_DSN
   brokerCredentialSecretName: ART_BROKER_CREDENTIAL
 
 service:

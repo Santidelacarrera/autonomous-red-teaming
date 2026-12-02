@@ -13,6 +13,7 @@ from art_sim.api.app import create_app
 from art_sim.api.services import (
     ApprovalService,
     CancellationService,
+    ComplianceService,
     ExposureService,
     ScenarioCatalog,
     SimulationResultService,
@@ -73,6 +74,7 @@ def create_production_app(
     mesh_health: Callable[[], Awaitable[None]] | None = None,
     entitlements: EntitlementService | None = None,
     entitlements_health: Callable[[], Awaitable[None]] | None = None,
+    compliance_service: ComplianceService | None = None,
 ) -> FastAPI:
     """Compose production from explicit real adapters and validate them before serving.
 
@@ -235,4 +237,6 @@ def create_production_app(
         mesh_service=mesh_service,
         attack_source=attack_source,
         entitlements=entitlements,
+        compliance_service=compliance_service,
+        max_request_bytes=dependency_settings.max_request_bytes,
     )

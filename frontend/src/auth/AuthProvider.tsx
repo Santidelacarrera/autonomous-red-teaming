@@ -53,14 +53,21 @@ export function AuthProvider({ children, oidcAdapter }: { readonly children: Rea
   const expire = useCallback(() => { setToken(null); setIdentity(null); setError("Your authentication is missing or has expired."); }, []);
   const logout = useCallback(async (): Promise<void> => {
     const current = token;
+    let failure: string | null = null;
     setLoading(true);
     try {
       if (current) await new ApiClient(apiBaseUrl, () => current).request<void>("/api/v1/logout", { method: "POST" });
+    } catch {
+      failure = "Sign-out could not be confirmed by the server; the token stays valid until it expires.";
+    }
+    try {
       if (identity?.authentication.method === "oidc" && oidcAdapter) await oidcAdapter.endSession(identity);
+    } catch {
+      failure ??= "Sign-out could not be confirmed by the identity provider.";
     } finally {
       setToken(null);
       setIdentity(null);
-      setError(null);
+      setError(failure);
       setLoading(false);
       window.location.hash = "/";
     }

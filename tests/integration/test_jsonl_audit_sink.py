@@ -83,3 +83,30 @@ async def test_unwritable_path_maps_to_dependency_unavailable(tmp_path: Path) ->
     sink._path = broken / "nested.jsonl"
     with pytest.raises(DependencyUnavailableError):
         await sink.append(_event("x"))
+
+
+async def test_append_is_not_blocked_by_a_slow_recent_scan(
+    sink: JsonlDurableSecurityAuditSink, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import threading
+
+    await sink.append(_event("before"))
+    scanning, release = threading.Event(), threading.Event()
+    real_read = sink._read_tail_sync
+
+    def slow_read(limit: int, organization_id: str | None = None) -> list[str]:
+        scanning.set()
+        assert release.wait(10)
+        return real_read(limit, organization_id)
+
+    monkeypatch.setattr(sink, "_read_tail_sync", slow_read)
+    reader = asyncio.create_task(sink.recent(limit=5))
+    while not scanning.is_set():
+        await asyncio.sleep(0.01)
+    try:
+        await asyncio.wait_for(sink.append(_event("during")), timeout=5)  # would hang if recent held the lock
+    finally:
+        release.set()
+    assert "before" in [e.subject for e in await reader]
+    assert [e.subject for e in await sink.recent(limit=5)] == ["during", "before"]

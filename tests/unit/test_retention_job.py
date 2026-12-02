@@ -167,6 +167,21 @@ async def test_failure_mid_purge_emits_failed_event_and_reraises() -> None:
     assert event.subject == "execute runs=0 checkpoints=2 results=0 dead_letter=0"  # what was already deleted
 
 
+async def test_broker_failure_does_not_block_database_purges() -> None:
+    class FailingBroker(FakeRetentionBroker):
+        async def purge_dead_letter(self, *, older_than: datetime, dry_run: bool) -> int:
+            raise RuntimeError("broker down")
+
+    store = FakeRetentionStore()
+    audit_sink = FakeAuditSink()
+    job = RetentionJob(store, _settings(), broker=FailingBroker(), audit_sink=audit_sink)
+    with pytest.raises(RuntimeError, match="broker down"):
+        await job.run(dry_run=False)
+    assert [name for name, _, _ in store.calls] == ["checkpoints", "results", "runs"]
+    assert [e.result for e in audit_sink.events] == ["failed"]
+    assert audit_sink.events[0].subject == "execute runs=3 checkpoints=2 results=1 dead_letter=0"
+
+
 async def test_audit_failure_does_not_mask_the_purge_error() -> None:
     class BrokenSink(FakeAuditSink):
         async def append(self, event: SecurityAuditEvent) -> None:

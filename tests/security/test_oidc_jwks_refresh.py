@@ -12,7 +12,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 
-from art_sim.domain.exceptions import AuthenticationError
+from art_sim.domain.exceptions import AuthenticationError, DependencyUnavailableError
 from art_sim.security.providers import oidc as oidc_module
 from art_sim.security.providers.oidc import OidcIdentityProvider, OidcSettings
 
@@ -155,12 +155,14 @@ async def test_health_fails_when_cache_empty_or_expired_and_idp_fails(clock: _Cl
     idp = _Idp()
     idp.failing = True
     provider = idp.provider()
-    with pytest.raises(AuthenticationError):
+    with pytest.raises(DependencyUnavailableError):
         await provider.health_check()
 
     idp.failing = False
     await provider.health_check()
     idp.failing = True
     clock.now += 301  # cache expired
-    with pytest.raises(AuthenticationError):
+    with pytest.raises(DependencyUnavailableError):
         await provider.health_check()
+    with pytest.raises(DependencyUnavailableError):  # a token validated during the outage is not a bad credential
+        await provider.validate_token(idp.token("key-1"))

@@ -17,6 +17,8 @@ from art_sim.mesh.service import MeshService
 from art_sim.mesh.store import InMemoryMeshStore, MeshStoreError
 from art_sim.platform.health import HealthService
 from art_sim.platform.sqlite import SqliteOperationalStore
+from art_sim.security.audit import InMemorySecurityAuditSink
+from art_sim.security.config import SecuritySettings
 from art_sim.worker.fixtures import shadow_scenario_catalog
 
 VIEWER = {"Authorization": "Bearer development:viewer:vera#org-a"}
@@ -38,6 +40,8 @@ async def _client(tmp_path: Path, *, configured: bool = True, mesh: bool = True)
         ApprovalService(store),
         HealthService({"store": _healthy}),
         DevelopmentHeaderAuthenticator(enabled=True),
+        security_settings=SecuritySettings(platform_organization_id="platform"),
+        security_audit=InMemorySecurityAuditSink(),
         mesh_service=service if mesh else None,
     )
     return TestClient(app)
@@ -103,6 +107,22 @@ async def test_unknown_asset_and_unconfigured_organization_fail_closed(tmp_path:
     none = bare.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET})
     assert none.status_code == 409 and none.json()["error"]["code"] == "MESH_NOT_CONFIGURED"
     assert bare.get("/api/v1/mesh/incidents", headers=VIEWER).json()["incidents"] == []
+
+
+async def test_scope_and_approver_refusals_are_counted_and_audited_as_authorization_denials(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    tls = _by_rule(client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET}).json())["LAB-TLS"]
+    odd = {"Authorization": "Bearer development:operator:al$ce#org-a"}  # not a recordable approver identity
+    refused = client.post(
+        f"/api/v1/mesh/incidents/{tls['incident_id']}/approve", headers=odd, json={"artifact_sha256": tls["artifact"]["sha256"]}
+    )
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "APPROVER_IDENTITY_UNSUPPORTED"
+    assert client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": "prod-db"}).status_code == 403
+    status = client.get("/api/v1/security/status", headers={"Authorization": "Bearer development:admin:root#platform"}).json()
+    assert status["metrics"]["authorization_denied_total"] == 2
+    org_a = client.get("/api/v1/security/status", headers={"Authorization": "Bearer development:admin:root#org-a"}).json()
+    denied = [e for e in org_a["recent_events"] if e["event_type"] == "authorization.denied"]
+    assert {e["subject"] for e in denied} == {"al$ce", "alice"}
 
 
 async def test_unauthenticated_and_unconfigured_service(tmp_path: Path) -> None:
@@ -179,7 +199,7 @@ async def test_listing_supports_pagination(tmp_path: Path) -> None:
 
 async def test_connector_failures_are_502_and_counted_without_leaking_details(tmp_path: Path) -> None:
     client = await _client(tmp_path)
-    admin = {"Authorization": "Bearer development:admin:root#org-a"}
+    admin = {"Authorization": "Bearer development:admin:root#platform"}  # process-global counters: platform org only
     assert client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": LAB_ASSET}).status_code == 200
     stats = client.get("/api/v1/security/status", headers=admin).json()
     metrics = stats["metrics"]

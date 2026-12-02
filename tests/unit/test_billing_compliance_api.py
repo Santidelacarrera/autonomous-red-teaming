@@ -37,6 +37,7 @@ OWNER = {"Authorization": "Bearer development:operator:alice#org-a"}
 ADMIN_A = {"Authorization": "Bearer development:admin:root#org-a"}
 ADMIN_B = {"Authorization": "Bearer development:admin:root#org-b"}
 ADMIN_C = {"Authorization": "Bearer development:admin:root#org-c"}
+PLATFORM_ADMIN = {"Authorization": "Bearer development:admin:root#platform"}
 OWNER_C = {"Authorization": "Bearer development:operator:carol#org-c"}
 VIEWER = {"Authorization": "Bearer development:viewer:bob#org-a"}
 PLATFORM = {"Authorization": "Bearer development:platform_admin:ops#platform"}
@@ -244,5 +245,6 @@ async def test_batch_replay_is_not_counted_or_audited_again(tmp_path: Path) -> N
     replay = client.post("/api/v1/simulations/batch", headers=headers, json=body)
     assert first.status_code == replay.status_code == 202
     assert first.json()["items"] == replay.json()["items"]
-    status = client.get("/api/v1/security/status", headers=ADMIN_B).json()
+    status = client.get("/api/v1/security/status", headers=PLATFORM_ADMIN).json()
     assert status["metrics"]["simulation_created_total"] == 2  # the replay created nothing new
+    assert "metrics" not in client.get("/api/v1/security/status", headers=ADMIN_B).json()  # tenant admins never see global counters

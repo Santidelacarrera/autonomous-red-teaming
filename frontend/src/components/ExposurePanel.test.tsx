@@ -68,4 +68,27 @@ describe("ExposurePanel", () => {
     render(<ExposurePanel api={apiWith(() => Promise.resolve(empty))} runId="r1" />);
     expect(await screen.findByText(/No choke points/)).toBeTruthy();
   });
+
+  it("says the ranking was skipped instead of claiming there are no choke points", async () => {
+    const skipped = { ...report, routes_total: 5, choke_points: [], mitigation_plan: [], skipped: ["ranking"] };
+    render(<ExposurePanel api={apiWith(() => Promise.resolve(skipped))} runId="r1" />);
+    expect(await screen.findByText("Ranking skipped: graph above the analysis work budget")).toBeTruthy();
+    expect(screen.queryByText(/No choke points/)).toBeNull();
+    expect(screen.queryByText("no route to a protected target")).toBeNull();
+    expect(screen.getByRole("status").textContent).toMatch(/Analyses skipped.*ranking/);
+  });
+
+  it("shows 'not computed' for skipped single points of failure and a dash for skipped betweenness", async () => {
+    const skipped = { ...report, single_points_of_failure: [], skipped: ["betweenness", "single_points_of_failure"] };
+    render(<ExposurePanel api={apiWith(() => Promise.resolve(skipped))} runId="r1" />);
+    expect(await screen.findByText("not computed")).toBeTruthy();
+    expect(screen.queryByText("#3")).toBeNull();
+    expect(screen.getByRole("status").textContent).toMatch(/betweenness, single_points_of_failure/);
+  });
+
+  it("shows no skipped note and real values when nothing was skipped", async () => {
+    render(<ExposurePanel api={apiWith(() => Promise.resolve(report))} runId="r1" />);
+    expect(await screen.findByText("#3")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
 });

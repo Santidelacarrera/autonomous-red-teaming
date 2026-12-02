@@ -76,23 +76,25 @@ def test_unmeasured_assets_make_a_per_asset_price_unknown_not_zero() -> None:
     assert preview.amount is None and "not measured" in preview.basis[0]
 
 
-async def test_asset_gauge_is_unknown_until_measured_and_capped_by_the_plan() -> None:
+async def test_asset_count_is_unknown_until_bound_and_capped_by_the_plan() -> None:
     svc = _service(_sub("starter"), Subscription("big", "enterprise", ANCHOR))
-    assert svc.assets_monitored("acme") is None and svc.check_assets("acme") is None
+    assert await svc.assets_monitored("acme") is None and await svc.check_assets("acme") is None
     usage = (await svc.summary("acme"))["usage"]
     assert usage["assets_monitored"] == {"used": None, "limit": 50, "remaining": None}  # type: ignore[index]
-    svc.report_assets("acme", 50)
-    at_cap = svc.check_assets("acme")
+    counts = {"acme": 50, "big": 100_000}
+
+    async def counter(org: str) -> int:
+        return counts[org]
+
+    svc.bind_asset_counter(counter)
+    at_cap = await svc.check_assets("acme")
     assert at_cap is not None and at_cap.allowed
-    svc.report_assets("acme", 51)
-    over = svc.check_assets("acme")
+    counts["acme"] = 51
+    over = await svc.check_assets("acme")
     assert over is not None and not over.allowed and over.reason is DecisionReason.QUOTA_EXCEEDED
-    svc.report_assets("big", 100_000)
-    unlimited = svc.check_assets("big")
+    unlimited = await svc.check_assets("big")
     assert unlimited is not None and unlimited.allowed
     assert (await svc.summary("big"))["invoice_preview"]["amount"] == "2000000.00"  # type: ignore[index]
-    with pytest.raises(ValueError, match="negative"):
-        svc.report_assets("acme", -1)
 
 
 def test_feature_gating_follows_the_hypothetical_plans() -> None:

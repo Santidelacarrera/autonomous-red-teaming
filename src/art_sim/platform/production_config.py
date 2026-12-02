@@ -68,7 +68,6 @@ class ProductionDependencySettings(BaseModel):
     retention: DataRetentionSettings
     tls_terminated_upstream: bool
     trusted_proxy_hops: int = Field(ge=1, le=10)
-    request_timeout_seconds: float = Field(default=30.0, gt=0.0, le=300.0)
     max_request_bytes: int = Field(default=65_536, ge=1024, le=1_048_576)
 
     @model_validator(mode="after")
@@ -132,7 +131,6 @@ class ProductionDependencySettings(BaseModel):
                 ),
                 tls_terminated_upstream=_bool("ART_TLS_TERMINATED_UPSTREAM", False),
                 trusted_proxy_hops=_required_int("ART_TRUSTED_PROXY_HOPS"),
-                request_timeout_seconds=_float("ART_REQUEST_TIMEOUT_SECONDS", 30.0),
                 max_request_bytes=_int("ART_MAX_REQUEST_BYTES", 65_536),
             )
         except (TypeError, ValueError) as error:

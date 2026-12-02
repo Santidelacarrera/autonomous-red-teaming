@@ -18,6 +18,10 @@ from redis.exceptions import RedisError
 from art_sim.domain.exceptions import DependencyUnavailableError
 from art_sim.security.revocation import RevocationScope
 
+# A hung Redis must fail closed (RedisError -> DependencyUnavailableError), not stall requests forever.
+_DEFAULT_TIMEOUT_SECONDS = 5.0
+_HEALTH_CHECK_INTERVAL_SECONDS = 30
+
 
 class RedisTokenRevocationStore:
     """Distributed revocation list over a shared Redis instance."""
@@ -29,9 +33,22 @@ class RedisTokenRevocationStore:
         self._prefix = key_prefix
 
     @classmethod
-    def from_url(cls, url: str, key_prefix: str = "art-sim:revoked") -> RedisTokenRevocationStore:
+    def from_url(
+        cls,
+        url: str,
+        key_prefix: str = "art-sim:revoked",
+        *,
+        timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
+    ) -> RedisTokenRevocationStore:
         """Build an adapter from a redis(s):// URL owned by the deployment."""
-        return cls(Redis.from_url(url, decode_responses=False), key_prefix)
+        client = Redis.from_url(
+            url,
+            decode_responses=False,
+            socket_connect_timeout=timeout_seconds,
+            socket_timeout=timeout_seconds,
+            health_check_interval=_HEALTH_CHECK_INTERVAL_SECONDS,
+        )
+        return cls(client, key_prefix)
 
     async def revoke(self, token_id: str, ttl_seconds: int) -> None:
         if ttl_seconds < 1:

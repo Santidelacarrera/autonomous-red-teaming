@@ -32,7 +32,8 @@ OpenAPI is available at `/openapi.json`; interactive docs are provided by FastAP
 | POST | `/api/v1/simulations` | `simulation:create` | Creates a durable run and dispatches it after commit; accepts `Idempotency-Key`. |
 | GET | `/api/v1/simulations` | `simulation:read` | Bounded `limit`/`offset` list, optional status filter. |
 | GET | `/api/v1/simulations/{run_id}` | `simulation:read` | Returns durable run state. |
-| POST | `/api/v1/simulations/{run_id}/approval` | `simulation:approve/reject` | Rate-limited durable CAS and optional MFA policy. |
+| GET | `/api/v1/simulations/{run_id}/review` | `remediation:read` | The persisted countermeasure evidence and automated pre-approval verdict a human reviews; `409` until the worker has persisted the review gate. |
+| POST | `/api/v1/simulations/{run_id}/approval` | `simulation:approve/reject` | Rate-limited durable CAS and optional MFA policy. An approval is refused (`409`) while the automated pre-approval is not `recommended_for_human_approval`; a rejection is never blocked by it. |
 | POST | `/api/v1/simulations/{run_id}/cancel` | `simulation:cancel` | Idempotent cooperative cancellation; never kills a worker directly. |
 | GET | `/api/v1/simulations/{run_id}/events` | `audit:read` | Safe lifecycle timeline without metadata payloads or ownership internals. |
 | GET | `/api/v1/simulations/{run_id}/risk` | `risk:read` | Exposes persisted before/after values only. |
@@ -40,7 +41,7 @@ OpenAPI is available at `/openapi.json`; interactive docs are provided by FastAP
 | GET | `/api/v1/billing/usage` | `billing:read` (admin) | Plan, period usage/limits and a non-binding invoice preview for the caller's organization ([compliance-and-billing](compliance-and-billing.md)). Unknown price is `null`, never 0. `409` when billing is not composed. |
 | GET | `/api/v1/compliance/report` | `compliance:read` (`platform_admin` inside `ART_PLATFORM_ORGANIZATION_ID` only; any other organization gets `403`) | Control-evidence report for SOC 2 / ISO 27001 / NIST CSF / CIS (`?framework=`, `?format=json\|markdown\|pdf`). Evidence availability only, never certification. |
 | GET | `/api/v1/simulations/{run_id}/exposure` | `attack_path:read` | Choke Points, minimum cut, single points of failure over the run's Shadow topology ([ctem-engine](ctem-engine.md)). Labelled `data_source: shadow-scenario-fixture`; unknown mitigation cost/time are `null`. Cross-tenant runs answer `404`. |
-| GET | `/api/v1/security/status` | `security:admin` | Safe posture, counters and redacted recent events. |
+| GET | `/api/v1/security/status` | `security:admin` | Safe posture and redacted recent events of the caller's organization; the process-global counters (`metrics`) appear only for admins of the platform organization (`ART_PLATFORM_ORGANIZATION_ID`). |
 | POST | `/api/v1/simulations/batch` | `simulation:create` | 1-10 isolated runs across selected scenarios; requires `Idempotency-Key`. A replay returns the same runs and is not counted, metered or audited again. |
 | GET | `/api/v1/inventory`, `/inventory/priorities`, `/inventory/graph`, `/inventory/exposure` | `inventory:read` | Tenant inventory, explainable priorities, topology graph and Choke Points over the organization's own imported data ([inventory](inventory.md)). |
 | POST | `/api/v1/inventory/import` | `inventory:write` | Imports assets, relationships and findings. `422 INVENTORY_INTEGRITY` for a dangling reference, `422 INVENTORY_SIZE_LIMIT` when a per-organization bound would be exceeded, `503 INVENTORY_STORE_UNAVAILABLE` when the store write fails (nothing written). |
@@ -80,7 +81,7 @@ a request for the fenced worker; idle `CREATED` and `WAITING_APPROVAL` runs can 
 ## Security contract
 
 Every response has `X-Request-ID`; valid client-supplied IDs are accepted, injected IDs
-are replaced. Requests above 64 KiB are rejected from `Content-Length`, pagination is
+are replaced. Request bodies are capped at 64 KiB by default (`ART_MAX_REQUEST_BYTES` in production): the cap is checked against `Content-Length` and also counted while the body streams, so chunked bodies without a length are refused with `413 REQUEST_TOO_LARGE` too. Pagination is
 limited to 1–200, CORS is deny-by-default, and responses use `Cache-Control: no-store`,
 `nosniff`, frame denial, no-referrer, restrictive CSP and Permissions Policy. HSTS is
 enabled only by a validated HTTPS production profile.

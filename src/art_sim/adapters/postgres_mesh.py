@@ -108,6 +108,15 @@ class PostgresMeshStore:
         )
         return [json.loads(r["body"]) for r in rows]
 
+    async def audit_recent(self, organization_id: str, limit: int) -> tuple[list[dict[str, object]], int]:
+        # ``commit`` only ever appends the next seq, so the chain is gapless from 0 and total = last seq + 1.
+        rows = await self._read(
+            organization_id,
+            "SELECT body::text AS body, seq FROM mesh_audit WHERE organization_id = $1 ORDER BY seq DESC LIMIT $2",
+            limit,
+        )
+        return [json.loads(r["body"]) for r in reversed(rows)], (int(rows[0]["seq"]) + 1 if rows else 0)
+
     async def commit(
         self, organization_id: str, incidents: Sequence[Incident], envelopes: Sequence[dict[str, object]]
     ) -> None:

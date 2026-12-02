@@ -42,7 +42,7 @@
 - **Audit visibility is per tenant.** Every audit event records the caller's `organization_id`
   (none for unauthenticated or system events). `GET /api/v1/security/status` returns only the
   caller's own tenant's events; events without a tenant are shown to no tenant administrator.
-- Security counters are aggregate only: authentication success/failure, authorization
+- Security counters (returned by `/api/v1/security/status` only to admins of the platform organization, since they are process-global) are aggregate only: authentication success/failure, authorization
   denial, MFA failure, rate-limit excess, and approval denial. They contain no token or
   secret labels.
 

@@ -117,8 +117,15 @@ class MeshService:
         }
 
     async def audit(self, organization_id: str, limit: int) -> AuditReport:
-        envelopes = await self._store.audit_tail(organization_id, None)
-        return AuditReport(intact=verify_envelopes(envelopes), total=len(envelopes), events=envelopes[-limit:])
+        # Integrity comes from the incrementally verified head (full re-verification at most every
+        # VERIFY_INTERVAL), so reporting reads the last ``limit`` envelopes, never the whole chain.
+        try:
+            await self._verified_head(organization_id)
+            intact = True
+        except AuditUnavailable:
+            intact = False
+        events, total = await self._store.audit_recent(organization_id, limit)
+        return AuditReport(intact=intact, total=total, events=events)
 
     async def report(self, organization_id: str, now: datetime | None = None) -> dict[str, Any]:
         incidents, total = await self._store.list_incidents(organization_id, REPORT_INCIDENT_LIMIT, 0)
@@ -251,7 +258,8 @@ class MeshService:
                 new = orch.audit.export(organization_id)
                 if changed or new:
                     await self._store.commit(organization_id, changed, new)
-                    self._verified[organization_id] = (head_of(new, head), self._verified[organization_id][1])
+                    # keep the last full-verification time; a concurrent failed audit() may have dropped the entry
+                    self._verified[organization_id] = (head_of(new, head), self._verified.get(organization_id, (None, 0.0))[1])
 
 
 def _find(orch: MeshOrchestrator, incident_id: UUID) -> Incident:

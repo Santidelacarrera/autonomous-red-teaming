@@ -188,4 +188,36 @@ describe("SimulationDetailPage durable lifecycle", () => {
     expect(screen.getByText(idB)).toBeInTheDocument();
     expect(screen.queryByText(baseRun.run_id)).toBeNull();
   });
+
+  it("sends an approval decision only once when the button is double-clicked", async () => {
+    const api = apiFor(run("waiting_approval", { review_ready: true }));
+    let finish: (value: SimulationRun) => void = () => undefined;
+    api.decide.mockImplementation(() => new Promise<SimulationRun>((resolve) => { finish = resolve; }));
+    render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove onBack={vi.fn()} />);
+    await screen.findByText(baseRun.run_id);
+    fireEvent.click(screen.getByRole("tab", { name: "Approval" }));
+    await screen.findByText("Review-only IAM countermeasure.");
+    fireEvent.change(screen.getByRole("textbox", { name: "Cybersecurity review rationale" }), { target: { value: "Reviewed by the cybersecurity owner." } });
+    const approve = screen.getByRole("button", { name: "Approve simulated workflow" });
+    fireEvent.click(approve);
+    fireEvent.click(approve);
+    expect(api.decide).toHaveBeenCalledTimes(1);
+    expect(approve).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reject proposal" })).toBeDisabled();
+    await act(async () => { finish(run("resuming", { approval_status: "approved" })); await Promise.resolve(); });
+  });
+
+  it("refetches the result panel when the run changes status", async () => {
+    vi.useFakeTimers();
+    const api = apiFor(run("running"));
+    api.get.mockResolvedValueOnce(run("running")).mockResolvedValue(run("succeeded", { verification_status: "verified" }));
+    const view = render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove onBack={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    fireEvent.click(screen.getByRole("tab", { name: "Attack paths" }));
+    await act(async () => { await Promise.resolve(); });
+    const before = api.result.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(api.result.mock.calls.length).toBeGreaterThan(before);
+    view.unmount();
+  });
 });

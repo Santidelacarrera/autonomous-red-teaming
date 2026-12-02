@@ -194,6 +194,7 @@ def create_app(
     inventory_service: InventoryService | None = None,
     mesh_service: MeshService | None = None,
     attack_source: FileAttackSource | None = None,
+    max_request_bytes: int = MAX_REQUEST_BODY_BYTES,
 ) -> FastAPI:
     """Compose the HTTP layer entirely from injected application services."""
     security = security_settings or SecuritySettings()
@@ -231,7 +232,7 @@ def create_app(
             max_age=600,
         )
 
-    app.add_middleware(_BodyLimitMiddleware)  # inside request_correlation: the 413 still gets request id + headers
+    app.add_middleware(_BodyLimitMiddleware, limit=max_request_bytes)  # inside request_correlation: the 413 still gets request id + headers
 
     @app.middleware("http")
     async def request_correlation(request: Request, call_next: RequestResponseEndpoint) -> Response:
@@ -239,7 +240,7 @@ def create_app(
         request_id = candidate if candidate and len(candidate) <= 64 and candidate.replace("-", "").isalnum() else str(uuid4())
         request.state.request_id = request_id
         content_length = request.headers.get("content-length")
-        if content_length is not None and content_length.isdigit() and int(content_length) > MAX_REQUEST_BODY_BYTES:
+        if content_length is not None and content_length.isdigit() and int(content_length) > max_request_bytes:
             response: Response = JSONResponse(
                 status_code=413,
                 content={"error": {"code": "REQUEST_TOO_LARGE", "message": "Request exceeds the API body limit", "request_id": request_id}},
@@ -652,7 +653,8 @@ def create_app(
         await own_run(request, identity, run_id)
         await limit(request, f"{identity.organization_id}:{identity.subject}", RateLimitPolicy("approval", security.approval_requests_per_minute))
         try:
-            if review_service is not None:
+            # Only an approval is gated on the review package: a human must always be able to reject.
+            if review_service is not None and body.decision is ApprovalDecision.APPROVED:
                 review_package = await review_service.get(run_id)
                 if (
                     review_package.automated_preapproval.status
@@ -923,6 +925,8 @@ def create_app(
         except MeshNotConfigured:
             return error(request, 409, "MESH_NOT_CONFIGURED", "No authorised connector or policy exists for your organization")
         except ScopeError:
+            metrics.increment("authorization_denied_total")
+            await emit(request, SecurityEventType.AUTHORIZATION_DENIED, "denied", identity)
             return error(request, 403, "MESH_OUT_OF_SCOPE", "The asset is not inside your authorised scope")
         except IncidentNotFound:
             return error(request, 404, "INCIDENT_NOT_FOUND", "Incident is not in your organization")
@@ -930,6 +934,8 @@ def create_app(
             metrics.increment("mesh_connector_error_total")
             return error(request, 502, "MESH_CONNECTOR_ERROR", "The connector failed; any interrupted incident was blocked for review")
         except ApproverRejected:
+            metrics.increment("authorization_denied_total")
+            await emit(request, SecurityEventType.AUTHORIZATION_DENIED, "denied", identity)
             return error(request, 403, "APPROVER_IDENTITY_UNSUPPORTED", "Your identity cannot be recorded as an approver")
         except AuditUnavailable:
             metrics.increment("mesh_audit_unavailable_total")
@@ -1172,7 +1178,13 @@ def create_app(
             "audit_logging": "configured" if not isinstance(audit, NullSecurityAuditSink) else "not_configured",
             "cors_origins_configured": len(security.cors_allowed_origins),
             "recent_events": [event.model_dump(mode="json") for event in await audit.recent(limit=20, organization_id=identity.organization_id)],
-            "metrics": metrics.snapshot(),
+            # Counters are process-global (all tenants): only the platform organization may read them.
+            **(
+                {"metrics": metrics.snapshot()}
+                if security.platform_organization_id is not None
+                and identity.organization_id == security.platform_organization_id
+                else {}
+            ),
         }
 
     return app
