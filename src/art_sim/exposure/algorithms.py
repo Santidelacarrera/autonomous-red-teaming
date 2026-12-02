@@ -9,7 +9,7 @@ from __future__ import annotations
 import heapq
 import math
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -23,8 +23,10 @@ QUADRATIC_MAX_WORK = 1_000_000
 
 
 def within_quadratic_budget(graph: ExposureGraph) -> bool:
-    """True when the O(V x E) analyses are cheap enough to run for this graph."""
-    return len(graph.assets) * len(graph.edges) <= QUADRATIC_MAX_WORK
+    """True when the O(V x (V + E)) analyses are cheap enough to run for this graph."""
+    # V x (V + E), not V x E: closeness and the SPOF sweep pay V^2 even on a sparse graph.
+    nodes = len(graph.assets)
+    return nodes * (nodes + len(graph.edges)) <= QUADRATIC_MAX_WORK
 
 
 # --------------------------------------------------------------------------- shortest paths
@@ -60,6 +62,21 @@ def bfs_shortest_path(graph: ExposureGraph, source: UUID, target: UUID) -> PathR
                 return _rebuild(parent, source, target)
             queue.append(edge.target)
     return None
+
+
+def multi_source_bfs(graph: ExposureGraph, sources: Sequence[UUID]) -> dict[UUID, Edge]:
+    """One BFS from every source at once (source order breaks ties); returns each node's incoming edge."""
+    parent: dict[UUID, Edge] = {}
+    seen = set(sources)
+    queue: deque[UUID] = deque(sources)
+    while queue:
+        node = queue.popleft()
+        for edge in graph.out_edges(node):
+            if edge.target not in seen:
+                seen.add(edge.target)
+                parent[edge.target] = edge
+                queue.append(edge.target)
+    return parent
 
 
 def dijkstra(

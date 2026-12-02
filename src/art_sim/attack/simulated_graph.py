@@ -70,6 +70,26 @@ class SimulatedAttackGraph(BaseModel):
                 queue.append((edge.target_asset_id, (*node_ids, edge.target_asset_id), (*edges, edge)))
         raise TopologyNotFoundError("No simulated path to a crown jewel exists")
 
+    def reaches_crown_jewel(self, source_asset_id: UUID) -> bool:
+        """Unbounded reachability: True if any route, of any length, leads to a crown jewel."""
+        assets_by_id = {asset.asset_id: asset for asset in self.assets}
+        if source_asset_id not in assets_by_id:
+            return False
+        adjacency: dict[UUID, list[UUID]] = {}
+        for relationship in self.relationships:
+            adjacency.setdefault(relationship.source_asset_id, []).append(relationship.target_asset_id)
+        seen = {source_asset_id}
+        stack = [source_asset_id]
+        while stack:
+            current = stack.pop()
+            if current != source_asset_id and self._is_crown_jewel(assets_by_id[current]):
+                return True
+            for target in adjacency.get(current, []):
+                if target in assets_by_id and target not in seen:
+                    seen.add(target)
+                    stack.append(target)
+        return False
+
     def without_relationship(self, relationship: AssetRelationship) -> SimulatedAttackGraph:
         """Return a graph copy with exactly one modeled edge removed for verification."""
         shadow = self.fork()

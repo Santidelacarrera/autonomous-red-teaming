@@ -14,7 +14,19 @@ describe("ErrorState", () => {
   it("does not mistake another 409 for a pending result", () => {
     render(<ErrorState error={new ApiClientError("conflict", 409, "INCIDENT_STATE", "request-1")} />);
     expect(screen.queryByText(/Not available yet/)).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(/conflict \(INCIDENT_STATE\)/);
+  });
+
+  it("shows the server safe message and code for quota, expiry and validation errors", () => {
+    const { rerender } = render(<ErrorState error={new ApiClientError("Monthly quota exhausted.", 402, "QUOTA_EXCEEDED", "request-3")} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Monthly quota exhausted. (QUOTA_EXCEEDED) Request ID: request-3");
+    rerender(<ErrorState error={new ApiClientError("Approval window has expired.", 410, "APPROVAL_EXPIRED", null)} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Approval window has expired. (APPROVAL_EXPIRED)");
+    rerender(<ErrorState error={new ApiClientError("Invalid scenario.", 422, "VALIDATION_ERROR", null)} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Invalid scenario.");
+    rerender(<ErrorState error={new Error("internal stack detail")} />);
     expect(screen.getByRole("alert")).toHaveTextContent(/safe API error/);
+    expect(screen.queryByText(/internal stack detail/)).toBeNull();
   });
 
   it("exposes a safe correlation identifier for API failures", () => {
@@ -27,5 +39,14 @@ describe("ErrorState", () => {
     expect(screen.getByText(/Authentication is required or has expired/)).toBeInTheDocument();
     rerender(<ErrorState error={new ApiClientError("limited", 429, "RATE_LIMIT_EXCEEDED", null)} />);
     expect(screen.getByText(/rate limit exceeded/)).toBeInTheDocument();
+  });
+
+  it("shows a curated step-up message for MFA_REQUIRED and the safe message for other curated 403 codes", () => {
+    const { rerender } = render(<ErrorState error={new ApiClientError("Step-up (MFA) authentication is required for this action", 403, "MFA_REQUIRED", "request-4")} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/Step-up sign-in \(MFA\) is required.*MFA_REQUIRED.*Request ID: request-4/);
+    rerender(<ErrorState error={new ApiClientError("The asset is not inside your authorised scope", 403, "MESH_OUT_OF_SCOPE", null)} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("The asset is not inside your authorised scope (MESH_OUT_OF_SCOPE)");
+    rerender(<ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", null)} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/do not have permission/);
   });
 });

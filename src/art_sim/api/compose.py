@@ -94,7 +94,9 @@ async def build_production_app() -> FastAPI:
     transport = RedisStreamsBrokerTransport.from_url(
         broker_url,
         RedisStreamsSettings(
-            visibility_timeout_seconds=dependency_settings.broker.visibility_timeout_seconds
+            # Environments sharing one Redis must not consume each other's jobs.
+            key_prefix=dependency_settings.broker.queue_name,
+            visibility_timeout_seconds=dependency_settings.broker.visibility_timeout_seconds,
         ),
     )
     dispatcher = BrokerSimulationDispatcher(store, transport)

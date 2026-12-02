@@ -64,6 +64,10 @@ responsibilities.
 `LocalSimulationDispatcher` is suitable for development and single-process operation
 only. Production composition rejects it and requires an externally supplied dispatcher
 whose declared scope is `DISTRIBUTED`, plus independently deployed worker processes and
-a server-grade operational store. `BrokerSimulationDispatcher` provides the transport
-boundary and versioned message; no broker, cloud queue, or vendor service is represented
-as connected by this repository.
+a server-grade operational store. `BrokerSimulationDispatcher` publishes the versioned message to the Redis Streams adapter,
+and `python -m art_sim.worker.serve` is the production consumer (Helm `worker.enabled`,
+compose `worker` service). Without a running worker an approved run is accepted but never
+executed. The worker needs the same `ART_*` dependency environment as the API, including
+`ART_BROKER_QUEUE` (which namespaces the Redis stream), `ART_OTLP_ENDPOINT`, and a writable
+`ART_WORKER_CHECKPOINT_DB`; that checkpoint file is node-local and a lost file is rebuilt
+from the decision recorded in the database. See [deployment](deployment.md).

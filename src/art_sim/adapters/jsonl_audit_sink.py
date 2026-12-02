@@ -30,6 +30,9 @@ from art_sim.security.audit import (
 )
 from art_sim.security.audit_chain import GENESIS_HASH, build_envelope
 
+_BLOCK_BYTES = 65_536
+_MAX_SCAN_BYTES = 64 * 1024 * 1024
+
 
 def _is_json_object(line: str) -> bool:
     """Skip torn fragments left by a crash; the verifier reports them, readers ignore them."""
@@ -112,8 +115,8 @@ class JsonlDurableSecurityAuditSink:
     ) -> tuple[SecurityAuditEvent, ...]:
         """Return the newest-first events from the durable log, optionally for one tenant only.
 
-        With ``organization_id`` the whole log is scanned (not just its tail) so a busy neighbour
-        cannot push a quiet tenant's events out of its own view.
+        With ``organization_id`` the log is scanned backwards (up to a bounded window) until the tenant's
+        newest events are found, so a busy neighbour cannot push a quiet tenant's events out of its view.
         """
         if not 1 <= limit <= 200:
             raise ValueError("Audit limit must be 1..200")
@@ -130,14 +133,29 @@ class JsonlDurableSecurityAuditSink:
         return tuple(reversed(events))
 
     def _read_tail_sync(self, limit: int, organization_id: str | None = None) -> list[str]:
-        with self._path.open("r", encoding="utf-8") as handle:
-            lines = [line.strip() for line in handle if line.strip() and _is_json_object(line)]
-        if organization_id is not None:
-            # Cheap pre-filter on the serialized id (the id pattern cannot contain quotes); the
-            # exact comparison happens after parsing in ``recent``.
-            marker = f'"organization_id":"{organization_id}"'
-            lines = [line for line in lines if marker in line]
-        return lines[-limit:]
+        """Newest ``limit`` matching lines (oldest first), read backwards in blocks from the end of the file."""
+        # Cheap pre-filter on the serialized id (the id pattern cannot contain quotes); the
+        # exact comparison happens after parsing in ``recent``.
+        marker = f'"organization_id":"{organization_id}"' if organization_id is not None else None
+        found: list[str] = []
+        with self._path.open("rb") as handle:
+            end = handle.seek(0, os.SEEK_END)
+            floor = max(0, end - _MAX_SCAN_BYTES)  # shortcut: a tenant quieter than this window sees only the window
+            carry = b""
+            while end > floor and len(found) < limit:
+                start = max(floor, end - _BLOCK_BYTES)
+                handle.seek(start)
+                parts = (handle.read(end - start) + carry).split(b"\n")
+                end = start
+                carry = parts[0] if start > 0 else b""  # a block boundary can cut a line: finish it with the next block
+                for raw in reversed(parts[1:] if start > 0 else parts):
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if line and (marker is None or marker in line) and _is_json_object(line):
+                        found.append(line)
+                        if len(found) == limit:
+                            break
+        found.reverse()
+        return found
 
     async def health_check(self) -> None:
         """Verify the durable append path is writable without emitting a synthetic event."""

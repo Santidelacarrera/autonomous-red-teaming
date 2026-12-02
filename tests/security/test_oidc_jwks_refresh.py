@@ -159,6 +159,7 @@ async def test_health_fails_when_cache_empty_or_expired_and_idp_fails(clock: _Cl
         await provider.health_check()
 
     idp.failing = False
+    clock.now += 6  # a failed refresh is remembered for a few seconds so queued callers fail fast
     await provider.health_check()
     idp.failing = True
     clock.now += 301  # cache expired

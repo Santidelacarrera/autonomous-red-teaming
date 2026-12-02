@@ -47,6 +47,13 @@ class RateLimiter(Protocol):
     async def consume(self, key: str, policy: RateLimitPolicy) -> RateLimitDecision: ...
 
 
+class PeekableRateLimiter(RateLimiter, Protocol):
+    """Limiter that can report a bucket's state without consuming capacity."""
+
+    async def peek(self, key: str, policy: RateLimitPolicy) -> RateLimitDecision:
+        """Return what ``consume`` would answer, without recording a request."""
+
+
 class DistributedRateLimiter(RateLimiter, Protocol):
     """Port for an atomic limiter shared by every production API replica.
 
@@ -72,6 +79,13 @@ class InMemoryRateLimiter:
 
     async def consume(self, key: str, policy: RateLimitPolicy) -> RateLimitDecision:
         """Consume capacity atomically and return a bounded retry delay."""
+        return await self._decide(key, policy, consume=True)
+
+    async def peek(self, key: str, policy: RateLimitPolicy) -> RateLimitDecision:
+        """Report whether the bucket has capacity left, without consuming any."""
+        return await self._decide(key, policy, consume=False)
+
+    async def _decide(self, key: str, policy: RateLimitPolicy, *, consume: bool) -> RateLimitDecision:
         now = monotonic()
         cutoff = now - policy.window_seconds
         async with self._lock:
@@ -81,7 +95,8 @@ class InMemoryRateLimiter:
             if len(bucket) >= policy.requests:
                 retry_after = max(1, int(policy.window_seconds - (now - bucket[0])) + 1)
                 return RateLimitDecision(False, retry_after)
-            bucket.append(now)
+            if consume:
+                bucket.append(now)
             return RateLimitDecision(True)
 
 
@@ -91,6 +106,11 @@ class UnlimitedRateLimiter:
     deployment_scope: ClassVar[RateLimiterScope] = RateLimiterScope.DISABLED
 
     async def consume(self, key: str, policy: RateLimitPolicy) -> RateLimitDecision:
+        """Allow without retaining identity or request data."""
+        del key, policy
+        return RateLimitDecision(True)
+
+    async def peek(self, key: str, policy: RateLimitPolicy) -> RateLimitDecision:
         """Allow without retaining identity or request data."""
         del key, policy
         return RateLimitDecision(True)

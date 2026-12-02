@@ -217,7 +217,8 @@ docs/               Architecture, operations, security and recovery documentatio
   persists every run before dispatch, and enforces idempotency, pagination, lifecycle and
   backend permissions. Local mixed batches rotate through five controlled Shadow routes.
 - **Dispatcher / Broker:** local development queue or a provider-neutral distributed
-  boundary for Redis Streams, RabbitMQ, Kafka, or SQS adapters supplied by deployment.
+  boundary with a bundled Redis Streams adapter (consumed by `python -m art_sim.worker.serve`);
+  other brokers (RabbitMQ, Kafka, SQS) would plug into the same port.
 - **Worker / LangGraph:** claims one run with a lease and fencing token, executes only a
   controlled workflow, checkpoints HITL state, and publishes one immutable result.
 - **Shadow Graph:** isolated, in-memory simulation model; Neo4j is used for parameterized
@@ -416,6 +417,8 @@ Internet
 
 The production ASGI entrypoint is `art_sim.api.serve`, which builds the fail-closed app from
 the real adapters via the composition root `art_sim.api.compose.build_production_app()`.
+The production worker is `python -m art_sim.worker.serve` (Helm `worker.enabled`, the `worker`
+service in `docker-compose.prod.yml`); without it approved runs are accepted but never executed.
 
 - **Kubernetes:** a Helm chart under [`deploy/helm/art-sim`](deploy/helm/art-sim) deploys the
   hardened image (non-root, read-only rootfs, dropped capabilities, seccomp), `/health` and

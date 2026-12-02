@@ -56,6 +56,9 @@ spec:
                 # One audit file per pod (single-writer chained sink), same volume as the Deployment.
                 - name: ART_AUDIT_PATH
                   value: "/app/var/audit/retention-$(POD_NAME).jsonl"
+                {{- with .Values.extraEnv }}
+                {{- toYaml . | nindent 16 }}
+                {{- end }}
               resources:
                 {{- toYaml .Values.resources | nindent 16 }}
               volumeMounts:

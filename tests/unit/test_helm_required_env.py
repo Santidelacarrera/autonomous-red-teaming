@@ -118,7 +118,7 @@ def test_secret_provider_factory_builds_each_supported_provider_and_refuses_the_
 @pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not installed")
 def test_migration_job_requires_the_owner_dsn_secret_name() -> None:
     chart = str(REPO / "deploy/helm/art-sim")
-    base = ["helm", "template", "rel", chart]
+    base = ["helm", "template", "rel", chart, "--set", "image.tag=test"]
     assert subprocess.run(base, capture_output=True, text=True, check=False).returncode == 0
     refused = subprocess.run(
         [*base, "--set", "secrets.databaseMigrationDsnSecretName="], capture_output=True, text=True, check=False

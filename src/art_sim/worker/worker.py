@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from enum import StrEnum
 from time import perf_counter
 from uuid import UUID
@@ -11,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from art_sim.domain.exceptions import (
     ApprovalRequiredError,
+    DependencyUnavailableError,
     GraphEngineError,
     TopologyNotFoundError,
     WorkerStateError,
@@ -24,6 +26,7 @@ from art_sim.observability.sink import (
 from art_sim.observability.telemetry import MetricsRegistry, Tracer
 from art_sim.platform.models import AuditEvent, ExecutionClaim, SimulationRunStatus
 from art_sim.platform.ports import OperationalStore
+from art_sim.platform.sqlite import LeaseLostError
 from art_sim.worker.jobs import (
     DeadLetterSink,
     InMemoryDeadLetterSink,
@@ -33,6 +36,8 @@ from art_sim.worker.jobs import (
 from art_sim.worker.ports import ScenarioAllowList, ScenarioRepository
 from art_sim.worker.retry import RetryPolicy, retry_transient
 from art_sim.worker.workflow import DurableSimulationWorkflow, WorkflowOutcomeStatus
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class WorkerSettings(BaseModel):
@@ -49,6 +54,8 @@ class WorkerRunResult(StrEnum):
     """Observable result of one delivery attempt."""
 
     NOT_CLAIMED = "not_claimed"
+    #: Claimed, then fenced out or expired before the outcome was recorded: redeliver, never ack.
+    LEASE_LOST = "lease_lost"
     INVALID_JOB = "invalid_job"
     WAITING_APPROVAL = "waiting_approval"
     SUCCEEDED = "succeeded"
@@ -84,6 +91,8 @@ class SimulationWorker:
         self._telemetry = telemetry or InMemoryOperationalTelemetrySink()
         self._dead_letters = dead_letters or InMemoryDeadLetterSink()
         self._settings = settings or WorkerSettings()
+        # Claims kept alive by a store outage; lets the final delivery fail the run with its own fence.
+        self._outage_claims: dict[UUID, ExecutionClaim] = {}
 
     @property
     def metrics(self) -> MetricsRegistry:
@@ -131,6 +140,7 @@ class SimulationWorker:
         )
         if claim is None:
             return WorkerRunResult.NOT_CLAIMED
+        self._outage_claims.pop(job.run_id, None)
         started = perf_counter()
         heartbeat = asyncio.create_task(
             self._heartbeat(claim),
@@ -138,10 +148,12 @@ class SimulationWorker:
         )
         try:
             await self._metric("simulations_started_total", 1.0, tracer)
-            if claim.attempt > 1:
+            # The recovery budget is per phase: pre-approval attempts must not starve the resume.
+            phase_attempt = claim.attempt - claim.run.attempt_base
+            if phase_attempt > 1:
                 await self._metric("simulations_recovered_total", 1.0, tracer)
                 await self._metric("lease_expirations_total", 1.0, tracer)
-            if claim.attempt > self._settings.max_recovery_attempts:
+            if phase_attempt > self._settings.max_recovery_attempts:
                 await self._dead_letters.publish(
                     PoisonJobRecord(
                         run_id=job.run_id,
@@ -157,6 +169,7 @@ class SimulationWorker:
                     "MAX_ATTEMPTS_EXCEEDED",
                 )
                 await self._metric("simulations_failed_total", 1.0, tracer)
+                await self._forget(job.run_id)
                 return WorkerRunResult.FAILED
             if not self._catalog.contains(claim.run.scenario_id):
                 return await self._fail(claim, tracer, "SCENARIO_NOT_CONFIGURED")
@@ -190,6 +203,7 @@ class SimulationWorker:
                 )
                 if waiting.status is SimulationRunStatus.CANCELLED:
                     await self._metric("simulation_rejected_total", 1.0, tracer)
+                    await self._forget(job.run_id)
                     return WorkerRunResult.CANCELLED
                 await self._metric("simulation_approval_total", 1.0, tracer)
                 return WorkerRunResult.WAITING_APPROVAL
@@ -199,10 +213,10 @@ class SimulationWorker:
                     self._owner_id,
                     claim.fencing_token,
                 )
-                if rejected.status is SimulationRunStatus.CANCELLED:
-                    await self._metric("simulation_rejected_total", 1.0, tracer)
-                    return WorkerRunResult.CANCELLED
                 await self._metric("simulation_rejected_total", 1.0, tracer)
+                await self._forget(job.run_id)
+                if rejected.status is SimulationRunStatus.CANCELLED:
+                    return WorkerRunResult.CANCELLED
                 return WorkerRunResult.REJECTED
             if outcome.artifacts is None:
                 raise WorkerStateError("Successful workflow returned no artifacts")
@@ -218,7 +232,17 @@ class SimulationWorker:
                 )
                 raise
             await self._metric("simulations_succeeded_total", 1.0, tracer)
+            await self._forget(job.run_id)
             return WorkerRunResult.SUCCEEDED
+        except DependencyUnavailableError:
+            # Store/broker outage: leave the run RUNNING so the lease expires and the job is reclaimed.
+            if len(self._outage_claims) >= 256:
+                self._outage_claims.pop(next(iter(self._outage_claims)))
+            self._outage_claims[job.run_id] = claim
+            raise
+        except LeaseLostError:
+            # Fenced out after a successful claim: another worker owns the run; never acknowledge.
+            return WorkerRunResult.LEASE_LOST
         except TopologyNotFoundError:
             return await self._fail(claim, tracer, "SHADOW_TOPOLOGY_NOT_FOUND")
         except ApprovalRequiredError:
@@ -264,9 +288,14 @@ class SimulationWorker:
                 self._owner_id,
                 claim.fencing_token,
             )
+        except DependencyUnavailableError:
+            raise
+        except LeaseLostError:
+            return WorkerRunResult.LEASE_LOST
         except GraphEngineError:
             return WorkerRunResult.NOT_CLAIMED
         await self._metric("simulations_cancelled_total", 1.0, tracer)
+        await self._forget(claim.run.run_id)
         return WorkerRunResult.CANCELLED
 
     async def _fail(
@@ -282,13 +311,55 @@ class SimulationWorker:
                 claim.fencing_token,
                 error_code,
             )
+        except DependencyUnavailableError:
+            raise
+        except LeaseLostError:
+            return WorkerRunResult.LEASE_LOST
         except GraphEngineError:
             return WorkerRunResult.NOT_CLAIMED
+        await self._forget(claim.run.run_id)
         if failed.status is SimulationRunStatus.CANCELLED:
             await self._metric("simulation_rejected_total", 1.0, tracer)
             return WorkerRunResult.CANCELLED
         await self._metric("simulations_failed_total", 1.0, tracer)
         return WorkerRunResult.FAILED
+
+    async def fail_after_delivery_exhausted(self, payload: bytes | str) -> bool:
+        """Best effort: end a run FAILED(MAX_DELIVERY_ATTEMPTS) before its message is dead-lettered.
+
+        Only our own claim or an expired lease is used, so a live owner is never fenced out. Returns
+        whether the run was failed; any error is logged and the caller still dead-letters.
+        """
+        try:
+            job = SimulationJobV1.decode(payload)
+            tracer = Tracer(run_id=job.run_id, metrics=self._metrics)
+            held = self._outage_claims.pop(job.run_id, None)
+            # Our own lease is still live after an outage: finish with the fence we hold.
+            if (
+                held is not None
+                and await self._fail(held, tracer, "MAX_DELIVERY_ATTEMPTS") is WorkerRunResult.FAILED
+            ):
+                return True
+            claim = await self._store.acquire_execution(
+                job.run_id,
+                self._owner_id,
+                tracer.trace_id,
+                lease_seconds=self._settings.lease_seconds,
+                expected_attempt=job.attempt,
+            )
+            if claim is None:
+                return False
+            return await self._fail(claim, tracer, "MAX_DELIVERY_ATTEMPTS") is WorkerRunResult.FAILED
+        except Exception:
+            _LOGGER.warning("Could not fail run after delivery attempts were exhausted", exc_info=True)
+            return False
+
+    async def _forget(self, run_id: UUID) -> None:
+        """Drop the run's LangGraph checkpoints once it is final; never affects the outcome."""
+        try:
+            await self._workflow.discard_checkpoints(run_id)
+        except Exception:
+            _LOGGER.warning("Could not discard workflow checkpoints", exc_info=True)
 
     async def _stage_event(
         self,

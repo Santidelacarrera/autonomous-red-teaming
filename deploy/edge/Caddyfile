@@ -15,6 +15,9 @@
 		max_size 64KB
 	}
 
+	# /readiness probes every dependency; only the orchestrator (pod-local) should call it.
+	respond /readiness 404
+
 	# Caddy already sets X-Forwarded-For/Proto/Host for the upstream; the API's
 	# ART_TRUSTED_PROXY_HOPS=1 trusts exactly this one hop and no more.
 	reverse_proxy api:8080 {

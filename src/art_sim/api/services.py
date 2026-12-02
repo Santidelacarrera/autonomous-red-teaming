@@ -20,13 +20,13 @@ from art_sim.compliance import (
     render_pdf,
     report_dict,
 )
-from art_sim.domain.exceptions import ResultNotAvailableError
+from art_sim.domain.exceptions import ApprovalRequiredError, ResultNotAvailableError
 from art_sim.exposure import ChokePointEngine, ExposureGraph, analyse_exposure
 from art_sim.exposure.serialize import exposure_dict
 from art_sim.platform.models import AuditEvent, SimulationRun, SimulationRunStatus
 from art_sim.platform.ports import OperationalStore
 from art_sim.platform.sqlite import CrossOrganizationAccessError
-from art_sim.remediation.models import ApprovalDecision
+from art_sim.remediation.models import ApprovalDecision, ApprovalStatus
 from art_sim.security.identity import DEFAULT_ORGANIZATION_ID
 from art_sim.worker.models import SimulationArtifacts, SimulationReview, SimulationScenario
 from art_sim.worker.ports import SimulationDispatcher
@@ -217,7 +217,21 @@ class ApprovalService:
         reason: str,
     ) -> SimulationRun:
         """Commit exactly one decision through repository compare-and-set."""
-        run = await self._store.decide(UUID(run_id), decision, actor, reason)
+        try:
+            run = await self._store.decide(UUID(run_id), decision, actor, reason)
+        except ApprovalRequiredError:
+            # A retry after the decision committed but the dispatch failed (broker outage): the run is RESUMING
+            # with this very decision, so dispatch again (deduplicated) instead of a 409 that never clears.
+            run = await self._store.get_run(UUID(run_id))
+            recorded = ApprovalStatus.APPROVED if decision is ApprovalDecision.APPROVED else ApprovalStatus.REJECTED
+            if not (
+                self._dispatcher is not None
+                and run.status is SimulationRunStatus.RESUMING
+                and run.approval_status is recorded
+                and run.approval_actor == actor
+                and run.approval_reason == reason.strip()
+            ):
+                raise
         if self._dispatcher is not None:
             await self._dispatcher.dispatch(run.run_id)
         return run

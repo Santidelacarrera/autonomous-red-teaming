@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Literal, Protocol
 from uuid import UUID, uuid5
@@ -12,6 +13,7 @@ from art_sim.domain.exceptions import WorkerStateError
 from art_sim.platform.models import SimulationRun
 
 _MESSAGE_NAMESPACE = UUID("81a7d08a-8674-49e7-9b91-0aad63b0dc8f")
+_CORRELATION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
 
 class SimulationJobV1(BaseModel):
@@ -32,6 +34,7 @@ class SimulationJobV1(BaseModel):
     def for_run(cls, run: SimulationRun, attempt: int) -> SimulationJobV1:
         """Build the same message ID for repeated delivery of one logical attempt."""
         identity = f"{run.run_id}:{run.workflow_version}:{attempt}:1"
+        correlation = run.request_id if run.request_id and _CORRELATION_ID.fullmatch(run.request_id) else str(run.run_id)
         return cls(
             message_id=uuid5(_MESSAGE_NAMESPACE, identity),
             run_id=run.run_id,
@@ -39,7 +42,7 @@ class SimulationJobV1(BaseModel):
             scenario_id=run.scenario_id,
             attempt=attempt,
             created_at=run.created_at,
-            correlation_id=run.request_id or str(run.run_id),
+            correlation_id=correlation,
         )
 
     def encode(self) -> bytes:

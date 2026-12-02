@@ -1,0 +1,126 @@
+{{- if .Values.worker.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "art-sim.fullname" . }}-worker
+  labels:
+    {{- include "art-sim.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels:
+      {{- include "art-sim.workerSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "art-sim.workerSelectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "art-sim.serviceAccountName" . }}
+      # Longer than the worker's 30 s shutdown grace, so an in-flight job can finish before SIGKILL.
+      terminationGracePeriodSeconds: 45
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: worker
+          image: {{ include "art-sim.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          command: ["python", "-m", "art_sim.worker.serve"]
+          envFrom:
+            - configMapRef:
+                name: {{ include "art-sim.fullname" . }}-config
+          env:
+            - name: ART_APPROVAL_SECRET_NAME
+              value: {{ .Values.secrets.approvalSecretName | quote }}
+            - name: ART_DATABASE_DSN_SECRET_NAME
+              value: {{ .Values.secrets.databaseDsnSecretName | quote }}
+            - name: ART_BROKER_CREDENTIAL_SECRET_NAME
+              value: {{ .Values.secrets.brokerCredentialSecretName | quote }}
+            - name: ART_SECRETS_DIR
+              value: {{ .Values.secrets.mountPath | quote }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # One audit file per pod (single-writer chained sink), same volume as the API.
+            - name: ART_AUDIT_PATH
+              value: "/app/var/audit/worker-$(POD_NAME).jsonl"
+            {{- if .Values.billing.enabled }}
+            - name: ART_BILLING_PLANS_PATH
+              value: /app/etc/billing/plans.json
+            - name: ART_BILLING_SUBSCRIPTIONS_PATH
+              value: /app/etc/billing/subscriptions.json
+            {{- end }}
+            {{- if .Values.intel.enabled }}
+            - name: ART_INTEL_KEV_PATH
+              value: /app/var/intel/kev.json
+            - name: ART_INTEL_EPSS_PATH
+              value: /app/var/intel/epss.csv.gz
+            - name: ART_INTEL_DIR
+              value: /app/var/intel
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          # No HTTP server, so no probes: a crashed worker is restarted by the kubelet.
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          volumeMounts:
+            - name: secrets
+              mountPath: {{ .Values.secrets.mountPath }}
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: var
+              mountPath: /app/var
+            - name: audit
+              mountPath: /app/var/audit
+            {{- if .Values.intel.enabled }}
+            - name: intel
+              mountPath: /app/var/intel
+              readOnly: true
+            {{- end }}
+            {{- if .Values.billing.enabled }}
+            - name: billing
+              mountPath: /app/etc/billing
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: secrets
+          secret:
+            secretName: {{ .Values.secrets.mountedSecretName }}
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+        - name: var
+          emptyDir:
+            sizeLimit: 128Mi
+        - name: audit
+          {{- if .Values.audit.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.audit.persistence.existingClaim | default (printf "%s-audit" (include "art-sim.fullname" .)) }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: 128Mi
+          {{- end }}
+        {{- if .Values.intel.enabled }}
+        - name: intel
+          persistentVolumeClaim:
+            claimName: {{ required "intel.existingClaim is required when intel.enabled" .Values.intel.existingClaim }}
+            readOnly: true
+        {{- end }}
+        {{- if .Values.billing.enabled }}
+        - name: billing
+          configMap:
+            name: {{ required "billing.existingConfigMap is required when billing.enabled" .Values.billing.existingConfigMap }}
+        {{- end }}
+{{- end }}

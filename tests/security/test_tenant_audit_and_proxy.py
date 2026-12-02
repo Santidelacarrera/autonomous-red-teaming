@@ -34,6 +34,8 @@ POLICY = AuditRetentionPolicy(retention_days=365, archive_after_days=90)
 TENANT_A_ADMIN = {"Authorization": "Bearer development:admin:root-a#tenant-a"}
 TENANT_B_ADMIN = {"Authorization": "Bearer development:admin:root-b#tenant-b"}
 TENANT_B_USER = {"Authorization": "Bearer development:operator:carol-b#tenant-b"}
+# The per-address bucket counts authentication failures only, so these tests exercise it with a bad token.
+BAD_TOKEN = {"Authorization": "Bearer not-a-valid-token"}
 
 
 async def _healthy() -> None:
@@ -186,12 +188,12 @@ async def test_each_real_client_gets_its_own_bucket_behind_a_trusted_proxy(tmp_p
     client = await _client(tmp_path, _limit_settings(trusted_proxy_hops=1))
     url = "/api/v1/identity"
     statuses = [
-        client.get(url, headers={**TENANT_A_ADMIN, "X-Forwarded-For": "198.51.100.1"}).status_code
+        client.get(url, headers={**BAD_TOKEN, "X-Forwarded-For": "198.51.100.1"}).status_code
         for _ in range(3)
     ]
-    assert statuses == [200, 200, 429]  # client 1 exhausted its own 2/min
-    other = client.get(url, headers={**TENANT_A_ADMIN, "X-Forwarded-For": "198.51.100.2"})
-    assert other.status_code == 200  # a different client behind the same proxy is unaffected
+    assert statuses == [401, 401, 429]  # client 1 exhausted its own 2/min
+    other = client.get(url, headers={**BAD_TOKEN, "X-Forwarded-For": "198.51.100.2"})
+    assert other.status_code == 401  # a different client behind the same proxy is unaffected
 
 
 async def test_rotating_a_forged_left_entry_does_not_reset_the_bucket(tmp_path: Path) -> None:
@@ -199,22 +201,22 @@ async def test_rotating_a_forged_left_entry_does_not_reset_the_bucket(tmp_path: 
     codes = [
         client.get(
             "/api/v1/identity",
-            headers={**TENANT_A_ADMIN, "X-Forwarded-For": f"10.99.{i}.{i}, 198.51.100.50"},
+            headers={**BAD_TOKEN, "X-Forwarded-For": f"10.99.{i}.{i}, 198.51.100.50"},
         ).status_code
         for i in range(4)
     ]
-    assert codes == [200, 200, 429, 429]  # the trusted right-hand entry is what counts
+    assert codes == [401, 401, 429, 429]  # the trusted right-hand entry is what counts
 
 
 async def test_without_a_trusted_proxy_the_header_is_ignored_and_spoofing_buys_nothing(tmp_path: Path) -> None:
     client = await _client(tmp_path, _limit_settings(trusted_proxy_hops=0))
     codes = [
         client.get(
-            "/api/v1/identity", headers={**TENANT_A_ADMIN, "X-Forwarded-For": f"203.0.113.{i}"}
+            "/api/v1/identity", headers={**BAD_TOKEN, "X-Forwarded-For": f"203.0.113.{i}"}
         ).status_code
         for i in range(4)
     ]
-    assert codes == [200, 200, 429, 429]
+    assert codes == [401, 401, 429, 429]
 
 
 async def test_per_user_budget_is_independent_of_address_and_scoped_to_the_tenant(tmp_path: Path) -> None:

@@ -39,6 +39,10 @@ class OperationalStoreError(GraphEngineError):
     """Raised when durable operational storage cannot safely complete an operation."""
 
 
+class LeaseLostError(OperationalStoreError):
+    """The worker no longer owns the run (lease expired or fenced out by a newer claim)."""
+
+
 class CrossOrganizationAccessError(OperationalStoreError):
     """A run exists but belongs to another organization.
 
@@ -603,7 +607,8 @@ class SqliteOperationalStore:
                 connection.rollback()
                 return None
             attempt = int(lease["attempt"]) + 1 if lease is not None else 1
-            if expected_attempt is not None and expected_attempt != attempt:
+            # Refuse only jobs ahead of the durable counter; a redelivered attempt-N job recovers an expired lease.
+            if expected_attempt is not None and expected_attempt > attempt:
                 connection.rollback()
                 return None
             fencing_token = int(lease["fencing_token"]) + 1 if lease is not None else 1
@@ -780,12 +785,17 @@ class SqliteOperationalStore:
                         review.generated_at.isoformat(),
                     ),
                 )
+            lease = connection.execute(
+                "SELECT attempt FROM worker_leases WHERE run_id=?", (str(run_id),)
+            ).fetchone()
             updated = run.model_copy(
                 update={
                     "status": target,
                     "review_ready": review is not None,
                     "approval_requested_at": now,
                     "updated_at": now,
+                    # Recovery budget restarts for the post-approval phase; attempts stay monotonic.
+                    "attempt_base": int(lease["attempt"]) if lease is not None else 0,
                 }
             )
             self._write_run(connection, updated)
@@ -1080,7 +1090,7 @@ class SqliteOperationalStore:
             or int(row["fencing_token"]) != fencing_token
             or datetime.fromisoformat(str(row["lease_expires_at"])) <= now
         ):
-            raise OperationalStoreError("Worker does not own this simulation run")
+            raise LeaseLostError("Worker does not own this simulation run")
         return SimulationRun.model_validate_json(str(row["payload"]))
 
     def _aware_now(self) -> datetime:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -10,16 +9,15 @@ from art_sim.domain.models import RelationshipType
 from art_sim.exposure.algorithms import (
     PathResult,
     betweenness_centrality,
-    bfs_shortest_path,
     closeness_centrality,
     degree_centrality,
     detect_communities,
     dijkstra,
     minimum_cut,
-    weighted_shortest_path,
+    multi_source_bfs,
     within_quadratic_budget,
 )
-from art_sim.exposure.graph import ExposureGraph
+from art_sim.exposure.graph import Edge, ExposureGraph
 from art_sim.exposure.paths import enumerate_routes
 
 ESCALATION_RELATIONSHIPS = frozenset(
@@ -74,26 +72,29 @@ class ExposureAnalysis:
 def analyse_exposure(graph: ExposureGraph, *, max_hops: int = 8) -> ExposureAnalysis:
     """Run every Module C scenario over one graph."""
     entries = sorted(graph.entry_points, key=str)
+    full = within_quadratic_budget(graph)
     shortest: dict[UUID, PathResult] = {}
     weighted: dict[UUID, PathResult] = {}
     critical: dict[UUID, CriticalPath] = {}
     unreachable: list[UUID] = []
+    # One multi-source BFS and one multi-source Dijkstra serve every target (was entries x targets runs).
+    hop_parent = multi_source_bfs(graph, entries)
+    dist, cost_parent = dijkstra(graph, entries)
     for target in sorted(graph.targets, key=str):
-        best_hops = _best([bfs_shortest_path(graph, e, target) for e in entries], key=lambda p: len(p.edges))
-        best_weighted = _best([weighted_shortest_path(graph, e, target) for e in entries], key=lambda p: p.cost)
-        if best_hops is None or best_weighted is None:
+        if target not in hop_parent or target not in cost_parent:
             unreachable.append(target)
             continue
-        shortest[target] = best_hops
-        weighted[target] = best_weighted
-        critical[target] = _critical_path(graph, best_weighted)
+        shortest[target] = _route(hop_parent, target)
+        weighted[target] = _route(cost_parent, target, cost=dist[target])
+        if full:  # one Dijkstra per link of each path: only affordable below the work budget
+            critical[target] = _critical_path(graph, weighted[target])
 
-    routes = enumerate_routes(graph, max_hops=max_hops).routes
+    enumeration = enumerate_routes(graph, max_hops=max_hops)
+    routes = enumeration.routes
     participation: dict[UUID, int] = {}
     for route in routes:
         for node in route.nodes[1:-1]:
             participation[node] = participation.get(node, 0) + 1
-    full = within_quadratic_budget(graph)
     spof: tuple[UUID, ...] = ()
     communities: tuple[frozenset[UUID], ...] = ()
     if full:
@@ -127,7 +128,10 @@ def analyse_exposure(graph: ExposureGraph, *, max_hops: int = 8) -> ExposureAnal
         dangerous_trusts=dangerous,
         min_cut_value=cut.value,
         unreachable_targets=tuple(unreachable),
-        skipped=() if full else ("betweenness", "closeness", "communities", "dangerous_trusts", "single_points_of_failure"),
+        skipped=(
+            *(() if full else ("betweenness", "closeness", "communities", "critical_paths", "dangerous_trusts", "single_points_of_failure")),
+            *(("routes",) if enumeration.exposure_unknown else ()),
+        ),
     )
 
 
@@ -135,11 +139,19 @@ def _edge_key(k: tuple[UUID, UUID, RelationshipType]) -> tuple[str, str, str]:
     return (str(k[0]), str(k[1]), k[2].value)
 
 
-def _best(paths: list[PathResult | None], *, key: Callable[[PathResult], float]) -> PathResult | None:
-    candidates = [p for p in paths if p is not None]
-    if not candidates:
-        return None
-    return min(candidates, key=key)
+def _route(parent: dict[UUID, Edge], target: UUID, *, cost: float | None = None) -> PathResult:
+    """Walk a multi-source parent map back to the entry that owns the route to ``target``."""
+    edges: list[Edge] = []
+    node = target
+    while node in parent:
+        edges.append(parent[node])
+        node = parent[node].source
+    edges.reverse()
+    return PathResult(
+        nodes=(node, *(e.target for e in edges)),
+        edges=tuple(edges),
+        cost=sum(e.cost for e in edges) if cost is None else cost,
+    )
 
 
 def _critical_path(graph: ExposureGraph, path: PathResult) -> CriticalPath:
