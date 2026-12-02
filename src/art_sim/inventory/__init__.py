@@ -10,6 +10,7 @@ from art_sim.inventory.models import (
     InventoryBundle,
     InventoryFinding,
     InventoryIntegrityError,
+    InventoryLimitError,
     InventorySnapshot,
 )
 from art_sim.inventory.service import InventoryService
@@ -22,6 +23,7 @@ __all__ = (
     "InventoryBundle",
     "InventoryFinding",
     "InventoryIntegrityError",
+    "InventoryLimitError",
     "InventoryService",
     "InventorySnapshot",
     "InventoryStore",

@@ -65,7 +65,7 @@ export function NewSimulationPage({ api, canCreate, onCreated }: NewSimulationPa
             ? <EmptyState>The API has not configured any scenarios.</EmptyState>
             : <>
               <div className="scenario-grid">
-                {scenarios.map((scenario) => <button key={scenario.scenario_id} className={selected === scenario.scenario_id ? "scenario-card selected" : "scenario-card"} onClick={() => setSelected(scenario.scenario_id)}><span className="scenario-icon">◇</span><b>{scenario.scenario_id}</b><small>Controlled simulation scenario</small></button>)}
+                {scenarios.map((scenario) => <button key={scenario.scenario_id} className={selected === scenario.scenario_id ? "scenario-card selected" : "scenario-card"} aria-pressed={selected === scenario.scenario_id} onClick={() => setSelected(scenario.scenario_id)}><span className="scenario-icon">◇</span><b>{scenario.scenario_id}</b><small>Controlled simulation scenario</small></button>)}
               </div>
               <div className="batch-controls">
                 <label>Simulation count

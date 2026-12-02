@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from art_sim.api.app import create_app
@@ -12,7 +14,7 @@ from art_sim.api.security import DevelopmentHeaderAuthenticator
 from art_sim.api.services import ApprovalService, ScenarioCatalog, SimulationService
 from art_sim.mesh.lab import LAB_ASSET, lab_orchestrator
 from art_sim.mesh.service import MeshService
-from art_sim.mesh.store import InMemoryMeshStore
+from art_sim.mesh.store import InMemoryMeshStore, MeshStoreError
 from art_sim.platform.health import HealthService
 from art_sim.platform.sqlite import SqliteOperationalStore
 from art_sim.worker.fixtures import shadow_scenario_catalog
@@ -216,3 +218,18 @@ async def test_asset_ids_with_unsafe_characters_are_rejected_before_anything_run
         out = client.post("/api/v1/mesh/scan", headers=OPERATOR, json={"asset_id": bad})
         assert out.status_code == 422, bad
     assert client.get("/api/v1/mesh/incidents", headers=VIEWER).json()["total"] == 0
+
+
+async def test_mesh_store_failure_on_reads_is_a_503_not_a_raw_500(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = await _client(tmp_path)
+
+    async def broken(*_: Any, **__: Any) -> Any:
+        raise MeshStoreError("mesh state could not be read")
+
+    monkeypatch.setattr(InMemoryMeshStore, "list_incidents", broken)
+    monkeypatch.setattr(InMemoryMeshStore, "get_incident", broken)
+    monkeypatch.setattr(InMemoryMeshStore, "audit_tail", broken)
+    for path in ("incidents", f"incidents/{uuid4()}", "audit", "report"):
+        out = client.get(f"/api/v1/mesh/{path}", headers=VIEWER)
+        assert out.status_code == 503, path
+        assert out.json()["error"]["code"] == "MESH_STORE_UNAVAILABLE", path

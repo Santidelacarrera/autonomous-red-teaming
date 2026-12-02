@@ -314,7 +314,7 @@ data is limited to the controlled scenario catalog and persisted run identifiers
 | GET | `/api/v1/simulations/{run_id}/risk` | Risk evidence | `risk:read`; result available |
 | GET | `/api/v1/simulations/{run_id}/attack-paths` | Simulated paths | `attack_path:read`; result available |
 | GET | `/api/v1/billing/usage` | Plan, usage per billing period, non-binding invoice preview | `billing:read` (admin); own organization only |
-| GET | `/api/v1/compliance/report` | SOC 2 / ISO 27001 / NIST CSF / CIS control-evidence report | `compliance:read` (admin) |
+| GET | `/api/v1/compliance/report` | SOC 2 / ISO 27001 / NIST CSF / CIS control-evidence report | `compliance:read` (`platform_admin` inside `ART_PLATFORM_ORGANIZATION_ID` only) |
 | GET | `/api/v1/simulations/{run_id}/exposure` | Choke Points, min-cut, single points of failure | `attack_path:read`; tenant-scoped |
 | GET | `/api/v1/simulations/{run_id}/blast-radius` | Simulated impact | `blast_radius:read`; result available |
 | GET | `/api/v1/simulations/{run_id}/remediations` | Review-only candidates | `remediation:read`; result available |
@@ -323,7 +323,7 @@ data is limited to the controlled scenario catalog and persisted run identifiers
 | GET | `/api/v1/simulations/{run_id}/report` | Markdown report | `report:read`; result available |
 | GET | `/api/v1/simulations/{run_id}/events` | Safe timeline | `audit:read` |
 | GET | `/api/v1/security/status` | Security state/audit summary | `security:admin` |
-| GET | `/api/v1/inventory`, `/inventory/priorities`, `/inventory/exposure` | Tenant inventory, explainable priorities, Choke Points | `inventory:read`; own organization only |
+| GET | `/api/v1/inventory`, `/inventory/priorities`, `/inventory/graph`, `/inventory/exposure` | Tenant inventory, explainable priorities, Choke Points | `inventory:read`; own organization only |
 | POST/DELETE | `/api/v1/inventory/import`, `/inventory/assets/{id}` | Import / remove assets, relationships, findings | `inventory:write` |
 | GET | `/api/v1/attack/catalog`, `/attack/techniques/{id}` | Loaded MITRE ATT&CK release and its provenance; one technique | `simulation:read` |
 | GET | `/api/v1/mesh/status`, `/mesh/incidents`, `/mesh/incidents/{id}`, `/mesh/audit`, `/mesh/report` | Mesh scope and policy expiry, incidents, hash-chained audit, JSON/PDF cycle report | `mesh:read`; own organization only |
@@ -452,9 +452,8 @@ accepted work and close injected dependencies.
 ## 17. Testing
 
 The local audit executes unit, integration, security, concurrency, recovery,
-frontend and controlled Shadow E2E suites. The current verified count (2026-10-09, from a fresh
-clone, real PostgreSQL 16 and Redis 7) is **600 backend tests passed, 2 skipped** and **20
-frontend tests**; Ruff, strict Mypy (162 Python files), `bandit` (0 findings), frontend
+frontend and controlled Shadow E2E suites. The current verified count (2026-12-01, real PostgreSQL 16 and Redis 7) is **1,100+ backend
+tests passed** (the skips are listed with their reason) and **62 frontend tests**; Ruff, strict Mypy, `bandit` (0 findings), frontend
 lint/typecheck/build, `pip-audit`, `npm audit` and a full-history Gitleaks scan pass.
 `bash scripts/reproduce.sh` regenerates this evidence and lists every skip with its reason. The pinned Docker image builds,
 runs under the hardened invocation, passes local health/readiness and shuts down cleanly.

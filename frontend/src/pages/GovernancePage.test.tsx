@@ -86,7 +86,7 @@ describe("Compliance PDF download", () => {
     fireEvent.click(screen.getByRole("button", { name: "Download PDF" }));
     await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
     expect(pdf).toHaveBeenCalledWith(undefined);
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:report");
+    await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:report"));
   });
 
   it("shows the failure instead of a silent no-op", async () => {

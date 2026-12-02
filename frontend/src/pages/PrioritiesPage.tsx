@@ -27,7 +27,7 @@ export function PrioritiesPage({ api }: { readonly api: SimulationApi }) {
 }
 
 function Unavailable({ error }: { readonly error: unknown }) {
-  if (error instanceof ApiClientError && error.status === 409) return <p className="state pending">Inventory is not configured on this deployment.</p>;
+  if (error instanceof ApiClientError && error.isPendingResult) return <p className="state pending">Inventory is not configured on this deployment.</p>;
   return <ErrorState error={error} />;
 }
 

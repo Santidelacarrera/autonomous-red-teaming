@@ -156,4 +156,21 @@ describe("SimulationDetailPage durable lifecycle", () => {
     await waitFor(() => expect(api.cancel).toHaveBeenCalledWith(baseRun.run_id));
     expect(await screen.findByText("cancelled")).toBeInTheDocument();
   });
+
+  it("moves between tabs with the arrow keys and keeps a single tab stop", async () => {
+    const api = apiFor(run("created"));
+    render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove onBack={vi.fn()} />);
+    await screen.findByText(baseRun.run_id);
+    const overview = screen.getByRole("tab", { name: "Overview" });
+    expect(overview).toHaveAttribute("tabindex", "0");
+    expect(screen.getByRole("tab", { name: "Risk" })).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", overview.id);
+    fireEvent.keyDown(overview, { key: "ArrowRight" });
+    const risk = screen.getByRole("tab", { name: "Risk" });
+    expect(risk).toHaveAttribute("aria-selected", "true");
+    expect(risk).toHaveFocus();
+    fireEvent.keyDown(risk, { key: "ArrowLeft" });
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Overview" }), { key: "ArrowLeft" });
+    expect(screen.getByRole("tab", { name: "Report" })).toHaveAttribute("aria-selected", "true");
+  });
 });

@@ -24,6 +24,7 @@ from art_sim.inventory.models import (
     InventoryBundle,
     InventoryFinding,
     InventoryIntegrityError,
+    InventoryLimitError,
     InventorySnapshot,
 )
 from art_sim.inventory.store import (
@@ -61,7 +62,7 @@ class PostgresInventoryStore:
                     or rels > MAX_RELATIONSHIPS_PER_ORGANIZATION
                     or findings > MAX_FINDINGS_PER_ORGANIZATION
                 ):
-                    raise InventoryIntegrityError("the organization inventory size bound would be exceeded")
+                    raise InventoryLimitError("the organization inventory size bound would be exceeded")
         except asyncpg.ForeignKeyViolationError as exc:
             raise InventoryIntegrityError("a relationship or finding references an unknown asset") from exc
         except asyncpg.PostgresError as exc:

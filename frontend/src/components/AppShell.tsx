@@ -35,7 +35,7 @@ export function AppShell({ children, view, apiStatus, lastRequestId, onNavigate,
       <button className="brand" onClick={() => onNavigate("dashboard")} aria-label="Go to Command Center">
         <span className="brand-mark">A</span><span><b>AUTONOMOUS</b><small>RED TEAMING</small></span>
       </button>
-      <nav>{navigation.map((item) => <button key={item.key} className={view === item.key || (view === "detail" && item.key === "simulations") ? "nav-item active" : "nav-item"} onClick={() => onNavigate(item.key)}><span>{item.glyph}</span>{item.label}</button>)}</nav>
+      <nav>{navigation.map((item) => <button key={item.key} className={view === item.key || (view === "detail" && item.key === "simulations") ? "nav-item active" : "nav-item"} aria-current={view === item.key || (view === "detail" && item.key === "simulations") ? "page" : undefined} onClick={() => onNavigate(item.key)}><span aria-hidden="true">{item.glyph}</span>{item.label}</button>)}</nav>
       <div className="sidebar-foot"><span className={`health-dot ${apiStatus}`} /> API {apiStatus}</div>
     </aside>
     <main>

@@ -12,6 +12,7 @@ from art_sim.inventory.models import (
     InventoryBundle,
     InventoryFinding,
     InventoryIntegrityError,
+    InventoryLimitError,
     InventorySnapshot,
 )
 
@@ -87,7 +88,7 @@ class InMemoryInventoryStore:
                 or len(rels) > MAX_RELATIONSHIPS_PER_ORGANIZATION
                 or len(findings) > MAX_FINDINGS_PER_ORGANIZATION
             ):
-                raise InventoryIntegrityError("the organization inventory size bound would be exceeded")
+                raise InventoryLimitError("the organization inventory size bound would be exceeded")
             check_integrity(set(assets), tuple(rels.values()), tuple(findings.values()))
             self._assets[organization_id] = assets
             self._rels[organization_id] = rels

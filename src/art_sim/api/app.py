@@ -39,7 +39,12 @@ from art_sim.domain.exceptions import (
     ResultNotAvailableError,
 )
 from art_sim.intel.attack_catalog import FileAttackSource
-from art_sim.inventory import InventoryBundle, InventoryIntegrityError, InventoryService
+from art_sim.inventory import (
+    InventoryBundle,
+    InventoryIntegrityError,
+    InventoryLimitError,
+    InventoryService,
+)
 from art_sim.mesh.adapter import AdapterError
 from art_sim.mesh.audit import AuditUnavailable
 from art_sim.mesh.models import IncidentState
@@ -236,6 +241,12 @@ def create_app(
     @app.exception_handler(OperationalStoreError)
     async def store_error(request: Request, exc: OperationalStoreError) -> JSONResponse:
         return error(request, 404 if "does not exist" in str(exc) else 409, "RUN_NOT_FOUND" if "does not exist" in str(exc) else "RUN_CONFLICT", "Simulation run is unavailable")
+
+    @app.exception_handler(MeshStoreError)
+    async def mesh_store_error(request: Request, _: MeshStoreError) -> JSONResponse:
+        # Read endpoints have no mesh_call wrapper; mesh_call maps the same error identically.
+        metrics.increment("mesh_store_error_total")
+        return error(request, 503, "MESH_STORE_UNAVAILABLE", "Mesh state could not be read or written; nothing was executed")
 
     @app.exception_handler(ResultNotAvailableError)
     async def result_unavailable(
@@ -480,7 +491,7 @@ def create_app(
         if entitlements is not None:
             await entitlements.require(identity.organization_id, Metric.SIMULATION_RUN, body.count)
         try:
-            runs = await simulation_service.create_batch(
+            created_runs = await simulation_service.create_batch(
                 body.scenario_ids,
                 body.count,
                 identity.subject,
@@ -490,7 +501,10 @@ def create_app(
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Batch request is invalid") from exc
-        for run in runs:
+        runs = [run for run, _ in created_runs]
+        for run, created in created_runs:
+            if not created:  # an idempotent replay is neither counted, recorded nor audited again
+                continue
             metrics.increment("simulation_created_total")
             if entitlements is not None:
                 await entitlements.record(identity.organization_id, Metric.SIMULATION_RUN, f"run:{run.run_id}")
@@ -732,6 +746,8 @@ def create_app(
         )
         try:
             receipt = await inventory_service.import_bundle(identity.organization_id, bundle)
+        except InventoryLimitError:
+            return error(request, 422, "INVENTORY_SIZE_LIMIT", "The import would exceed your organization's inventory size limit")
         except InventoryIntegrityError:
             return error(
                 request,
@@ -739,6 +755,8 @@ def create_app(
                 "INVENTORY_INTEGRITY",
                 "A relationship or finding references an asset that is not in your inventory",
             )
+        except OperationalStoreError:
+            return error(request, 503, "INVENTORY_STORE_UNAVAILABLE", "The inventory store is temporarily unavailable; nothing was written")
         await emit(request, SecurityEventType.INVENTORY_CHANGED, "succeeded", identity)
         return receipt.model_dump(mode="json")
 
@@ -806,7 +824,11 @@ def create_app(
             f"{identity.organization_id}:{identity.subject}",
             RateLimitPolicy("inventory_write", security.admin_requests_per_minute),
         )
-        if not await inventory_service.delete_asset(identity.organization_id, asset_id):
+        try:
+            removed = await inventory_service.delete_asset(identity.organization_id, asset_id)
+        except OperationalStoreError:
+            return error(request, 503, "INVENTORY_STORE_UNAVAILABLE", "The inventory store is temporarily unavailable; nothing was written")
+        if not removed:
             return error(request, 404, "ASSET_NOT_FOUND", "Asset is not in your inventory")
         await emit(request, SecurityEventType.INVENTORY_CHANGED, "succeeded", identity)
         return Response(status_code=204)
@@ -911,10 +933,16 @@ def create_app(
 
     @app.get("/api/v1/mesh/audit", tags=["mesh"])
     async def mesh_audit(
+        request: Request,
         limit_items: int = Query(default=100, ge=1, le=500, alias="limit"),
         identity: Principal = Depends(require(Permission.MESH_READ)),  # noqa: B008
     ) -> AuditReport:
         """Hash-chained mesh audit trail of the caller organization, with chain integrity."""
+        await limit(
+            request,
+            f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("analysis", security.analysis_requests_per_minute),
+        )
         return await mesh().audit(identity.organization_id, limit_items)
 
     @app.post("/api/v1/mesh/scan", tags=["mesh"], response_model=None)
@@ -999,16 +1027,22 @@ def create_app(
 
     @app.get("/api/v1/mesh/report", tags=["mesh"], response_model=None)
     async def mesh_report(
+        request: Request,
         format: str = Query(default="json"),
         identity: Principal = Depends(require(Permission.MESH_READ)),  # noqa: B008
     ) -> Response | dict[str, object]:
         """Cycle report: recommended, approved, executed, reverted and verified, counted separately."""
         if format not in {"json", "pdf"}:
             raise HTTPException(status_code=422, detail="Unsupported report format")
+        await limit(
+            request,
+            f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("analysis", security.analysis_requests_per_minute),
+        )
         report = await mesh().report(identity.organization_id)
         if format == "pdf":
             return Response(
-                content=render_mesh_pdf(report),
+                content=await asyncio.to_thread(render_mesh_pdf, report),
                 media_type="application/pdf",
                 headers={"Content-Disposition": 'attachment; filename="mesh-cycle-report.pdf"'},
             )
@@ -1067,7 +1101,7 @@ def create_app(
         try:
             if format == "pdf":
                 return Response(
-                    content=compliance_service.report_pdf(framework),
+                    content=await asyncio.to_thread(compliance_service.report_pdf, framework),
                     media_type="application/pdf",
                     headers={"Content-Disposition": 'attachment; filename="control-evidence-report.pdf"'},
                 )
