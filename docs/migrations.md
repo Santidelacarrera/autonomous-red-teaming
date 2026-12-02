@@ -73,6 +73,8 @@ alembic -c alembic.ini revision -m "add simulation_runs.priority"
 Write `upgrade()`/`downgrade()` as plain `op.execute("ALTER TABLE ...")` statements. Every
 migration must:
 
+- create indexes on live tables with `CREATE INDEX CONCURRENTLY IF NOT EXISTS` inside
+  `op.get_context().autocommit_block()` (see `0008`), and drop them the same way;
 - be reviewed like any other schema change affecting a table under row-locking
   (`SELECT ... FOR UPDATE`) coordination — avoid long-running `ALTER TABLE` rewrites against
   a live table workers and the API are actively using;

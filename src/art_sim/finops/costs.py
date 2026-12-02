@@ -14,6 +14,7 @@ proven integration (see docs/finops.md).
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -148,8 +149,9 @@ def attribute_costs(
 ) -> dict[UUID, AttributedCost]:
     """Split each allocation across the assets mapped to it so no spend is counted twice.
 
-    Invariant (tested): for every allocation, the attributed amounts sum exactly to its total.
-    Rounding remainders go to the first asset in deterministic (UUID-string) order. Assets with
+    Invariant (tested): for every allocation, the attributed amounts are never negative and sum
+    exactly to its cent-rounded total. The leftover cents go to the largest fractional shares
+    (largest-remainder method), ties to the first asset in deterministic (UUID-string) order. Assets with
     no mapping, or mapped to an allocation absent from the data, get NO entry - callers must
     treat that as "no cost data", never as zero.
     """
@@ -164,9 +166,14 @@ def attribute_costs(
         if any(w <= 0 for w in raw_weights):
             raise CostError("attribution weights must be positive")
         total_weight = sum(raw_weights, Decimal(0))
-        total = allocations[key].total_cost
-        amounts = [(total * w / total_weight).quantize(_CENT) for w in raw_weights]
-        amounts[0] += total.quantize(_CENT) - sum(amounts, Decimal(0))
+        cents = int(allocations[key].total_cost.quantize(_CENT) / _CENT)
+        shares = [cents * w / total_weight for w in raw_weights]
+        floors = [math.floor(s) for s in shares]
+        # Hand the leftover cents (fewer than len(shares)) to the largest fractional parts.
+        by_fraction = sorted(range(len(shares)), key=lambda i: (floors[i] - shares[i], i))
+        for i in by_fraction[: cents - sum(floors)]:
+            floors[i] += 1
+        amounts = [Decimal(c) * _CENT for c in floors]
         for asset_id, weight, amount in zip(ordered, raw_weights, amounts, strict=True):
             result[asset_id] = AttributedCost(
                 asset_id, key, amount, weight / total_weight, len(ordered), allocations[key].window_days

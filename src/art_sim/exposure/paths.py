@@ -9,6 +9,9 @@ from art_sim.exposure.graph import Edge, ExposureGraph
 
 MAX_HOPS_LIMIT = 16
 MAX_PATHS_LIMIT = 50_000
+# Every edge expansion counts, not only completed routes: a dense graph with no reachable target
+# would otherwise walk every simple path (exponential). ~1s of pure Python at this size.
+MAX_ROUTE_STEPS = 1_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,18 +48,20 @@ class RouteEnumeration:
 
     routes: tuple[AttackRoute, ...]
     truncated: bool
+    steps_exhausted: bool = False  # truncated by the step budget (a subset of ``truncated``)
 
 
 def enumerate_routes(
-    graph: ExposureGraph, *, max_hops: int = 8, max_routes: int = 5_000
+    graph: ExposureGraph, *, max_hops: int = 8, max_routes: int = 5_000, max_steps: int = MAX_ROUTE_STEPS
 ) -> RouteEnumeration:
-    """Depth-first, deterministic enumeration bounded by hops and by total route count."""
+    """Depth-first, deterministic enumeration bounded by hops, route count and total edge expansions."""
     if not 1 <= max_hops <= MAX_HOPS_LIMIT:
         raise ValueError(f"max_hops must be between 1 and {MAX_HOPS_LIMIT}")
     if not 1 <= max_routes <= MAX_PATHS_LIMIT:
         raise ValueError(f"max_routes must be between 1 and {MAX_PATHS_LIMIT}")
     routes: list[AttackRoute] = []
     truncated = False
+    steps = 0
     for entry in sorted(graph.entry_points, key=str):
         # explicit stack of (node, iterator position) to avoid recursion limits
         path_nodes: list[UUID] = [entry]
@@ -75,6 +80,9 @@ def enumerate_routes(
                 continue
             edge = out[cursors[-1]]
             cursors[-1] += 1
+            steps += 1
+            if steps > max_steps:
+                return RouteEnumeration(tuple(routes), True, True)
             if edge.target in on_path:
                 continue
             if edge.target in graph.targets:

@@ -10,6 +10,11 @@
 {$ART_PUBLIC_HOSTNAME} {
 	encode gzip
 
+	# The API's 64 KB Content-Length check is bypassable with chunked bodies; cap them at the edge.
+	request_body {
+		max_size 64KB
+	}
+
 	# Caddy already sets X-Forwarded-For/Proto/Host for the upstream; the API's
 	# ART_TRUSTED_PROXY_HOPS=1 trusts exactly this one hop and no more.
 	reverse_proxy api:8080 {

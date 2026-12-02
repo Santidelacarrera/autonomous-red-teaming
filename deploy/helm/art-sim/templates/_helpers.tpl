@@ -23,6 +23,16 @@ app.kubernetes.io/name: {{ include "art-sim.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
+{{/*
+Job/CronJob pod labels. Deliberately NOT selectorLabels: the Deployment selector, Service, PDB and
+HPA select on name+instance, so a job pod carrying both would count toward PDB minAvailable and
+skew HPA CPU. Jobs are matched by their own NetworkPolicy via part-of instead.
+*/}}
+{{- define "art-sim.jobLabels" -}}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/part-of: {{ include "art-sim.name" . }}
+{{- end -}}
+
 {{- define "art-sim.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create -}}
 {{- default (include "art-sim.fullname" .) .Values.serviceAccount.name -}}

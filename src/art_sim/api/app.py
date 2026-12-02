@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.cors import CORSMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from art_sim.api.security import Authenticator, Principal
 from art_sim.api.services import (
@@ -123,6 +124,36 @@ class ApiError(BaseModel):
 
 T = TypeVar("T")
 
+MAX_REQUEST_BODY_BYTES = 65_536
+
+
+class _BodyLimitMiddleware:
+    """Count body bytes as they stream in, so chunked / HTTP/2 bodies without Content-Length are bounded too.
+
+    The overflow is raised from ``receive`` as an HTTP 413, answered by the standard error envelope.
+    """
+
+    def __init__(self, app: ASGIApp, limit: int = MAX_REQUEST_BODY_BYTES) -> None:
+        self._app = app
+        self._limit = limit
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        seen = 0
+
+        async def counted() -> Message:
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > self._limit:
+                    raise HTTPException(status_code=413)
+            return message
+
+        await self._app(scope, counted, send)
+
 
 def _run_response(run: SimulationRun) -> dict[str, object]:
     """Serialize only the public, secret-free SimulationRun contract."""
@@ -200,13 +231,15 @@ def create_app(
             max_age=600,
         )
 
+    app.add_middleware(_BodyLimitMiddleware)  # inside request_correlation: the 413 still gets request id + headers
+
     @app.middleware("http")
     async def request_correlation(request: Request, call_next: RequestResponseEndpoint) -> Response:
         candidate = request.headers.get("X-Request-ID")
         request_id = candidate if candidate and len(candidate) <= 64 and candidate.replace("-", "").isalnum() else str(uuid4())
         request.state.request_id = request_id
         content_length = request.headers.get("content-length")
-        if content_length is not None and content_length.isdigit() and int(content_length) > 65_536:
+        if content_length is not None and content_length.isdigit() and int(content_length) > MAX_REQUEST_BODY_BYTES:
             response: Response = JSONResponse(
                 status_code=413,
                 content={"error": {"code": "REQUEST_TOO_LARGE", "message": "Request exceeds the API body limit", "request_id": request_id}},
@@ -313,6 +346,8 @@ def create_app(
             if exc.status_code == 410
             else "RATE_LIMIT_EXCEEDED"
             if exc.status_code == 429
+            else "REQUEST_TOO_LARGE"
+            if exc.status_code == 413
             else "API_REQUEST_REJECTED"
         )
         message = (
@@ -324,6 +359,8 @@ def create_app(
             if exc.status_code == 410
             else "Request rate limit exceeded."
             if exc.status_code == 429
+            else "Request exceeds the API body limit"
+            if exc.status_code == 413
             else "Request cannot be completed"
         )
         return error(request, exc.status_code, code, message, dict(exc.headers or {}))
@@ -467,7 +504,7 @@ def create_app(
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
         identity: Principal = Depends(require(Permission.SIMULATION_CREATE)),  # noqa: B008
     ) -> dict[str, object]:
-        await limit(request, identity.subject, RateLimitPolicy("simulation_create", security.simulation_creates_per_minute))
+        await limit(request, f"{identity.organization_id}:{identity.subject}", RateLimitPolicy("simulation_create", security.simulation_creates_per_minute))
         try:
             run, created = await simulation_service.create(
                 body.scenario_id,
@@ -494,7 +531,7 @@ def create_app(
         """Queue at most ten isolated simulations; final approval remains per run."""
         await limit(
             request,
-            identity.subject,
+            f"{identity.organization_id}:{identity.subject}",
             RateLimitPolicy("simulation_create", security.simulation_creates_per_minute),
         )
         try:
@@ -558,7 +595,7 @@ def create_app(
         await own_run(request, identity, run_id)
         await limit(
             request,
-            identity.subject,
+            f"{identity.organization_id}:{identity.subject}",
             RateLimitPolicy("simulation_cancel", security.simulation_creates_per_minute),
         )
         cancelled = await cancellation_service.cancel(run_id, identity.subject)
@@ -613,7 +650,7 @@ def create_app(
             await emit(request, SecurityEventType.MFA_FAILURE, "denied", identity, run_id)
             raise HTTPException(status_code=403, detail="Step-up authentication is required")
         await own_run(request, identity, run_id)
-        await limit(request, identity.subject, RateLimitPolicy("approval", security.approval_requests_per_minute))
+        await limit(request, f"{identity.organization_id}:{identity.subject}", RateLimitPolicy("approval", security.approval_requests_per_minute))
         try:
             if review_service is not None:
                 review_package = await review_service.get(run_id)
@@ -1085,7 +1122,7 @@ def create_app(
         """Plan, usage and a non-binding invoice preview for the caller's organization only."""
         if entitlements is None:
             raise ResultNotAvailableError("Billing is not configured")
-        await limit(request, identity.subject, RateLimitPolicy("admin", security.admin_requests_per_minute))
+        await limit(request, f"{identity.organization_id}:{identity.subject}", RateLimitPolicy("admin", security.admin_requests_per_minute))
         await emit(request, SecurityEventType.ADMIN_READ, "succeeded", identity)
         return await entitlements.summary(identity.organization_id)
 
@@ -1107,7 +1144,7 @@ def create_app(
             raise ResultNotAvailableError("Compliance reporting is not configured")
         if format not in {"json", "markdown", "pdf"}:
             raise HTTPException(status_code=422, detail="Unsupported report format")
-        await limit(request, identity.subject, RateLimitPolicy("admin", security.admin_requests_per_minute))
+        await limit(request, f"{identity.organization_id}:{identity.subject}", RateLimitPolicy("admin", security.admin_requests_per_minute))
         await emit(request, SecurityEventType.ADMIN_READ, "succeeded", identity)
         try:
             if format == "pdf":
@@ -1125,7 +1162,7 @@ def create_app(
         request: Request,
         identity: Principal = Depends(require(Permission.SECURITY_ADMIN)),  # noqa: B008
     ) -> dict[str, object]:
-        await limit(request, identity.subject, RateLimitPolicy("admin", security.admin_requests_per_minute))
+        await limit(request, f"{identity.organization_id}:{identity.subject}", RateLimitPolicy("admin", security.admin_requests_per_minute))
         await emit(request, SecurityEventType.ADMIN_READ, "succeeded", identity)
         return {
             "environment": security.environment.value,

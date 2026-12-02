@@ -32,6 +32,9 @@ GRAPH_MAX_NODES = 400
 GRAPH_MAX_EDGES = 1_500
 DATA_SOURCE = "tenant-inventory"
 MAX_PRIORITY_ITEMS = 200
+# Threads cannot be cancelled: on timeout the caller gets an explanation while the abandoned thread
+# finishes on its own, bounded by the step/work budgets in art_sim.exposure.
+ANALYSIS_TIMEOUT_SECONDS = 20.0
 
 
 class InventoryService:
@@ -131,7 +134,12 @@ class InventoryService:
             raise ValueError(f"limit must be between 1 and {MAX_PRIORITY_ITEMS}")
         snap = await self._store.snapshot(organization_id)
         intel = self._snapshot_intel()
-        return await asyncio.to_thread(self._rank, snap, intel, limit, weights)
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(self._rank, snap, intel, limit, weights), ANALYSIS_TIMEOUT_SECONDS
+            )
+        except TimeoutError:  # rank without the attack-path factor (cheap) instead of failing
+            return await asyncio.to_thread(self._rank, snap, intel, limit, weights, False)
 
     async def exposure(self, organization_id: str) -> dict[str, object]:
         """Choke Points, minimum cut and single points of failure over the organization's OWN topology.
@@ -146,7 +154,14 @@ class InventoryService:
         digest = _digest(snap)
         if self._entitlements is not None:
             self._entitlements.require_feature(organization_id, "choke_points")
-        result = await asyncio.to_thread(self._analyse, snap, digest)
+        try:
+            result = await asyncio.wait_for(asyncio.to_thread(self._analyse, snap, digest), ANALYSIS_TIMEOUT_SECONDS)
+        except TimeoutError:
+            return {
+                "available": False,
+                "reason": "The exposure analysis exceeded its time budget for an inventory this size: reduce the topology or retry later.",
+                "data_source": DATA_SOURCE,
+            }
         if result.get("available") is True and self._entitlements is not None:
             await self._entitlements.consume(organization_id, Metric.EXPOSURE_ANALYSIS, f"inventory-exposure:{digest}")
         return result
@@ -172,12 +187,15 @@ class InventoryService:
         intel: IntelSnapshot | None,
         limit: int,
         weights: PrioritizationWeights | None,
+        with_paths: bool = True,
     ) -> dict[str, object]:
         assets = {asset.asset_id: asset for asset in snap.assets}
         path_share: dict[UUID, float] | None = None
         basis = "unavailable: no relationships or no internet entry point in the inventory"
         truncated = False
-        if snap.assets and snap.relationships:
+        if not with_paths:
+            basis = "unavailable: attack-path analysis exceeded its time budget for an inventory this size"
+        elif snap.assets and snap.relationships:
             graph = ExposureGraph.build(
                 SimulatedAttackGraph(assets=snap.assets, relationships=snap.relationships),
                 [f.vulnerability for f in snap.findings],

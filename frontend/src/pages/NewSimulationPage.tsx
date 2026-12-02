@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SimulationApi } from "../api/simulations";
 import type { Scenario } from "../api/types";
 import { Panel } from "../components/Panel";
@@ -15,7 +15,10 @@ export function NewSimulationPage({ api, canCreate, onCreated }: NewSimulationPa
   const [selected, setSelected] = useState("");
   const [count, setCount] = useState(1);
   const [error, setError] = useState<unknown>(null);
+  const [createError, setCreateError] = useState<unknown>(null);
   const [creating, setCreating] = useState(false);
+  // Retrying the same request (e.g. after a client timeout) must reuse its Idempotency-Key so the server replays instead of duplicating the batch.
+  const pending = useRef<{ readonly signature: string; readonly key: string } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -33,16 +36,19 @@ export function NewSimulationPage({ api, canCreate, onCreated }: NewSimulationPa
   const create = async (): Promise<void> => {
     if (!selected || !canCreate) return;
     setCreating(true);
-    setError(null);
+    setCreateError(null);
     try {
       const scenarioIds = count === 1
         ? [selected]
         : (scenarios ?? []).map((scenario) => scenario.scenario_id);
-      const result = await api.createBatch(scenarioIds, count, crypto.randomUUID());
+      const signature = JSON.stringify([scenarioIds, count]);
+      if (pending.current?.signature !== signature) pending.current = { signature, key: crypto.randomUUID() };
+      const result = await api.createBatch(scenarioIds, count, pending.current.key);
+      pending.current = null;
       const first = result.items[0];
       if (first) onCreated(first.run_id);
     } catch (reason: unknown) {
-      setError(reason);
+      setCreateError(reason);
     } finally {
       setCreating(false);
     }
@@ -81,6 +87,7 @@ export function NewSimulationPage({ api, canCreate, onCreated }: NewSimulationPa
                 <span>{count === 1 ? "One selected scenario." : "Batch rotates through the allow-listed catalog."} Each run receives its own review and HITL decision.</span>
                 <button className="primary-button" disabled={!canCreate || !selected || creating} onClick={() => void create()}>{creating ? "Creating…" : `Create ${count} simulation${count === 1 ? "" : "s"}`}</button>
               </div>
+              {createError ? <ErrorState error={createError} /> : null}
             </>}
     </Panel>
   </>;

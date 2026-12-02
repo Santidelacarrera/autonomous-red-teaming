@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import calendar
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Protocol
@@ -120,6 +121,8 @@ def billing_period(anchor: datetime, now: datetime) -> tuple[datetime, datetime]
     """Monthly period ``[start, end)`` containing ``now``, anchored on ``anchor``'s day and time."""
     if now < anchor:
         raise ValueError("now precedes the subscription anchor")
+    if anchor.tzinfo is not None:
+        now = now.astimezone(anchor.tzinfo)  # count months on the anchor's calendar, not UTC's
     months = (now.year - anchor.year) * 12 + (now.month - anchor.month)
     start = _add_months(anchor, months)
     if start > now:
@@ -130,7 +133,9 @@ def billing_period(anchor: datetime, now: datetime) -> tuple[datetime, datetime]
 
 def _add_months(moment: datetime, months: int) -> datetime:
     index = moment.year * 12 + (moment.month - 1) + months
-    return moment.replace(year=index // 12, month=index % 12 + 1)
+    year, month = index // 12, index % 12 + 1
+    day = min(moment.day, calendar.monthrange(year, month)[1])  # a 31st anchor must not crash in February
+    return moment.replace(year=year, month=month, day=day)
 
 
 class _Gate:

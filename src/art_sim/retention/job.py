@@ -23,6 +23,7 @@ already documents, and this job does not reach into that backend.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
@@ -74,48 +75,67 @@ class RetentionJob:
     async def run(self, *, dry_run: bool = True) -> RetentionRunReport:
         """Purge (or, under ``dry_run``, count) every expired record class.
 
-        Runs are not purged until *all* of their dependent rows (checkpoints, results)
-        would also be in scope, because ``purge_expired_runs`` deletes a run and every
-        dependent row together — running it before narrower checkpoint/result purges would
-        make those look like they purged nothing, when in fact the run purge already
-        covered them. The narrower purges still run afterward for the common case where a
-        run is kept longer than its checkpoints/results should be.
+        Narrow checkpoint/result/dead-letter purges run first, then the run purge, so a
+        dry run counts exactly what an execute run deletes (a run purge first would make the
+        narrower purges report 0 under execute but not under dry-run).
+
+        A run is purged only once *every* dependent window has elapsed: ``purge_expired_runs``
+        deletes the run and all its dependent rows together, so its cutoff is the oldest of the
+        simulation, result-artifact and checkpoint cutoffs. Otherwise ``simulation_days=90``
+        would delete results that ``result_artifact_days=365`` still requires.
+
+        The audit event is emitted in every outcome: ``succeeded`` with the per-category counts,
+        or ``failed`` with whatever was already deleted before the error (which is re-raised),
+        because committed deletes without evidence would defeat the audit trail.
         """
         now = self._clock()
-        runs_purged = await self._store.purge_expired_runs(
-            older_than=self._cutoff(self._settings.simulation_days), dry_run=dry_run
-        )
-        checkpoints_purged = await self._store.purge_expired_checkpoints(
-            older_than=self._cutoff(self._settings.checkpoint_days), dry_run=dry_run
-        )
-        results_purged = await self._store.purge_expired_results(
-            older_than=self._cutoff(self._settings.result_artifact_days), dry_run=dry_run
-        )
-        dead_letter_purged = 0
-        if self._broker is not None:
-            dead_letter_purged = await self._broker.purge_dead_letter(
-                older_than=self._cutoff(self._settings.dead_letter_days), dry_run=dry_run
+        counts = {"runs": 0, "checkpoints": 0, "results": 0, "dead_letter": 0}
+        try:
+            counts["checkpoints"] = await self._store.purge_expired_checkpoints(
+                older_than=self._cutoff(self._settings.checkpoint_days), dry_run=dry_run
             )
+            counts["results"] = await self._store.purge_expired_results(
+                older_than=self._cutoff(self._settings.result_artifact_days), dry_run=dry_run
+            )
+            if self._broker is not None:
+                counts["dead_letter"] = await self._broker.purge_dead_letter(
+                    older_than=self._cutoff(self._settings.dead_letter_days), dry_run=dry_run
+                )
+            run_days = max(
+                self._settings.simulation_days,
+                self._settings.result_artifact_days,
+                self._settings.checkpoint_days,
+            )
+            counts["runs"] = await self._store.purge_expired_runs(
+                older_than=self._cutoff(run_days), dry_run=dry_run
+            )
+        except Exception:
+            # Best effort: never let an audit failure mask the purge error being re-raised.
+            with contextlib.suppress(Exception):
+                await self._audit(now, "failed", counts, dry_run)
+            raise
 
         report = RetentionRunReport(
             executed_at=now,
             dry_run=dry_run,
-            runs_purged=runs_purged,
-            checkpoints_purged=checkpoints_purged,
-            results_purged=results_purged,
-            dead_letter_purged=dead_letter_purged,
+            runs_purged=counts["runs"],
+            checkpoints_purged=counts["checkpoints"],
+            results_purged=counts["results"],
+            dead_letter_purged=counts["dead_letter"],
         )
-        await self._audit(report)
+        await self._audit(now, "succeeded", counts, dry_run)
         return report
 
-    async def _audit(self, report: RetentionRunReport) -> None:
+    async def _audit(self, executed_at: datetime, result: str, counts: dict[str, int], dry_run: bool) -> None:
         if self._audit_sink is None:
             return
+        summary = " ".join(f"{name}={count}" for name, count in counts.items())
         await self._audit_sink.append(
             SecurityAuditEvent(
                 event_type=SecurityEventType.DATA_RETENTION_PURGED,
-                request_id=f"retention-{report.executed_at.timestamp():.0f}",
+                request_id=f"retention-{executed_at.timestamp():.0f}",
+                subject=f"{'dry_run' if dry_run else 'execute'} {summary}",
                 source="retention_job",
-                result="succeeded",
+                result=result,
             )
         )

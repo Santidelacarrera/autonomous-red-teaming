@@ -88,4 +88,5 @@ def exposure_dict(
             for s, t, r in analysis.escalation_edges
         ],
         "notes": list(report.notes),
+        **({"skipped": sorted({*report.skipped, *analysis.skipped})} if report.skipped or analysis.skipped else {}),
     }

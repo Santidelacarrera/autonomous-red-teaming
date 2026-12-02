@@ -165,3 +165,34 @@ async def test_result_purge_respects_its_own_window(store: PostgresOperationalSt
             "SELECT count(*) FROM simulation_results WHERE run_id=$1", run.run_id
         )
     assert remaining == 0
+
+
+async def test_job_keeps_results_still_inside_their_longer_window(store: PostgresOperationalStore) -> None:
+    """simulation_days=90 / result_artifact_days=365: a 100-day-old run keeps its results."""
+    from art_sim.platform.production_config import DataRetentionSettings
+    from art_sim.retention.job import RetentionJob
+
+    run = _run(SimulationRunStatus.COMPLETED)
+    await store.create_run(run)
+    await store.save_checkpoint(WorkflowCheckpoint(run_id=run.run_id, state={}, checkpoint_version=1))
+    old = datetime.now(UTC) - timedelta(days=100)
+    await _backdate_run(store, run.run_id, old)
+    async with store._pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO simulation_results(run_id, workflow_version, payload, created_at) "
+            "VALUES ($1, 'v1', '{}', $2)",
+            run.run_id,
+            old,
+        )
+        await conn.execute("UPDATE workflow_checkpoints SET created_at=$1 WHERE run_id=$2", old, run.run_id)
+    settings = DataRetentionSettings(
+        simulation_days=90, result_artifact_days=365, checkpoint_days=30, dead_letter_days=30, telemetry_days=30
+    )
+
+    dry = await RetentionJob(store, settings).run(dry_run=True)
+    real = await RetentionJob(store, settings).run(dry_run=False)
+    assert (dry.runs_purged, dry.checkpoints_purged, dry.results_purged) == (0, 1, 0)
+    assert (real.runs_purged, real.checkpoints_purged, real.results_purged) == (0, 1, 0)  # dry-run == execute
+    async with store._pool.acquire() as conn:
+        assert await conn.fetchval("SELECT count(*) FROM simulation_results WHERE run_id=$1", run.run_id) == 1
+    assert (await store.get_run(run.run_id)).run_id == run.run_id

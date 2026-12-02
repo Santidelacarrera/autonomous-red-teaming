@@ -17,6 +17,7 @@ from art_sim.exposure.algorithms import (
     dijkstra,
     minimum_cut,
     weighted_shortest_path,
+    within_quadratic_budget,
 )
 from art_sim.exposure.graph import ExposureGraph
 from art_sim.exposure.paths import enumerate_routes
@@ -67,6 +68,7 @@ class ExposureAnalysis:
     dangerous_trusts: tuple[tuple[UUID, UUID, RelationshipType], ...]
     min_cut_value: float
     unreachable_targets: tuple[UUID, ...]
+    skipped: tuple[str, ...] = ()  # analyses not run because the graph is above the work budget
 
 
 def analyse_exposure(graph: ExposureGraph, *, max_hops: int = 8) -> ExposureAnalysis:
@@ -91,10 +93,12 @@ def analyse_exposure(graph: ExposureGraph, *, max_hops: int = 8) -> ExposureAnal
     for route in routes:
         for node in route.nodes[1:-1]:
             participation[node] = participation.get(node, 0) + 1
-    spof = tuple(
-        sorted((n for n in graph.assets if _is_single_point_of_failure(graph, n)), key=str)
-    )
-    communities = detect_communities(graph)
+    full = within_quadratic_budget(graph)
+    spof: tuple[UUID, ...] = ()
+    communities: tuple[frozenset[UUID], ...] = ()
+    if full:
+        spof = tuple(sorted((n for n in graph.assets if _is_single_point_of_failure(graph, n)), key=str))
+        communities = detect_communities(graph)
     community_of = {n: i for i, group in enumerate(communities) for n in group}
     route_edges = {(e.source, e.target, e.relationship) for r in routes for e in r.edges}
     escalation = tuple(sorted((k for k in route_edges if k[2] in ESCALATION_RELATIONSHIPS), key=_edge_key))
@@ -113,9 +117,9 @@ def analyse_exposure(graph: ExposureGraph, *, max_hops: int = 8) -> ExposureAnal
         shortest_hops=shortest,
         weighted_paths=weighted,
         critical_paths=critical,
-        betweenness=betweenness_centrality(graph),
+        betweenness=betweenness_centrality(graph) if full else {},
         degree=degree_centrality(graph),
-        closeness=closeness_centrality(graph),
+        closeness=closeness_centrality(graph) if full else {},
         communities=communities,
         single_points_of_failure=spof,
         multi_route_nodes={k: v for k, v in participation.items() if v > 1},
@@ -123,6 +127,7 @@ def analyse_exposure(graph: ExposureGraph, *, max_hops: int = 8) -> ExposureAnal
         dangerous_trusts=dangerous,
         min_cut_value=cut.value,
         unreachable_targets=tuple(unreachable),
+        skipped=() if full else ("betweenness", "closeness", "communities", "dangerous_trusts", "single_points_of_failure"),
     )
 
 

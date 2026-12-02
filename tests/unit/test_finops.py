@@ -27,6 +27,7 @@ from art_sim.exposure import (
 )
 from art_sim.finops import (
     UNAVAILABLE,
+    Allocation,
     CostError,
     CostKind,
     assess_impact,
@@ -156,3 +157,14 @@ def test_impact_report_with_real_inputs() -> None:
     assert "$0.00 USD" in text and "3 min" in text and "$250,000.00 USD" in text
     assert impact.gaps == ()
     assert impact.cost_per_percent_risk_reduced == Decimal("0.00")
+
+
+def test_tiny_total_with_skewed_weights_never_goes_negative() -> None:
+    a, b, c = sorted((uuid4() for _ in range(3)), key=str)
+    allocations = {"k": Allocation("k", Decimal("0.0149"), Decimal(30))}
+    attributed = attribute_costs(
+        allocations, {a: "k", b: "k", c: "k"}, weights={a: Decimal("0.001"), b: Decimal(1), c: Decimal(1)}
+    )
+    amounts = [attributed[x].amount for x in (a, b, c)]
+    assert all(x >= 0 for x in amounts) and sum(amounts, Decimal(0)) == Decimal("0.01")
+    assert attributed[a].monthly_projection().amount >= 0

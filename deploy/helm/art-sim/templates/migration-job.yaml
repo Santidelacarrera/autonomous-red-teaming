@@ -16,7 +16,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "art-sim.selectorLabels" . | nindent 8 }}
+        {{- include "art-sim.jobLabels" . | nindent 8 }}
         app.kubernetes.io/component: migrations
     spec:
       restartPolicy: Never

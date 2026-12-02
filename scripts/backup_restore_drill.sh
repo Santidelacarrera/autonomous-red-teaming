@@ -57,6 +57,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# One md5 per seeded table over its rows' text form (order-independent), so a restore that keeps the
+# counts but alters content is caught. Same server major and TZ in both containers keep it comparable.
+content_checksums() {
+  local sql="" t
+  for t in simulation_runs workflow_checkpoints simulation_results audit_events inventory_assets            inventory_findings usage_events mesh_incidents mesh_audit; do
+    sql="${sql}${sql:+ UNION ALL }SELECT '${t}:' || coalesce(md5(string_agg(x::text, '' ORDER BY x::text)), '-') FROM ${t} x"
+  done
+  pgx "$1" psql -U postgres -d "${DB_NAME}" -At -c "${sql}"
+}
+
 wait_for_postgres() {
   # The official postgres image starts a *temporary* server while initializing a fresh data
   # directory (reachable only over its unix socket), stops it, then starts the real one.
@@ -110,6 +120,7 @@ PRE_COUNTS="$(pgx "${SOURCE_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c 
   "SELECT count(*) FROM simulation_runs UNION ALL SELECT count(*) FROM workflow_checkpoints UNION ALL SELECT count(*) FROM simulation_results UNION ALL SELECT count(*) FROM audit_events UNION ALL SELECT count(*) FROM inventory_assets UNION ALL SELECT count(*) FROM inventory_findings UNION ALL SELECT count(*) FROM usage_events UNION ALL SELECT count(*) FROM mesh_incidents UNION ALL SELECT count(*) FROM mesh_audit" \
   | tr '\n' ',')"
 pgx "${SOURCE_CONTAINER}" pg_dump -U postgres -Fc "${DB_NAME}" > "${BACKUP_FILE}"
+PRE_CHECKSUMS="$(content_checksums "${SOURCE_CONTAINER}")"
 BACKUP_SHA="$(sha256sum "${BACKUP_FILE}" | cut -d' ' -f1)"
 log "backup sha256: ${BACKUP_SHA}"
 
@@ -129,7 +140,10 @@ pgx "${RECOVERY_CONTAINER}" pg_restore -U postgres -d "${DB_NAME}" --no-owner --
 log "step 8/9: verifying migration state, row counts and the content checksum"
 RECOVERED_VERSION="$(pgx "${RECOVERY_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c "SELECT version_num FROM alembic_version")"
 [ -n "${RECOVERED_VERSION}" ] || fail "recovered database has no alembic_version row"
-log "recovered schema is at migration ${RECOVERED_VERSION}"
+EXPECTED_HEAD="$(cd "${REPO_ROOT}" && python -m alembic -c alembic.ini heads | awk 'NR==1 {print $1}')"
+[ -n "${EXPECTED_HEAD}" ] || fail "could not determine the expected migration head"
+[ "${RECOVERED_VERSION}" = "${EXPECTED_HEAD}" ]   || fail "recovered schema is at ${RECOVERED_VERSION}, expected head ${EXPECTED_HEAD}"
+log "recovered schema is at the expected head ${RECOVERED_VERSION}"
 
 # The tenant boundary (migrations 0003-0006) must survive a restore: a backup that silently drops the
 # policies would reopen every tenant's data on recovery.
@@ -145,9 +159,15 @@ POST_COUNTS="$(pgx "${RECOVERY_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At 
   | tr '\n' ',')"
 [ "${PRE_COUNTS}" = "${POST_COUNTS}" ] || fail "row counts diverged after restore (pre=${PRE_COUNTS} post=${POST_COUNTS})"
 
+POST_CHECKSUMS="$(content_checksums "${RECOVERY_CONTAINER}")"
+[ "${PRE_CHECKSUMS}" = "${POST_CHECKSUMS}" ]   || fail "table content diverged after restore (pre: $(echo "${PRE_CHECKSUMS}" | tr '
+' ' ') post: $(echo "${POST_CHECKSUMS}" | tr '
+' ' '))"
+log "per-table content checksums match"
+
 RECOVERED_RUN_STATUS="$(pgx "${RECOVERY_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c \
   "SELECT status FROM simulation_runs WHERE run_id = '${RUN_ID}'")"
 [ "${RECOVERED_RUN_STATUS}" = "completed" ] || fail "seeded run's terminal status did not survive restore"
 
-log "step 9/9: drill passed — backup sha256=${BACKUP_SHA}, row counts match, schema at ${RECOVERED_VERSION}"
+log "step 9/9: drill passed — backup sha256=${BACKUP_SHA}, row counts and content checksums match, schema at head ${RECOVERED_VERSION}"
 echo "DR_DRILL_RESULT=PASS"

@@ -48,8 +48,14 @@ simulation-workflow approval decision.
 Every application route is protected by `AuthProvider`. A 401 expires the in-memory
 session; a 403 renders a permission-specific state without revealing backend details.
 The shell displays the verified subject, roles and authentication strength and supports
-audited logout. Production builds default to OIDC mode and accept a deployment-injected
-`BrowserOidcAdapter` for Authorization Code with PKCE; no IdP client secret is bundled.
+audited logout. Production builds default to OIDC mode (`VITE_AUTH_MODE` unset outside `vite dev`),
+but **no OIDC adapter ships or is wired today**: `AuthProvider` accepts an optional
+`oidcAdapter` prop (`BrowserOidcAdapter` in `src/auth/oidc.ts`: `providerName`, `authorizeWithPkce()`
+returning the bearer token, `endSession(identity)`), yet `App.tsx` renders `<AuthProvider>` without
+one. A production build therefore shows "OIDC adapter not configured" with a disabled button, and
+the only working sign-in is the development mode above. Enabling OIDC requires a code change that
+supplies an adapter to `AuthProvider` (nothing is injected at runtime or via env vars); the token
+returned is still validated through `/api/v1/identity`, and no IdP client secret is bundled.
 The admin-only Security view reads non-sensitive posture and typed events from the API.
 
 ## Governance page

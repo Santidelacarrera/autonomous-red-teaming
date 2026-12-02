@@ -18,7 +18,7 @@ spec:
       template:
         metadata:
           labels:
-            {{- include "art-sim.selectorLabels" . | nindent 12 }}
+            {{- include "art-sim.jobLabels" . | nindent 12 }}
             app.kubernetes.io/component: retention
         spec:
           restartPolicy: Never
@@ -49,6 +49,13 @@ spec:
                   value: {{ .Values.secrets.brokerCredentialSecretName | quote }}
                 - name: ART_SECRETS_DIR
                   value: {{ .Values.secrets.mountPath | quote }}
+                - name: POD_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.name
+                # One audit file per pod (single-writer chained sink), same volume as the Deployment.
+                - name: ART_AUDIT_PATH
+                  value: "/app/var/audit/retention-$(POD_NAME).jsonl"
               resources:
                 {{- toYaml .Values.resources | nindent 16 }}
               volumeMounts:
@@ -57,6 +64,8 @@ spec:
                   readOnly: true
                 - name: tmp
                   mountPath: /tmp
+                - name: audit
+                  mountPath: /app/var/audit
           volumes:
             - name: secrets
               secret:
@@ -65,4 +74,12 @@ spec:
               emptyDir:
                 medium: Memory
                 sizeLimit: 64Mi
+            - name: audit
+              {{- if .Values.audit.persistence.enabled }}
+              persistentVolumeClaim:
+                claimName: {{ .Values.audit.persistence.existingClaim | default (printf "%s-audit" (include "art-sim.fullname" .)) }}
+              {{- else }}
+              emptyDir:
+                sizeLimit: 128Mi
+              {{- end }}
 {{- end }}

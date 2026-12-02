@@ -68,7 +68,7 @@ def _retention_settings_from_environment() -> DataRetentionSettings:
 
 
 async def _build_audit_sink() -> JsonlDurableSecurityAuditSink | None:
-    """Best-effort durable audit sink; a missing/misconfigured one must not block the job."""
+    """Durable audit sink from ``ART_AUDIT_PATH``, or ``None`` when unconfigured (see ``_run``)."""
     audit_path = os.environ.get("ART_AUDIT_PATH")
     if not audit_path:
         return None
@@ -79,11 +79,19 @@ async def _build_audit_sink() -> JsonlDurableSecurityAuditSink | None:
 
 
 async def _run(dry_run: bool) -> int:
+    audit_sink = await _build_audit_sink()
+    if audit_sink is None and not dry_run:
+        # Fail closed: a purge that deletes data must leave audit evidence of having run.
+        print(
+            "Refusing --execute: ART_AUDIT_PATH is not set, so the purge would leave no audit "
+            "evidence. Configure the durable audit sink or use --dry-run.",
+            file=sys.stderr,
+        )
+        return 2
     dsn = await _resolve_dsn()
     settings = _retention_settings_from_environment()
     pool = await create_coordinator_pool(dsn, min_size=1, max_size=4)
     store = PostgresOperationalStore(pool)
-    audit_sink = await _build_audit_sink()
 
     broker = None
     broker_endpoint = os.environ.get("ART_BROKER_ENDPOINT")

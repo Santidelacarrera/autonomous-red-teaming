@@ -31,6 +31,8 @@ SELECT format('GRANT USAGE ON SCHEMA public TO %I', :'app_role') \gexec
 SELECT format('REVOKE CREATE ON SCHEMA public FROM %I', :'app_role') \gexec
 SELECT format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %I', :'app_role') \gexec
 SELECT format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %I', :'app_role') \gexec
+-- The blanket grant above covers alembic_version: the app role must not be able to tamper with migration state.
+SELECT format('REVOKE ALL ON TABLE alembic_version FROM %I', :'app_role') \gexec
 
 -- Tables created by later migrations (run by the owner) inherit the same grants.
 SELECT format('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I', :'app_role') \gexec

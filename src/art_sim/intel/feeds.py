@@ -18,6 +18,12 @@ from datetime import UTC, date, datetime
 _CVE = re.compile(r"^CVE-\d{4}-\d{4,}$")
 MAX_FEED_BYTES = 64 * 1024 * 1024
 MAX_ROWS = 600_000
+# Publication floors (enforced by the downloader, not the parsers). An empty or truncated feed
+# parses fine but would atomically replace good data and silently zero the KEV/EPSS factors for
+# every CVE. Real feeds are ~1.8k KEV and ~400k EPSS rows; KEV never shrinks much, so these
+# sit far below normal and far above "empty/garbage".
+MIN_KEV_ENTRIES = 500
+MIN_EPSS_ENTRIES = 10_000
 
 
 class FeedError(ValueError):

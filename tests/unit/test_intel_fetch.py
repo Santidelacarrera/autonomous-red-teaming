@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from art_sim.intel.feeds import MIN_EPSS_ENTRIES, MIN_KEV_ENTRIES
 from art_sim.inventory import FileIntelSource
 from art_sim.inventory import fetch as fetch_module
 from art_sim.inventory.fetch import EPSS_URL, KEV_URL, FetchError, fetch_all
@@ -20,6 +21,13 @@ KEV_BODY = json.dumps(
     }
 ).encode()
 EPSS_BODY = gzip.compress(b"#model_version:v2025,score_date:2026-11-10\ncve,epss,percentile\nCVE-2021-44228,0.97,0.99\n")
+
+
+@pytest.fixture(autouse=True)
+def _tiny_floors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fixtures are one-row feeds; the floor itself is exercised in the dedicated test below."""
+    monkeypatch.setattr(fetch_module, "MIN_KEV_ENTRIES", 1)
+    monkeypatch.setattr(fetch_module, "MIN_EPSS_ENTRIES", 1)
 
 
 def _client(routes: dict[str, httpx.Response], seen: list[str] | None = None) -> httpx.Client:
@@ -113,3 +121,25 @@ def test_http_errors_and_oversized_responses_are_refused(tmp_path: Path, monkeyp
 def test_urls_with_other_hosts_cannot_be_configured(tmp_path: Path) -> None:
     with pytest.raises(FetchError, match="allow-listed"):
         fetch_all(tmp_path, client=_client({}), kev_url="https://example.com/kev.json")
+
+
+def test_empty_or_below_floor_feeds_keep_the_last_good_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fetch_all(tmp_path, client=_client(_ok()))
+    good = {n: (tmp_path / n).read_bytes() for n in ("kev.json", "epss.csv.gz")}
+    empty_kev = json.dumps({"dateReleased": "2026-11-10T00:00:00Z", "vulnerabilities": []}).encode()
+    header_only = gzip.compress(b"cve,epss,percentile\n")
+    # (feed URL, body, file, real floor that must reject it): the valid one-row fixtures are far below the real floors
+    cases = (
+        (KEV_URL, empty_kev, "kev.json", "MIN_KEV_ENTRIES", MIN_KEV_ENTRIES),
+        (KEV_URL, KEV_BODY, "kev.json", "MIN_KEV_ENTRIES", MIN_KEV_ENTRIES),
+        (EPSS_URL, header_only, "epss.csv.gz", "MIN_EPSS_ENTRIES", MIN_EPSS_ENTRIES),
+        (EPSS_URL, EPSS_BODY, "epss.csv.gz", "MIN_EPSS_ENTRIES", MIN_EPSS_ENTRIES),
+    )
+    for url, body, name, floor_name, floor in cases:
+        monkeypatch.setattr(fetch_module, floor_name, floor)
+        routes = _ok()
+        routes[url] = httpx.Response(200, content=body)
+        with pytest.raises(FetchError, match=f"{name} rejected"):
+            fetch_all(tmp_path, client=_client(routes))
+        monkeypatch.setattr(fetch_module, floor_name, 1)
+    assert {n: (tmp_path / n).read_bytes() for n in good} == good

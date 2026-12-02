@@ -1,8 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import type { Identity } from "./api/types";
-import { makeIdentity } from "./test/fixtures";
+import { makeIdentity, makeRun } from "./test/fixtures";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
@@ -93,3 +93,100 @@ describe("App routing and access control", () => {
     await waitFor(() => expect(window.location.hash).toBe("#/simulations"));
   });
 });
+
+describe("App data loading races", () => {
+  const operator = () => makeIdentity("operator", ["simulation:read", "simulation:approve", "simulation:reject"]);
+  /** Fetch stub whose requests for `/simulations?...` and `/simulations/<id>...` stay pending until the test resolves them. */
+  function deferredApi(identity: Identity) {
+    const pending: Array<{ url: string; resolve: (body: unknown) => void }> = [];
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      if (url.includes("/api/v1/identity")) return Promise.resolve(json(identity));
+      if (url.includes("/health")) return Promise.resolve(json({ status: "ok" }));
+      return new Promise<Response>((resolve) => { pending.push({ url, resolve: (body) => resolve(json(body)) }); });
+    }));
+    return { pending, calls, take: (fragment: string) => { const hit = pending.find((p) => p.url.includes(fragment)); if (!hit) throw new Error(`no pending ${fragment}`); pending.splice(pending.indexOf(hit), 1); return hit; } };
+  }
+  const page = (scenario: string, offset = 0, count = 1) => ({ items: Array.from({ length: count }, (_, i) => makeRun({ run_id: `abcdef12-0000-4000-8000-${String(offset + i).padStart(12, "0")}`, scenario_id: scenario })), limit: 20, offset });
+
+  it("shows the newest filter's data when list responses arrive out of order", async () => {
+    const api = deferredApi(operator());
+    window.location.hash = "/simulations";
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to development" }));
+    await screen.findByRole("navigation");
+    await waitFor(() => expect(api.pending.some((p) => p.url.includes("offset=0"))).toBe(true));
+    const initial = api.take("offset=0");
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "running" } });
+    await waitFor(() => expect(api.pending.some((p) => p.url.includes("status=running"))).toBe(true));
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "failed" } });
+    await waitFor(() => expect(api.pending.some((p) => p.url.includes("status=failed"))).toBe(true));
+    const running = api.take("status=running");
+    const failed = api.take("status=failed");
+    await act(async () => { failed.resolve(page("scenario-failed")); await Promise.resolve(); });
+    await screen.findByText("scenario-failed");
+    await act(async () => { running.resolve(page("scenario-running")); initial.resolve(page("scenario-initial")); await Promise.resolve(); });
+    expect(screen.getByText("scenario-failed")).toBeInTheDocument();
+    expect(screen.queryByText("scenario-running")).toBeNull();
+    expect(screen.queryByText("scenario-initial")).toBeNull();
+  });
+
+  it("issues exactly one list request per Next click", async () => {
+    const api = deferredApi(operator());
+    window.location.hash = "/simulations";
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to development" }));
+    await screen.findByRole("navigation");
+    await waitFor(() => expect(api.pending.length).toBe(1));
+    await act(async () => { api.take("offset=0").resolve(page("first", 0, 20)); await Promise.resolve(); });
+    await screen.findAllByText("first");
+    const listCalls = () => api.calls.filter((c) => c.includes("/api/v1/simulations?")).length;
+    expect(listCalls()).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(api.pending.some((p) => p.url.includes("offset=20"))).toBe(true));
+    await act(async () => { api.take("offset=20").resolve(page("second", 20, 20)); await Promise.resolve(); });
+    await screen.findAllByText("second");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(listCalls()).toBe(2);
+    expect(api.pending).toHaveLength(0);
+  });
+
+  it("does not let run A's late response or review leak into run B after navigating", async () => {
+    const idA = "aaaaaaaa-0000-4000-8000-000000000001";
+    const idB = "bbbbbbbb-0000-4000-8000-000000000002";
+    const api = deferredApi(operator());
+    window.location.hash = `/simulations/${idA}`;
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to development" }));
+    await screen.findByRole("navigation");
+    await waitFor(() => expect(api.pending.some((p) => p.url.endsWith(`/simulations/${idA}`))).toBe(true));
+    const lateA = api.take(`/simulations/${idA}`);
+    act(() => { window.location.hash = `/simulations/${idB}`; });
+    await waitFor(() => expect(api.pending.some((p) => p.url.endsWith(`/simulations/${idB}`))).toBe(true));
+    const waiting = (id: string, scenario: string) => makeRun({ run_id: id, scenario_id: scenario, status: "waiting_approval", review_ready: true });
+    await act(async () => { api.take(`/simulations/${idB}`).resolve(waiting(idB, "scenario-b")); await Promise.resolve(); });
+    await act(async () => { lateA.resolve(waiting(idA, "scenario-a")); await Promise.resolve(); });
+    expect(screen.getByText(idB)).toBeInTheDocument();
+    expect(screen.queryByText(idA)).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Approval" }));
+    await waitFor(() => expect(api.pending.some((p) => p.url.endsWith(`/simulations/${idB}/review`))).toBe(true));
+    expect(api.pending.some((p) => p.url.includes(idA))).toBe(false);
+    await act(async () => { api.take(`/simulations/${idB}/review`).resolve({ ...reviewFor(idB) }); await Promise.resolve(); });
+    fireEvent.change(await screen.findByRole("textbox", { name: "Cybersecurity review rationale" }), { target: { value: "Reviewed by the owner." } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve simulated workflow" }));
+    await waitFor(() => expect(api.calls).toContain(`POST /api/v1/simulations/${idB}/approval`));
+    expect(api.calls.some((c) => c.includes(`${idA}/approval`))).toBe(false);
+  });
+});
+
+function reviewFor(runId: string) {
+  return {
+    run_id: runId, generated_at: "2026-01-01T00:00:00Z", risk: { score: 70 },
+    remediation: { action: "restrict_trust", relationship_type: "assumes_role", reason: "r", expected_risk_reduction: 70 },
+    remediation_artifact: { remediation_kind: "aws_iam_policy", file_path: "candidate.json", content: "{}", summary: "Review-only.", idempotency_key: "a".repeat(64), content_sha256: "b".repeat(64) },
+    verification_preview: { status: "verified", paths_removed: 1, remaining_paths: 0, risk_before: 70, risk_after: 0, risk_reduction: 70 },
+    automated_preapproval: { status: "recommended_for_human_approval", evaluated_at: "2026-01-01T00:00:00Z", checks: {}, summary: "ok", requires_human_approval: true },
+  };
+}

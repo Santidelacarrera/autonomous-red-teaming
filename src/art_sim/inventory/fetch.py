@@ -19,7 +19,14 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from art_sim.intel.feeds import MAX_FEED_BYTES, FeedError, parse_epss_csv, parse_kev
+from art_sim.intel.feeds import (
+    MAX_FEED_BYTES,
+    MIN_EPSS_ENTRIES,
+    MIN_KEV_ENTRIES,
+    FeedError,
+    parse_epss_csv,
+    parse_kev,
+)
 
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 # The historical epss.cyentia.com URL answers 301 to this host.
@@ -83,6 +90,8 @@ def _validate(data: bytes, kind: str) -> tuple[int, str | None]:
     """Parse ``data`` exactly as the API will read it; raises :class:`FeedError` when invalid."""
     if kind == "kev":
         entries, published = parse_kev(data)
+        if len(entries) < MIN_KEV_ENTRIES:
+            raise FeedError(f"KEV feed has {len(entries)} entries, below the floor of {MIN_KEV_ENTRIES}")
         return len(entries), None if published is None else published.isoformat()
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(data)) as handle:
@@ -92,6 +101,8 @@ def _validate(data: bytes, kind: str) -> tuple[int, str | None]:
     if len(raw) > MAX_FEED_BYTES:
         raise FeedError("feed exceeds the size bound")
     scored, date_scored = parse_epss_csv(raw)
+    if len(scored) < MIN_EPSS_ENTRIES:
+        raise FeedError(f"EPSS feed has {len(scored)} rows, below the floor of {MIN_EPSS_ENTRIES}")
     return len(scored), None if date_scored is None else date_scored.isoformat()
 
 

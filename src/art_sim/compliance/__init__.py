@@ -1,6 +1,10 @@
 """Control-evidence mapping (SOC 2, ISO 27001, NIST CSF, CIS) without certification claims."""
 
-from art_sim.compliance.engine import ComplianceEngine, FilesystemInspector
+from art_sim.compliance.engine import (
+    ComplianceEngine,
+    FilesystemInspector,
+    evidence_root_from_environment,
+)
 from art_sim.compliance.models import (
     Attestation,
     ComplianceReport,
@@ -23,6 +27,7 @@ __all__ = [
     "ExecutionResult",
     "FilesystemInspector",
     "Framework",
+    "evidence_root_from_environment",
     "render_markdown",
     "render_pdf",
     "report_dict",

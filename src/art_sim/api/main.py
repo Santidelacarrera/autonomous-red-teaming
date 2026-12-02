@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -29,7 +30,7 @@ from art_sim.billing import (
     Plan,
     SubscriptionRegistry,
 )
-from art_sim.compliance import ComplianceEngine, FilesystemInspector
+from art_sim.compliance import ComplianceEngine, FilesystemInspector, evidence_root_from_environment
 from art_sim.domain.exceptions import ConfigurationError
 from art_sim.intel.attack_catalog import attack_source_from_environment
 from art_sim.inventory import (
@@ -58,6 +59,21 @@ from art_sim.worker.worker import SimulationWorker
 from art_sim.worker.workflow import DurableSimulationWorkflow
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+_LOG = logging.getLogger(__name__)
+
+
+def _compliance_service() -> ComplianceService | None:
+    """Evidence reporting only where the artifacts really are; otherwise unavailable, never fabricated.
+
+    Installed in an image, ``_REPOSITORY_ROOT`` points into site-packages and the docs/tests are not
+    shipped, so the checkout is only trusted when it is one (pyproject.toml present).
+    """
+    checkout = _REPOSITORY_ROOT if (_REPOSITORY_ROOT / "pyproject.toml").is_file() else None
+    root = evidence_root_from_environment(checkout)
+    if root is None:
+        _LOG.warning("Compliance evidence unavailable: set ART_COMPLIANCE_EVIDENCE_ROOT to a directory holding the evidence artifacts")
+        return None
+    return ComplianceService(ComplianceEngine(FilesystemInspector(root)))
 
 
 def create_local_app() -> FastAPI:
@@ -142,7 +158,7 @@ def create_local_app() -> FastAPI:
         # (non-durable) usage ledger. Production composition leaves billing unconfigured.
         entitlements=entitlements,
         inventory_service=InventoryService(InMemoryInventoryStore(), intel_source_from_environment(), entitlements),
-        compliance_service=ComplianceService(ComplianceEngine(FilesystemInspector(_REPOSITORY_ROOT))),
+        compliance_service=_compliance_service(),
         # Development only: synthetic lab asset per organization (art_sim.mesh.lab); never real infrastructure.
         attack_source=attack_source,
         mesh_service=MeshService(
