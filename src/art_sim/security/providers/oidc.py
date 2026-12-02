@@ -46,6 +46,10 @@ class OidcSettings(BaseModel):
     # Longest accepted ``exp - iat``. Bounds how long a stolen or logged-out token could matter and
     # how long a revocation entry must be kept. Tokens issued for longer are rejected.
     max_token_lifetime_seconds: int = Field(default=3600, ge=60, le=86_400)
+    # Minimum gap between JWKS fetches forced by an unknown ``kid``. Unauthenticated callers choose the
+    # ``kid``, so without this floor every forged token would trigger an outbound IdP fetch. A genuine
+    # key rotation is therefore picked up at most this many seconds late.
+    jwks_min_refresh_seconds: int = Field(default=30, ge=1, le=3600)
     mfa_claim: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_.:/-]{0,127}$")
     mfa_values: frozenset[str] = Field(default_factory=frozenset, max_length=32)
     # Tenant isolation: the verified claim naming the caller's organization. A token without
@@ -100,6 +104,7 @@ class OidcIdentityProvider:
         self._client = client
         self._keys: dict[str, dict[str, Any]] = {}
         self._cache_deadline = 0.0
+        self._last_forced = float("-inf")  # monotonic time of the latest unknown-kid forced fetch
         self._lock = asyncio.Lock()
 
     @property
@@ -152,8 +157,8 @@ class OidcIdentityProvider:
         return await self.authenticate(authorization)
 
     async def health_check(self) -> None:
-        """Refresh public signing keys so readiness reflects IdP/JWKS availability."""
-        await self._refresh_keys(force=True)
+        """Ready while unexpired keys are cached; otherwise the JWKS must be fetchable (fail closed)."""
+        await self._refresh_keys()
 
     async def close(self) -> None:
         """Close only an injected client; per-request clients are self-managed."""
@@ -173,8 +178,15 @@ class OidcIdentityProvider:
 
     async def _refresh_keys(self, *, force: bool = False) -> None:
         async with self._lock:
-            if not force and monotonic() < self._cache_deadline and self._keys:
+            now = monotonic()
+            if not force and now < self._cache_deadline and self._keys:
                 return
+            # Forced (unknown-kid) refreshes are rate-limited; checked under the lock so concurrent
+            # callers collapse into one fetch. An empty cache is never throttled here.
+            if force and self._keys and now - self._last_forced < self._settings.jwks_min_refresh_seconds:
+                return
+            if force:
+                self._last_forced = now
             try:
                 async for attempt in AsyncRetrying(
                     stop=stop_after_attempt(3),

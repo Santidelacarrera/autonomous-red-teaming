@@ -48,6 +48,13 @@ spec:
               value: {{ .Values.secrets.brokerCredentialSecretName | quote }}
             - name: ART_SECRETS_DIR
               value: {{ .Values.secrets.mountPath | quote }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # One audit file per pod: the chained sink is a single-writer log.
+            - name: ART_AUDIT_PATH
+              value: "/app/var/audit/$(POD_NAME).jsonl"
             {{- if .Values.billing.enabled }}
             - name: ART_BILLING_PLANS_PATH
               value: /app/etc/billing/plans.json
@@ -88,6 +95,8 @@ spec:
               mountPath: /tmp
             - name: var
               mountPath: /app/var
+            - name: audit
+              mountPath: /app/var/audit
             {{- if .Values.intel.enabled }}
             - name: intel
               mountPath: /app/var/intel
@@ -109,6 +118,14 @@ spec:
         - name: var
           emptyDir:
             sizeLimit: 128Mi
+        - name: audit
+          {{- if .Values.audit.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.audit.persistence.existingClaim | default (printf "%s-audit" (include "art-sim.fullname" .)) }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: 128Mi
+          {{- end }}
         {{- if .Values.intel.enabled }}
         - name: intel
           persistentVolumeClaim:

@@ -41,7 +41,7 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 
-from art_sim.security.secrets import ExternalSecretProvider
+from art_sim.adapters.secret_provider_factory import secret_provider_from_environment
 
 
 async def _resolve_dsn() -> str:
@@ -60,34 +60,7 @@ async def _resolve_dsn() -> str:
             "resolve it"
         )
 
-    provider: ExternalSecretProvider
-    if provider_name == "mounted":
-        from art_sim.adapters.mounted_secret_provider import MountedSecretsProvider
-
-        secrets_dir = os.environ.get("ART_SECRETS_DIR", "/run/secrets")
-        provider = MountedSecretsProvider(Path(secrets_dir))
-    elif provider_name == "aws_secrets_manager":
-        from art_sim.adapters.aws_secrets_manager_provider import AwsSecretsManagerProvider
-
-        region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
-        if not region:
-            raise RuntimeError("AWS_REGION is required for ART_SECRET_PROVIDER=aws_secrets_manager")
-        provider = AwsSecretsManagerProvider.from_region(region)
-    elif provider_name == "hashicorp_vault":
-        from art_sim.adapters.vault_secret_provider import VaultSecretProvider
-
-        vault_addr = os.environ.get("VAULT_ADDR")
-        vault_token = os.environ.get("VAULT_TOKEN")
-        if not vault_addr or not vault_token:
-            raise RuntimeError(
-                "VAULT_ADDR and VAULT_TOKEN are required for ART_SECRET_PROVIDER=hashicorp_vault"
-            )
-        provider = VaultSecretProvider.from_url(
-            vault_addr, vault_token, mount_point=os.environ.get("VAULT_KV_MOUNT", "secret")
-        )
-    else:
-        raise RuntimeError(f"Unsupported ART_SECRET_PROVIDER for migrations: {provider_name!r}")
-
+    provider = secret_provider_from_environment(provider_name, default_secrets_dir="/run/secrets")
     try:
         dsn = await provider.get_secret(secret_name)
         return dsn.get_secret_value()

@@ -6,6 +6,38 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+- **Atomic simulation quota**: new runs are admitted through the durable ledger (`consume` with a deterministic
+  per-item event id) before anything is created, so concurrent requests at limit-1 admit exactly one; an
+  idempotent replay at full quota returns the original run instead of `402` and is never metered again.
+- **Mesh verification fails closed**: a remediated rule whose key is missing from the live config is never
+  `VERIFIED` (was verified on a partial/empty read; the observation window kept it verified if the key vanished).
+- **MFA step-up on mesh approval** when `ART_MFA_REQUIRED_FOR_SENSITIVE_ACTIONS` is set (was enforced only on run approval).
+- **OIDC**: unknown-`kid` JWKS refreshes are rate-limited (`jwks_min_refresh_seconds`, default 30 s; a first
+  rotation is still accepted at once), and readiness no longer fetches the JWKS while unexpired keys are cached.
+- `fix-npm-audit.yml`: workflow inputs reach the shell only through validated environment variables (was script injection).
+- Compose PostgreSQL, Redis and Caddy images pinned by digest.
+
+### Fixed (reliability)
+- **Worker**: a failed lease renewal no longer stops renewals or makes `run_job` raise after the result was
+  committed; telemetry failures can no longer turn a healthy run into `FAILED`; the local dispatcher survives
+  failing jobs/store reads and no longer re-enqueues in-flight runs.
+- **Broker**: a failed `XADD` removes its dedup key, and replaying a request for a run still in `CREATED`
+  re-dispatches it (a broker outage after commit used to strand the run forever); visibility extension uses
+  `XCLAIM JUSTID` with the real consumer, so long jobs are no longer counted as redeliveries and dead-lettered.
+- **PostgreSQL**: connection-level failures (`OSError`, timeouts, `InterfaceError`) answer `503` instead of a raw
+  500; readiness reports `not_ready` instead of raising; the coordinator pool has connect/acquire/command timeouts.
+- **Helm**: the ServiceAccount is a `pre-install,pre-upgrade` hook, so the first `helm install` no longer fails
+  on the migration Job; the security audit log goes to a PersistentVolumeClaim (`audit.persistence`, one file per pod) instead of an emptyDir.
+- **Production composition**: `ART_SECRET_PROVIDER` now actually builds the AWS Secrets Manager / Vault adapters
+  (was always the mounted provider, whatever was configured), shared with the migration and retention scripts;
+  `mounted` is a valid value (the Helm default used to be rejected); an `ART_AUDIT_PROVIDER` other than
+  `jsonl_file` fails startup instead of being silently ignored. Compose prod keeps the audit log and Redis AOF on volumes.
+
+### Tests
+- +26 frontend tests (login, routing/permissions, mesh catalog line, table, dashboard) and direct unit tests for
+  mesh verification/execution, remediation pre-approval/workflow, DB-down adapters and pool timeouts.
+
 ### Fixed
 - **Error mapping at the API boundary**: inventory store write failures answer `503 INVENTORY_STORE_UNAVAILABLE`
   (were `409 RUN_CONFLICT` "Simulation run is unavailable"); a full inventory answers `422 INVENTORY_SIZE_LIMIT`

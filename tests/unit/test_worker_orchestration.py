@@ -10,6 +10,8 @@ from typing import Any
 import pytest
 
 from art_sim.api.services import ScenarioCatalog
+from art_sim.domain.exceptions import DependencyUnavailableError
+from art_sim.observability.sink import InMemoryOperationalTelemetrySink, MetricEvent
 from art_sim.observability.telemetry import Tracer
 from art_sim.platform.checkpoint import sqlite_langgraph_checkpointer
 from art_sim.platform.models import SimulationRun, SimulationRunStatus
@@ -18,7 +20,7 @@ from art_sim.remediation.models import ApprovalDecision, ApprovalStatus, Verific
 from art_sim.worker.fixtures import shadow_demo_scenario
 from art_sim.worker.models import SimulationScenario
 from art_sim.worker.shadow import InMemoryScenarioRepository, ShadowGraphRepository
-from art_sim.worker.worker import SimulationWorker, WorkerRunResult
+from art_sim.worker.worker import SimulationWorker, WorkerRunResult, WorkerSettings
 from art_sim.worker.workflow import DurableSimulationWorkflow
 
 
@@ -263,3 +265,73 @@ async def test_worker_audit_never_contains_signing_material(tmp_path: Path) -> N
         await worker.run(run.run_id)
     serialized = "".join(event.model_dump_json() for event in await store.list_events(run.run_id))
     assert secret.decode() not in serialized
+
+
+class _FailingRenewStore(SqliteOperationalStore):
+    renewals = 0
+
+    async def renew_execution(self, *args: Any, **kwargs: Any) -> bool:
+        del args, kwargs
+        type(self).renewals += 1
+        raise RuntimeError("renew down")
+
+
+class _SlowWorkflow(DurableSimulationWorkflow):
+    async def execute(
+        self,
+        run: SimulationRun,
+        scenario: SimulationScenario,
+        tracer: Tracer,
+    ) -> Any:
+        await asyncio.sleep(1.0)  # spans several 1/3 s heartbeat intervals
+        return await super().execute(run, scenario, tracer)
+
+
+async def test_heartbeat_store_failure_does_not_change_run_outcome(tmp_path: Path) -> None:
+    database = tmp_path / "heartbeat.sqlite3"
+    scenario = shadow_demo_scenario(requires_approval=False)
+    frozen = datetime.now(UTC)  # frozen clock: the lease cannot expire while renewals fail
+    store = _FailingRenewStore(database, clock=lambda: frozen)
+    await store.initialize()
+    run = _run(scenario)
+    await store.create_run(run)
+    async with sqlite_langgraph_checkpointer(database) as saver:
+        worker = SimulationWorker(
+            store,
+            ScenarioCatalog((scenario.scenario_id,)),
+            InMemoryScenarioRepository((scenario,)),
+            _SlowWorkflow(saver, b"h" * 32),
+            owner_id="one",
+            settings=WorkerSettings(lease_seconds=1),
+        )
+        assert await worker.run(run.run_id) is WorkerRunResult.SUCCEEDED
+    assert (await store.get_run(run.run_id)).status is SimulationRunStatus.SUCCEEDED
+    assert store.renewals >= 2  # renewals continued after the first failure
+    assert worker.metrics.snapshot()["lease_renewal_failed_total"] >= 2
+
+
+class _RaisingSink(InMemoryOperationalTelemetrySink):
+    async def emit_metric(self, event: MetricEvent) -> None:
+        del event
+        raise DependencyUnavailableError("otlp down")
+
+
+async def test_telemetry_sink_failure_never_changes_run_outcome(tmp_path: Path) -> None:
+    database = tmp_path / "telemetry.sqlite3"
+    scenario = shadow_demo_scenario(requires_approval=False)
+    store = SqliteOperationalStore(database)
+    await store.initialize()
+    run = _run(scenario)
+    await store.create_run(run)
+    async with sqlite_langgraph_checkpointer(database) as saver:
+        worker = SimulationWorker(
+            store,
+            ScenarioCatalog((scenario.scenario_id,)),
+            InMemoryScenarioRepository((scenario,)),
+            DurableSimulationWorkflow(saver, b"t" * 32),
+            owner_id="one",
+            telemetry=_RaisingSink(),
+        )
+        assert await worker.run(run.run_id) is WorkerRunResult.SUCCEEDED
+    assert (await store.get_run(run.run_id)).status is SimulationRunStatus.SUCCEEDED
+    assert worker.metrics.snapshot()["telemetry_delivery_failed_total"] > 0

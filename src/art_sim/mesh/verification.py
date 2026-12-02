@@ -19,6 +19,11 @@ def verify(
     """Judge the *observed* live state, not the adapter's return code."""
     after = violations(rules, live_config)
     new = after - baseline
+    if rules[rule_id].key not in live_config:
+        # Fail closed: an unobservable target is unproven, never "fixed". Counted as still open so it
+        # blocks closure (NOT_FIXED/RECURRED -> BLOCKED, no rollback) and keeps its residual risk.
+        # Added after `new` so missing data never reads as a regression that would trigger rollback.
+        after = after | {rule_id}
     if new:
         status = VerificationStatus.REGRESSION
     elif rule_id in after:

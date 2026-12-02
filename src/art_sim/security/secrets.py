@@ -21,6 +21,8 @@ class SecretProviderCapability(StrEnum):
 class SecretManagerProvider(StrEnum):
     """Managed secret-service adapter families supported by the port."""
 
+    # Docker/Kubernetes mounted files. GCP/Azure are declared but have no adapter: composition refuses them.
+    MOUNTED = "mounted"
     AWS_SECRETS_MANAGER = "aws_secrets_manager"
     HASHICORP_VAULT = "hashicorp_vault"
     # provider name, not a credential

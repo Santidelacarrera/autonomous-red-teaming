@@ -44,16 +44,16 @@ services:
       ART_CORS_ALLOWED_ORIGINS: "https://command.example.com"
       ART_HSTS_ENABLED: "true"
       ART_RATE_LIMIT_ENABLED: "true"
-      ART_MFA_REQUIRED_FOR_SENSITIVE_ACTIONS: "false"
+      ART_MFA_REQUIRED_FOR_SENSITIVE_ACTIONS: "true"  # same as the Helm chart; the IdP must emit the amr/mfa claim
       ART_BROKER_PROVIDER: "redis_streams"
       ART_BROKER_ENDPOINT: "redis://redis:6379"
       ART_BROKER_QUEUE: "art-sim"
       ART_BROKER_CREDENTIAL_SECRET_NAME: "ART_BROKER_CREDENTIAL"
       ART_DATABASE_PROVIDER: "postgresql"
       ART_DATABASE_DSN_SECRET_NAME: "ART_DATABASE_DSN"
-      ART_SECRET_PROVIDER: "aws_secrets_manager"
+      ART_SECRET_PROVIDER: "mounted"
       ART_APPROVAL_SECRET_NAME: "ART_SIM_APPROVAL_SECRET"
-      ART_AUDIT_PROVIDER: "siem"
+      ART_AUDIT_PROVIDER: "jsonl_file"
       ART_AUDIT_RETENTION_DAYS: "365"
       ART_TELEMETRY_PROVIDER: "otlp"
       ART_RATE_LIMIT_PROVIDER: "redis"
@@ -78,7 +78,6 @@ services:
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m
-      - /app/var:rw,noexec,nosuid,nodev,size=128m,uid=10001,gid=10001
     cap_drop: ["ALL"]
     security_opt:
       - no-new-privileges:true
@@ -86,6 +85,9 @@ services:
     mem_limit: 512m
     volumes:
       - ./deploy/secrets:/run/secrets:ro
+      # Named volume (not tmpfs): the hash-chained audit log under /app/var/audit must survive restarts.
+      # Docker seeds it from the image's /app/var, which is owned by the non-root app user.
+      - app-var:/app/var
       - intel-data:/app/var/intel:ro
     restart: unless-stopped
 
@@ -135,7 +137,7 @@ services:
 
   db-roles:
     # Creates/refreshes the unprivileged application role after the schema exists.
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -164,7 +166,7 @@ services:
     restart: "no"
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     environment:
       POSTGRES_USER: artsim
       POSTGRES_PASSWORD: artsim
@@ -180,8 +182,11 @@ services:
       - pg-data:/var/lib/postgresql/data
 
   redis:
-    image: redis:7-alpine
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    # Broker queue + pending entries must survive a restart: AOF on a named volume.
+    command: ["redis-server", "--save", "", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
     security_opt:
       - no-new-privileges:true
     healthcheck:
@@ -201,3 +206,5 @@ services:
 volumes:
   pg-data:
   intel-data:
+  app-var:
+  redis-data:

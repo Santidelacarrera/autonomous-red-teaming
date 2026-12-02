@@ -17,6 +17,18 @@ serviceAccount:
   create: true
   name: ""
 
+# The security audit log is a hash-chained JSONL file with ONE writer per file, so each pod writes
+# its own file (named after the pod) under /app/var/audit. It must survive pod restarts: keep this
+# enabled in production. Replicas share the claim, so it needs ReadWriteMany unless replicas run
+# on one node. Disabling it falls back to an emptyDir that is LOST on every restart (dev only).
+audit:
+  persistence:
+    enabled: true
+    existingClaim: ""  # use this claim instead of creating one
+    size: 5Gi
+    storageClassName: ""
+    accessModes: ["ReadWriteMany"]
+
 # Non-secret production configuration (ART_* environment variables).
 config:
   ART_ENV: production
@@ -44,7 +56,7 @@ config:
   ART_BROKER_PROVIDER: "redis_streams"
   ART_DATABASE_PROVIDER: "postgresql"
   ART_SECRET_PROVIDER: "mounted"
-  ART_AUDIT_PROVIDER: "siem"
+  ART_AUDIT_PROVIDER: "jsonl_file"
   ART_TELEMETRY_PROVIDER: "otlp"
   ART_RATE_LIMIT_PROVIDER: "redis"
   ART_RATE_LIMIT_ENDPOINT: "rediss://redis:6379/0"

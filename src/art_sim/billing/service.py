@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Protocol
 
@@ -298,6 +298,19 @@ class EntitlementService:
                 EntitlementDecision(False, DecisionReason.QUOTA_EXCEEDED, metric, used, gate.limit, quantity, *window)
             )
         return True
+
+    async def consume_many(self, organization_id: str, metric: Metric, event_ids: Sequence[str]) -> int:
+        """Admit one request's events: replays are free, new ones are pre-flighted as a block, then consumed atomically.
+
+        Returns how many were newly charged. The block pre-flight means a batch that cannot fit burns
+        nothing; each ``consume`` stays atomic, so concurrent requests can never over-admit.
+        """
+        fresh = [e for e in dict.fromkeys(event_ids) if not await self._ledger.contains(organization_id, e)]
+        if fresh:
+            await self.require(organization_id, metric, len(fresh))
+        # shortcut: under a race a batch can be admitted partly (conservative, never over quota) and there is
+        # no refund API; upgrade to a multi-event ledger transaction if partial admission ever matters.
+        return sum([await self.consume(organization_id, metric, e) for e in fresh])
 
     def _period(self, organization_id: str) -> tuple[datetime, datetime] | None:
         sub = self._subscriptions.get(organization_id)

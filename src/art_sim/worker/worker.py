@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
 from enum import StrEnum
 from time import perf_counter
 from uuid import UUID
@@ -32,11 +31,7 @@ from art_sim.worker.jobs import (
     SimulationJobV1,
 )
 from art_sim.worker.ports import ScenarioAllowList, ScenarioRepository
-from art_sim.worker.retry import (
-    RetryPolicy,
-    TransientAdapterError,
-    retry_transient,
-)
+from art_sim.worker.retry import RetryPolicy, retry_transient
 from art_sim.worker.workflow import DurableSimulationWorkflow, WorkflowOutcomeStatus
 
 
@@ -141,8 +136,8 @@ class SimulationWorker:
             self._heartbeat(claim),
             name=f"lease-heartbeat-{claim.run.run_id}",
         )
-        await self._metric("simulations_started_total", 1.0, tracer)
         try:
+            await self._metric("simulations_started_total", 1.0, tracer)
             if claim.attempt > 1:
                 await self._metric("simulations_recovered_total", 1.0, tracer)
                 await self._metric("lease_expirations_total", 1.0, tracer)
@@ -239,8 +234,8 @@ class SimulationWorker:
             return await self._fail(claim, tracer, "WORKFLOW_EXECUTION_FAILED")
         finally:
             heartbeat.cancel()
-            with suppress(asyncio.CancelledError):
-                await heartbeat
+            # A stored heartbeat error must not mask the already-committed run outcome.
+            await asyncio.gather(heartbeat, return_exceptions=True)
             duration = perf_counter() - started
             self._metrics.observe_duration("simulation_duration_seconds", duration)
             await self._metric("simulation_duration_seconds", duration, tracer)
@@ -249,12 +244,16 @@ class SimulationWorker:
         interval = max(0.1, self._settings.lease_seconds / 3)
         while True:
             await asyncio.sleep(interval)
-            renewed = await self._store.renew_execution(
-                claim.run.run_id,
-                self._owner_id,
-                claim.fencing_token,
-                lease_seconds=self._settings.lease_seconds,
-            )
+            try:
+                renewed = await self._store.renew_execution(
+                    claim.run.run_id,
+                    self._owner_id,
+                    claim.fencing_token,
+                    lease_seconds=self._settings.lease_seconds,
+                )
+            except Exception:  # noqa: BLE001 - a transient store error must not end renewals
+                self._metrics.increment("lease_renewal_failed_total")
+                continue
             if not renewed:
                 return
 
@@ -332,5 +331,5 @@ class SimulationWorker:
 
         try:
             await retry_transient(emit, self._settings.adapter_retry_policy)
-        except TransientAdapterError:
+        except Exception:  # noqa: BLE001 - telemetry must never change a run outcome
             self._metrics.increment("telemetry_delivery_failed_total")

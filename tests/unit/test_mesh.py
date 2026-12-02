@@ -355,6 +355,16 @@ def test_recurrence_after_verification_is_detected_and_blocks() -> None:
     assert inc.state is IncidentState.BLOCKED
 
 
+def test_key_vanishing_during_the_observation_window_does_not_close_the_incident() -> None:
+    m, adapter = mesh()
+    (inc,) = m.scan("lab-1", NOW)
+    adapter._asset("lab-1")[1].pop("public_access")  # partial read: the checked key is gone
+    m.monitor(inc.incident_id, NOW + timedelta(days=30))  # well past any observation window
+    assert [v.status for v in inc.verifications] == [VerificationStatus.VERIFIED, VerificationStatus.RECURRED]
+    assert inc.state is IncidentState.BLOCKED
+    assert inc.execution and inc.execution.status is ExecutionStatus.EXECUTED  # no rollback on missing data
+
+
 # --- scope, tenancy, agents --------------------------------------------------------------------
 def test_scan_refuses_unauthorised_assets() -> None:
     m, _ = mesh()

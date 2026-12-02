@@ -34,6 +34,8 @@ class TelemetryProvider(StrEnum):
 class DurableAuditProvider(StrEnum):
     """Durable audit integration families."""
 
+    # Hash-chained JSONL file on a persistent volume: the only sink the production composition builds.
+    JSONL_FILE = "jsonl_file"
     SIEM = "siem"
     EVENT_STREAM = "event_stream"
     IMMUTABLE_STORE = "immutable_store"

@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from art_sim.adapters.redis_streams_broker import (
     RedisStreamsBrokerTransport,
@@ -150,3 +151,42 @@ async def test_health_checks_report_ready(
     transport, consumer = broker
     assert (await transport.health_check()).ready is True
     assert (await consumer.health_check()).ready is True
+
+
+async def test_failed_xadd_releases_dedup_key_so_redispatch_publishes(
+    broker: tuple[RedisStreamsBrokerTransport, RedisStreamsJobConsumer],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport, consumer = broker
+    client = transport._client
+    job = _job()
+    real_xadd = client.xadd
+
+    async def failing_xadd(*args: object, **kwargs: object) -> object:
+        raise RedisError("xadd down")
+
+    monkeypatch.setattr(client, "xadd", failing_xadd)
+    with pytest.raises(RedisError):
+        await transport.publish(job, "dedup-F")
+    assert await client.exists(f"{FAST.key_prefix}:dedup:dedup-F") == 0
+
+    monkeypatch.setattr(client, "xadd", real_xadd)
+    assert await transport.publish(job, "dedup-F") is True
+    assert await consumer.receive(timeout_seconds=1) is not None
+
+
+async def test_extend_visibility_keeps_attempt_and_owner(
+    broker: tuple[RedisStreamsBrokerTransport, RedisStreamsJobConsumer],
+) -> None:
+    transport, consumer = broker
+    client = transport._client
+    await transport.publish(_job(), "k1")
+    delivery = await consumer.receive(timeout_seconds=1)
+    assert delivery is not None and delivery.delivery_attempt == 1
+    for _ in range(5):
+        await delivery.extend_visibility(60)
+    pending = await client.xpending_range(
+        FAST.jobs_stream, FAST.consumer_group, min=delivery.delivery_id, max=delivery.delivery_id, count=1
+    )
+    assert pending[0]["times_delivered"] == 1
+    assert pending[0]["consumer"] in (b"worker-1", "worker-1")

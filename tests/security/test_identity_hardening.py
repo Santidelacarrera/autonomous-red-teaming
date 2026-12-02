@@ -214,6 +214,18 @@ async def test_approval_with_required_missing_mfa_is_denied(tmp_path: Path) -> N
     assert SecurityEventType.MFA_FAILURE in {event.event_type for event in await audit.recent()}
 
 
+async def test_mesh_approval_with_required_missing_mfa_is_denied(tmp_path: Path) -> None:
+    issuer = _Issuer()
+    client, _, audit = await _oidc_client(tmp_path, issuer)
+    response = client.post(
+        f"/api/v1/mesh/incidents/{UUID(int=7)}/approve",
+        headers={"Authorization": f"Bearer {issuer.token(mfa_value=None)}"},
+        json={"artifact_sha256": "a" * 64},
+    )
+    assert response.status_code == 403
+    assert SecurityEventType.MFA_FAILURE in {event.event_type for event in await audit.recent()}
+
+
 async def test_approval_with_required_invalid_mfa_is_denied(tmp_path: Path) -> None:
     issuer = _Issuer()
     client, store, _ = await _oidc_client(tmp_path, issuer)
@@ -323,7 +335,9 @@ async def test_unknown_oidc_kid_receives_401(tmp_path: Path) -> None:
     assert response.status_code == 401
 
 
-async def test_jwks_rotation_refreshes_and_accepts_new_key() -> None:
+async def test_jwks_rotation_refreshes_and_accepts_new_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1_000.0]
+    monkeypatch.setattr("art_sim.security.providers.oidc.monotonic", lambda: now[0])
     issuer = _Issuer()
     provider = issuer.provider()
     first = await provider.validate_token(issuer.token())

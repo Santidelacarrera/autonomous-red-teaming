@@ -17,7 +17,8 @@ from uuid import UUID
 
 import asyncpg
 
-from art_sim.adapters.postgres_store import COORDINATOR_SERVER_SETTINGS
+from art_sim.adapters.postgres_store import COORDINATOR_SERVER_SETTINGS, DB_ERRORS
+from art_sim.domain.exceptions import DependencyUnavailableError
 from art_sim.domain.models import Asset, AssetRelationship
 from art_sim.inventory.models import (
     ImportReceipt,
@@ -65,7 +66,7 @@ class PostgresInventoryStore:
                     raise InventoryLimitError("the organization inventory size bound would be exceeded")
         except asyncpg.ForeignKeyViolationError as exc:
             raise InventoryIntegrityError("a relationship or finding references an unknown asset") from exc
-        except asyncpg.PostgresError as exc:
+        except DB_ERRORS as exc:  # the inventory endpoints map OperationalStoreError to 503
             raise OperationalStoreError("Inventory could not be written") from exc
         return ImportReceipt(
             assets_total=assets,
@@ -77,13 +78,16 @@ class PostgresInventoryStore:
         )
 
     async def snapshot(self, organization_id: str) -> InventorySnapshot:
-        async with self._pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-            await conn.execute(_SCOPE, organization_id)
-            assets = await conn.fetch("SELECT payload FROM inventory_assets ORDER BY asset_id")
-            rels = await conn.fetch(
-                "SELECT payload FROM inventory_relationships ORDER BY source_asset_id, target_asset_id, relationship_type"
-            )
-            findings = await conn.fetch("SELECT payload FROM inventory_findings ORDER BY finding_id")
+        try:
+            async with self._pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+                await conn.execute(_SCOPE, organization_id)
+                assets = await conn.fetch("SELECT payload FROM inventory_assets ORDER BY asset_id")
+                rels = await conn.fetch(
+                    "SELECT payload FROM inventory_relationships ORDER BY source_asset_id, target_asset_id, relationship_type"
+                )
+                findings = await conn.fetch("SELECT payload FROM inventory_findings ORDER BY finding_id")
+        except DB_ERRORS as exc:
+            raise DependencyUnavailableError("Inventory store is unavailable") from exc
         return InventorySnapshot(
             assets=tuple(Asset.model_validate_json(str(r["payload"])) for r in assets),
             relationships=tuple(AssetRelationship.model_validate_json(str(r["payload"])) for r in rels),
@@ -91,19 +95,25 @@ class PostgresInventoryStore:
         )
 
     async def asset_count(self, organization_id: str) -> int:
-        async with self._pool.acquire() as conn, conn.transaction(readonly=True):
-            await conn.execute(_SCOPE, organization_id)
-            return int(await conn.fetchval("SELECT count(*) FROM inventory_assets"))
+        try:
+            async with self._pool.acquire() as conn, conn.transaction(readonly=True):
+                await conn.execute(_SCOPE, organization_id)
+                return int(await conn.fetchval("SELECT count(*) FROM inventory_assets"))
+        except DB_ERRORS as exc:
+            raise DependencyUnavailableError("Inventory store is unavailable") from exc
 
     async def delete_asset(self, organization_id: str, asset_id: UUID) -> bool:
-        async with self._pool.acquire() as conn, conn.transaction():
-            await conn.execute(_SCOPE, organization_id)
-            deleted = await conn.fetchval(
-                "WITH d AS (DELETE FROM inventory_assets WHERE organization_id = $1 AND asset_id = $2 RETURNING 1) "
-                "SELECT count(*) FROM d",
-                organization_id,
-                asset_id,
-            )
+        try:
+            async with self._pool.acquire() as conn, conn.transaction():
+                await conn.execute(_SCOPE, organization_id)
+                deleted = await conn.fetchval(
+                    "WITH d AS (DELETE FROM inventory_assets WHERE organization_id = $1 AND asset_id = $2 RETURNING 1) "
+                    "SELECT count(*) FROM d",
+                    organization_id,
+                    asset_id,
+                )
+        except DB_ERRORS as exc:  # the delete endpoint maps OperationalStoreError to 503
+            raise OperationalStoreError("Inventory could not be written") from exc
         return bool(deleted)
 
     async def health_check(self) -> None:

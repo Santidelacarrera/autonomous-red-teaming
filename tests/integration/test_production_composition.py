@@ -31,9 +31,9 @@ _PROD_ENV = {
     "ART_BROKER_CREDENTIAL_SECRET_NAME": "ART_BROKER_CREDENTIAL",
     "ART_DATABASE_PROVIDER": "postgresql",
     "ART_DATABASE_DSN_SECRET_NAME": "ART_DATABASE_DSN",
-    "ART_SECRET_PROVIDER": "aws_secrets_manager",
+    "ART_SECRET_PROVIDER": "mounted",
     "ART_APPROVAL_SECRET_NAME": "ART_SIM_APPROVAL_SECRET",
-    "ART_AUDIT_PROVIDER": "siem",
+    "ART_AUDIT_PROVIDER": "jsonl_file",
     "ART_AUDIT_RETENTION_DAYS": "365",
     "ART_TELEMETRY_PROVIDER": "otlp",
     "ART_RATE_LIMIT_PROVIDER": "redis",
@@ -75,6 +75,19 @@ async def test_composition_fails_closed_without_tls(monkeypatch: pytest.MonkeyPa
     _apply_env(monkeypatch, tmp_path / "secrets", tmp_path / "audit.jsonl")
     monkeypatch.setenv("ART_TLS_TERMINATED_UPSTREAM", "false")
     with pytest.raises(ConfigurationError):
+        await build_production_app()
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("ART_SECRET_PROVIDER", "gcp_secret_manager"), ("ART_AUDIT_PROVIDER", "siem")],
+)
+async def test_composition_refuses_providers_it_does_not_build(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, value: str
+) -> None:
+    _apply_env(monkeypatch, tmp_path / "secrets", tmp_path / "audit.jsonl")
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ConfigurationError, match=name):
         await build_production_app()
 
 

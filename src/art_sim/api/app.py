@@ -20,6 +20,7 @@ from starlette.middleware.cors import CORSMiddleware
 
 from art_sim.api.security import Authenticator, Principal
 from art_sim.api.services import (
+    Admit,
     ApprovalService,
     CancellationService,
     ComplianceService,
@@ -448,6 +449,17 @@ def create_app(
         await emit(request, SecurityEventType.LOGOUT, "succeeded", identity)
         return Response(status_code=204)
 
+    def _run_admission(organization_id: str) -> Admit | None:
+        """Atomic quota gate run before a run is persisted; ``None`` keeps the unmetered behaviour."""
+        if entitlements is None:
+            return None
+        gate = entitlements
+
+        async def admit(event_ids: tuple[str, ...]) -> int:
+            return await gate.consume_many(organization_id, Metric.SIMULATION_RUN, event_ids)
+
+        return admit
+
     @app.post("/api/v1/simulations", status_code=202, tags=["simulations"])
     async def create_simulation(
         request: Request,
@@ -456,8 +468,6 @@ def create_app(
         identity: Principal = Depends(require(Permission.SIMULATION_CREATE)),  # noqa: B008
     ) -> dict[str, object]:
         await limit(request, identity.subject, RateLimitPolicy("simulation_create", security.simulation_creates_per_minute))
-        if entitlements is not None:
-            await entitlements.require(identity.organization_id, Metric.SIMULATION_RUN)
         try:
             run, created = await simulation_service.create(
                 body.scenario_id,
@@ -465,11 +475,10 @@ def create_app(
                 idempotency_key,
                 request.state.request_id,
                 identity.organization_id,
+                _run_admission(identity.organization_id),
             )
             if created:
                 metrics.increment("simulation_created_total")
-                if entitlements is not None:
-                    await entitlements.record(identity.organization_id, Metric.SIMULATION_RUN, f"run:{run.run_id}")
             await emit(request, SecurityEventType.SIMULATION_CREATED, "succeeded", identity, run.run_id)
             return {**_run_response(run), "created": created}
         except ValueError as exc:
@@ -488,8 +497,6 @@ def create_app(
             identity.subject,
             RateLimitPolicy("simulation_create", security.simulation_creates_per_minute),
         )
-        if entitlements is not None:
-            await entitlements.require(identity.organization_id, Metric.SIMULATION_RUN, body.count)
         try:
             created_runs = await simulation_service.create_batch(
                 body.scenario_ids,
@@ -498,6 +505,7 @@ def create_app(
                 idempotency_key,
                 request.state.request_id,
                 identity.organization_id,
+                _run_admission(identity.organization_id),
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Batch request is invalid") from exc
@@ -506,8 +514,6 @@ def create_app(
             if not created:  # an idempotent replay is neither counted, recorded nor audited again
                 continue
             metrics.increment("simulation_created_total")
-            if entitlements is not None:
-                await entitlements.record(identity.organization_id, Metric.SIMULATION_RUN, f"run:{run.run_id}")
             await emit(
                 request,
                 SecurityEventType.SIMULATION_CREATED,
@@ -970,6 +976,11 @@ def create_app(
         identity: Principal = Depends(require(Permission.MESH_OPERATE)),  # noqa: B008
     ) -> JSONResponse | dict[str, object]:
         """Approve exactly the artifact hash the caller saw; the approver is the authenticated subject."""
+        if security.mfa_required_for_sensitive_actions and not identity.authentication.mfa_satisfied:
+            # Approving a mesh artifact authorises a change to a real asset: same step-up as run approval.
+            metrics.increment("mfa_failure_total")
+            await emit(request, SecurityEventType.MFA_FAILURE, "denied", identity)
+            raise HTTPException(status_code=403, detail="Step-up authentication is required")
         await limit(
             request,
             f"{identity.organization_id}:{identity.subject}",
