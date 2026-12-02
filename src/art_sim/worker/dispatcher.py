@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import suppress
 from typing import ClassVar
 from uuid import UUID
@@ -19,6 +20,8 @@ from art_sim.worker.jobs import CancellationReceipt, DispatchReceipt, Simulation
 from art_sim.worker.ports import BrokerTransport, DispatcherScope
 from art_sim.worker.retry import RetryPolicy, TransientAdapterError, retry_transient
 from art_sim.worker.worker import SimulationWorker
+
+_LOGGER = logging.getLogger(__name__)
 
 _EXECUTABLE = frozenset(
     {
@@ -47,6 +50,7 @@ class LocalSimulationDispatcher:
         self._concurrency = concurrency
         self._recovery_interval = recovery_interval_seconds
         self._queue: asyncio.Queue[SimulationJobV1] = asyncio.Queue()
+        self._in_flight: set[UUID] = set()  # run ids queued or executing; gates recovery
         self._worker: SimulationWorker | None = None
         self._tasks: list[asyncio.Task[None]] = []
         self._stopping = asyncio.Event()
@@ -73,14 +77,14 @@ class LocalSimulationDispatcher:
         if self._worker is None or not self._accepting:
             raise ConfigurationError("Local simulation dispatcher has not started")
         job = await _job_for_run(self._store, run_id)
-        await self._queue.put(job)
+        await self._enqueue(job)
         return DispatchReceipt(run_id=run_id, message_id=job.message_id, accepted=True)
 
     async def cancel(self, run_id: UUID) -> CancellationReceipt:
         """Wake recovery for a cooperative cancel; never terminate worker tasks."""
         run = await self._store.get_run(run_id)
         if run.status in _EXECUTABLE and self._accepting:
-            await self._queue.put(await _job_for_run(self._store, run_id))
+            await self._enqueue(await _job_for_run(self._store, run_id))
         return CancellationReceipt(
             run_id=run_id,
             accepted=True,
@@ -106,6 +110,10 @@ class LocalSimulationDispatcher:
         self._tasks.clear()
         self._worker = None
 
+    async def _enqueue(self, job: SimulationJobV1) -> None:
+        self._in_flight.add(job.run_id)
+        await self._queue.put(job)
+
     async def _consume(self) -> None:
         while not self._stopping.is_set():
             job = await self._queue.get()
@@ -114,13 +122,19 @@ class LocalSimulationDispatcher:
                 if worker is None:
                     raise ConfigurationError("Local simulation worker is unavailable")
                 await worker.run_job(job)
+            except Exception:  # one bad job must not kill the consumer
+                _LOGGER.exception("Local simulation delivery failed")
             finally:
+                self._in_flight.discard(job.run_id)
                 self._queue.task_done()
 
     async def _recover_loop(self) -> None:
         while not self._stopping.is_set():
             await asyncio.sleep(self._recovery_interval)
-            await self._enqueue_recoverable()
+            try:
+                await self._enqueue_recoverable()
+            except Exception:  # a transient store error must not end recovery
+                _LOGGER.exception("Local simulation recovery pass failed")
 
     async def _enqueue_recoverable(self) -> None:
         for status in (
@@ -132,8 +146,10 @@ class LocalSimulationDispatcher:
             while True:
                 runs = await self._store.list_runs(limit=200, offset=offset, status=status)
                 for run in runs:
+                    if run.run_id in self._in_flight:
+                        continue
                     try:
-                        await self._queue.put(await _job_for_run(self._store, run.run_id))
+                        await self._enqueue(await _job_for_run(self._store, run.run_id))
                     except WorkerStateError:
                         continue
                 if len(runs) < 200:

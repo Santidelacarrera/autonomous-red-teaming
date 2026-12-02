@@ -16,11 +16,13 @@ by the database, not as strings.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
+import inspect
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TypeVar
 from uuid import UUID
 
 import asyncpg
@@ -29,6 +31,7 @@ from art_sim.domain.exceptions import (
     ApprovalExpiredError,
     ApprovalRequiredError,
     ConfigurationError,
+    DependencyUnavailableError,
 )
 from art_sim.platform.lifecycle import SimulationRunStateMachine
 from art_sim.platform.models import (
@@ -93,20 +96,70 @@ async def _reset_keeping_scope(conn: asyncpg.Connection) -> None:
     await conn.execute(f"{conn.get_reset_query()}\n{_DECLARE_SCOPE}")
 
 
-async def create_coordinator_pool(dsn: str, *, min_size: int = 2, max_size: int = 20) -> asyncpg.Pool:
+# Everything a database that is down, saturated or restarting can raise: a refused/reset socket
+# (OSError, incl. TimeoutError from the acquire/command timeouts), a closed connection or pool
+# (InterfaceError) and server-side errors (PostgresError). Adapters map these to a store error the
+# API answers as 503 instead of an unhandled 500.
+DB_ERRORS: tuple[type[BaseException], ...] = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError)
+
+
+class _BoundedPool(asyncpg.Pool):  # type: ignore[misc]
+    """asyncpg pool whose ``acquire()`` never waits forever (pool exhaustion must not hang a request)."""
+
+    acquire_timeout: float = 10.0
+
+    def acquire(self, *, timeout: float | None = None) -> Any:
+        return super().acquire(timeout=self.acquire_timeout if timeout is None else timeout)
+
+
+async def create_coordinator_pool(
+    dsn: str,
+    *,
+    min_size: int = 2,
+    max_size: int = 20,
+    connect_timeout: float = 10.0,
+    acquire_timeout: float = 10.0,
+    command_timeout: float = 30.0,
+) -> asyncpg.Pool:
     """Create an asyncpg pool whose connections carry the coordinator scope.
 
     Every pool handed to :class:`PostgresOperationalStore` must come from here: with row-level
     security on, a pool without the scope sees zero rows (and every health check fails closed).
     Behind a pooler use *session* mode: transaction pooling cannot keep session state.
+
+    Timeouts bound every wait: opening a connection, waiting for a free one and each statement.
     """
-    pool = await asyncpg.create_pool(
-        dsn, min_size=min_size, max_size=max_size, server_settings=COORDINATOR_SERVER_SETTINGS,
-        init=_declare_scope, reset=_reset_keeping_scope,
+    pool = _BoundedPool(
+        dsn, min_size=min_size, max_size=max_size, max_queries=50000, max_inactive_connection_lifetime=300.0,
+        loop=None, connection_class=asyncpg.Connection, record_class=asyncpg.Record,
+        server_settings=COORDINATOR_SERVER_SETTINGS, init=_declare_scope, reset=_reset_keeping_scope,
+        timeout=connect_timeout, command_timeout=command_timeout,
     )
-    if pool is None:  # pragma: no cover - defensive
-        raise ConfigurationError("Unable to create a PostgreSQL connection pool")
+    pool.acquire_timeout = acquire_timeout
+    await pool
     return pool
+
+
+_T = TypeVar("_T")
+
+
+def _unavailable_on_db_error(cls: type[_T]) -> type[_T]:
+    """Make every public coroutine of the store raise a mapped 503 error when the database fails."""
+
+    def guard(method: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(method)
+        async def wrapper(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await method(*args, **kwargs)
+            except DB_ERRORS as exc:
+                raise DependencyUnavailableError("Operational store is unavailable") from exc
+
+        return wrapper
+
+    for name, member in list(vars(cls).items()):
+        if not name.startswith("_") and inspect.iscoroutinefunction(member):
+            setattr(cls, name, guard(member))
+    return cls
 
 
 _TABLE_NAMES = (
@@ -124,6 +177,7 @@ _EXECUTABLE = frozenset(
 )
 
 
+@_unavailable_on_db_error
 class PostgresOperationalStore:
     """Server-grade asyncpg operational store implementing the full coordination contract."""
 

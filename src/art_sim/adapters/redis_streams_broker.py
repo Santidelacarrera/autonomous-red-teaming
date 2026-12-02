@@ -16,6 +16,7 @@ leases, and fencing; the broker only provides durable at-least-once activation.
 
 from __future__ import annotations
 
+from contextlib import suppress
 from datetime import datetime
 from typing import Any, ClassVar
 from uuid import UUID
@@ -73,10 +74,16 @@ class RedisStreamsBrokerTransport:
         reserved = await self._client.set(dedup, b"1", nx=True, ex=self._settings.dedup_ttl_seconds)
         if not reserved:
             return False
-        await self._client.xadd(
-            self._settings.jobs_stream,
-            {_PAYLOAD_FIELD: job.encode(), _CORRELATION_FIELD: job.correlation_id.encode("utf-8")},
-        )
+        try:
+            await self._client.xadd(
+                self._settings.jobs_stream,
+                {_PAYLOAD_FIELD: job.encode(), _CORRELATION_FIELD: job.correlation_id.encode("utf-8")},
+            )
+        except BaseException:
+            # Release the reservation so a re-dispatch is not mistaken for a duplicate.
+            with suppress(Exception):
+                await self._client.delete(dedup)
+            raise
         return True
 
     async def publish_cancellation(self, run_id: UUID, correlation_id: str) -> bool:
@@ -132,9 +139,11 @@ class RedisStreamsJobDelivery:
         payload: bytes,
         correlation_id: str,
         delivery_attempt: int,
+        consumer_name: str,
     ) -> None:
         self._client = client
         self._settings = settings
+        self._consumer = consumer_name
         self.delivery_id = delivery_id
         self.payload = payload
         self.correlation_id = correlation_id
@@ -162,9 +171,10 @@ class RedisStreamsJobDelivery:
             await self._client.xclaim(
                 self._settings.jobs_stream,
                 self._settings.consumer_group,
-                "extend",
+                self._consumer,
                 min_idle_time=0,
                 message_ids=[self.delivery_id],
+                justid=True,  # keep times_delivered: it is the delivery attempt number
             )
         except RedisError:
             return
@@ -265,6 +275,7 @@ class RedisStreamsJobConsumer:
             payload=payload,
             correlation_id=correlation,
             delivery_attempt=attempt,
+            consumer_name=self._consumer,
         )
 
     async def _delivery_attempt(self, delivery_id: str) -> int:

@@ -7,8 +7,6 @@ from collections.abc import Awaitable, Callable
 
 from pydantic import BaseModel, ConfigDict
 
-from art_sim.domain.exceptions import ExternalDependencyError, GraphEngineError
-
 
 class HealthStatus(BaseModel):
     """Safe health response suitable for a future HTTP adapter."""
@@ -43,13 +41,7 @@ class HealthService:
         async def run(name: str, check: Callable[[], Awaitable[None]]) -> tuple[str, str]:
             try:
                 await asyncio.wait_for(check(), timeout=self._timeout_seconds)
-            except (
-                ExternalDependencyError,
-                GraphEngineError,
-                OSError,
-                RuntimeError,
-                TimeoutError,
-            ):
+            except Exception:  # noqa: BLE001 - a probe must report "unavailable", never raise (driver errors too)
                 return name, "unavailable"
             return name, "ok"
 

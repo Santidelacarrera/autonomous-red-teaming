@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import UUID
@@ -46,6 +46,14 @@ class ScenarioCatalog:
         return self._scenario_ids
 
 
+Admit = Callable[[tuple[str, ...]], Awaitable[object]]  # quota gate: event ids in, QuotaExceededError out
+
+
+def _scoped_key(organization_id: str, key: str) -> str:
+    """Idempotency keys are caller-chosen, so the organization must be part of the digest (no shared namespace)."""
+    return sha256(f"{organization_id}\x00{key}".encode()).hexdigest()
+
+
 class SimulationService:
     """Coordinate run creation and retrieval without embedding graph or risk logic."""
 
@@ -68,8 +76,13 @@ class SimulationService:
         idempotency_key: str | None = None,
         request_id: str | None = None,
         organization_id: str = DEFAULT_ORGANIZATION_ID,
+        admit: Admit | None = None,
     ) -> tuple[SimulationRun, bool]:
-        """Persist an accepted Shadow scenario; a worker is responsible for actual analysis."""
+        """Persist an accepted Shadow scenario; a worker is responsible for actual analysis.
+
+        ``admit`` (quota) runs before anything is persisted, with one deterministic event id per run:
+        a replay of the same idempotency key yields the same id, so it is neither charged nor refused.
+        """
         if not self._scenarios.contains(scenario_id):
             raise ValueError("Scenario is not configured")
         run = SimulationRun(
@@ -86,16 +99,18 @@ class SimulationService:
             # Idempotency keys are chosen by callers, so they must never be a shared namespace:
             # without the organization in the digest, tenant B reusing tenant A's key would be
             # handed tenant A's run.
-            idempotency_key = sha256(
-                f"{organization_id}\x00{idempotency_key}".encode()
-            ).hexdigest()
+            idempotency_key = _scoped_key(organization_id, idempotency_key)
+        if admit is not None:
+            await admit((f"run:{idempotency_key or run.run_id}",))
         if idempotency_key is None:
             await self._store.create_run(run)
             if self._dispatcher is not None:
                 await self._dispatcher.dispatch(run.run_id)
             return run, True
         persisted, created = await self._store.create_run_idempotent(run, idempotency_key)
-        if created and self._dispatcher is not None:
+        # A replay of a run still in CREATED re-dispatches: the first dispatch may have failed after the
+        # commit (broker outage), and nothing else would ever pick the run up. Dispatch is deduplicated.
+        if self._dispatcher is not None and (created or persisted.status is SimulationRunStatus.CREATED):
             await self._dispatcher.dispatch(persisted.run_id)
         return persisted, created
 
@@ -107,8 +122,12 @@ class SimulationService:
         idempotency_key: str,
         request_id: str | None = None,
         organization_id: str = DEFAULT_ORGANIZATION_ID,
+        admit: Admit | None = None,
     ) -> tuple[tuple[SimulationRun, bool], ...]:
-        """Create a bounded set of independently durable, idempotent simulations (run, created)."""
+        """Create a bounded set of independently durable, idempotent simulations (run, created).
+
+        ``admit`` receives every item's event id at once, so a batch that does not fit creates nothing.
+        """
         if not 1 <= count <= 10:
             raise ValueError("Batch count must be between 1 and 10")
         if not scenario_ids or len(scenario_ids) > 10:
@@ -117,12 +136,17 @@ class SimulationService:
             raise ValueError("Batch contains a scenario that is not configured")
         if not 8 <= len(idempotency_key) <= 128:
             raise ValueError("Batch idempotency key is invalid")
+        items = [
+            (
+                scenario_ids[index % len(scenario_ids)],
+                sha256(f"{idempotency_key}:{scenario_ids[index % len(scenario_ids)]}:{index}".encode()).hexdigest(),
+            )
+            for index in range(count)
+        ]
+        if admit is not None:
+            await admit(tuple(f"run:{_scoped_key(organization_id, key)}" for _, key in items))
         runs: list[tuple[SimulationRun, bool]] = []
-        for index in range(count):
-            scenario_id = scenario_ids[index % len(scenario_ids)]
-            item_key = sha256(
-                f"{idempotency_key}:{scenario_id}:{index}".encode()
-            ).hexdigest()
+        for scenario_id, item_key in items:
             created = await self.create(
                 scenario_id,
                 actor,

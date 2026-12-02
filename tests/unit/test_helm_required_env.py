@@ -55,7 +55,59 @@ def test_chart_defaults_keep_the_security_posture() -> None:
     assert config["ART_BROKER_ENDPOINT"].startswith("rediss://")
 
 
+def test_serviceaccount_is_created_before_the_pre_install_migration_job() -> None:
+    """Normal resources are created after pre-install hooks, so the Job's account must be a hook too."""
+    templates = REPO / "deploy/helm/art-sim/templates"
+    account = (templates / "serviceaccount.yaml").read_text(encoding="utf-8")
+    job = (templates / "migration-job.yaml").read_text(encoding="utf-8")
+
+    def hook(text: str) -> tuple[str, int]:
+        events = re.search(r'"helm.sh/hook": (\S+)', text)
+        weight = re.search(r'"helm.sh/hook-weight": "(-?\d+)"', text)
+        assert events and weight
+        return events.group(1), int(weight.group(1))
+
+    (account_events, account_weight), (job_events, job_weight) = hook(account), hook(job)
+    assert set(job_events.split(",")) <= set(account_events.split(","))
+    assert account_weight < job_weight
+    assert "hook-delete-policy" not in account  # Helm's default (before-hook-creation) keeps upgrades idempotent
+
+
+def test_audit_log_is_persistent_by_default_and_providers_match_the_composition() -> None:
+    chart = REPO / "deploy/helm/art-sim"
+    values = yaml.safe_load((chart / "values.yaml").read_text(encoding="utf-8"))
+    assert values["audit"]["persistence"]["enabled"] is True
+    assert values["config"]["ART_SECRET_PROVIDER"] == "mounted"
+    assert values["config"]["ART_AUDIT_PROVIDER"] == "jsonl_file"
+    compose = yaml.safe_load((REPO / "docker-compose.prod.yml").read_text(encoding="utf-8"))
+    env = compose["services"]["api"]["environment"]
+    assert (env["ART_SECRET_PROVIDER"], env["ART_AUDIT_PROVIDER"]) == ("mounted", "jsonl_file")
+    # The audit file must not live on tmpfs/emptyDir-only storage.
+    assert not any(entry.startswith("/app/var") for entry in compose["services"]["api"]["tmpfs"])
+    assert "persistentVolumeClaim" in (chart / "templates/deployment.yaml").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("name", ["ART_AUDIT_RETENTION_DAYS", "ART_SIMULATION_RETENTION_DAYS"])
 def test_retention_windows_are_positive_integers(name: str) -> None:
     config = yaml.safe_load((REPO / "deploy/helm/art-sim/values.yaml").read_text(encoding="utf-8"))["config"]
     assert int(config[name]) > 0
+
+
+def test_secret_provider_factory_builds_each_supported_provider_and_refuses_the_rest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from art_sim.adapters.secret_provider_factory import secret_provider_from_environment
+    from art_sim.domain.exceptions import ConfigurationError
+
+    monkeypatch.setenv("ART_SECRETS_DIR", str(tmp_path))
+    assert type(secret_provider_from_environment("mounted")).__name__ == "MountedSecretsProvider"
+    monkeypatch.delenv("AWS_REGION", raising=False)
+    monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+    with pytest.raises(ConfigurationError, match="AWS_REGION"):
+        secret_provider_from_environment("aws_secrets_manager")
+    monkeypatch.delenv("VAULT_ADDR", raising=False)
+    with pytest.raises(ConfigurationError, match="VAULT_ADDR"):
+        secret_provider_from_environment("hashicorp_vault")
+    for unsupported in ("gcp_secret_manager", "azure_key_vault", "plaintext"):
+        with pytest.raises(ConfigurationError, match="Unsupported"):
+            secret_provider_from_environment(unsupported)

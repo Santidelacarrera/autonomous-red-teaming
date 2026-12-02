@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 from fastapi.testclient import TestClient
 
 from art_sim.api.app import create_app
@@ -106,6 +108,71 @@ async def test_batch_that_exceeds_quota_is_refused_before_creating_anything(tmp_
     )
     assert response.status_code == 402
     assert client.get("/api/v1/billing/usage", headers=ADMIN_A).json()["usage"]["simulation_run"]["used"] == 0
+
+
+def _batch(client: TestClient, key: str, count: int):  # type: ignore[no-untyped-def]
+    return client.post(
+        "/api/v1/simulations/batch",
+        headers={**OWNER, "Idempotency-Key": key},
+        json={"scenario_ids": ["shadow-hybrid-chain"], "count": count},
+    )
+
+
+def _used(client: TestClient) -> int:
+    return int(client.get("/api/v1/billing/usage", headers=ADMIN_A).json()["usage"]["simulation_run"]["used"])
+
+
+async def test_replay_at_full_quota_returns_the_original_run_and_is_not_metered_again(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    key = {**OWNER, "Idempotency-Key": "replay-key-1234"}
+    first = _create(client, key)
+    assert _create(client, OWNER).status_code == 202  # quota now 2/2
+    assert _create(client, OWNER).status_code == 402  # a genuinely new run is refused
+    replay = _create(client, key)
+    assert replay.status_code == 202 and replay.json()["run_id"] == first.json()["run_id"]
+    assert replay.json()["created"] is False
+    assert _used(client) == 2
+
+
+async def test_batch_replay_at_full_quota_is_not_refused_or_metered_again(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    first = _batch(client, "batch-replay-1234", 2)  # fills the 2-run quota
+    assert first.status_code == 202
+    assert _create(client, OWNER).status_code == 402
+    replay = _batch(client, "batch-replay-1234", 2)
+    assert replay.status_code == 202
+    assert [i["run_id"] for i in replay.json()["items"]] == [i["run_id"] for i in first.json()["items"]]
+    assert _used(client) == 2
+    assert _batch(client, "batch-other-12345", 1).status_code == 402  # a new batch is still refused
+
+
+async def test_concurrent_creates_at_limit_minus_one_admit_exactly_one(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    assert _create(client, OWNER).status_code == 202  # 1/2: one slot left
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app), base_url="http://t") as http:
+        results = await asyncio.gather(
+            *(http.post("/api/v1/simulations", headers=OWNER, json={"scenario_id": "shadow-hybrid-chain"}) for _ in range(5))
+        )
+    assert sorted(r.status_code for r in results) == [202, 402, 402, 402, 402]
+    assert _used(client) == 2
+
+
+async def test_concurrent_batches_at_limit_minus_one_admit_at_most_the_remaining_quota(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    assert _create(client, OWNER).status_code == 202  # 1/2
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app), base_url="http://t") as http:
+        results = await asyncio.gather(
+            *(
+                http.post(
+                    "/api/v1/simulations/batch",
+                    headers={**OWNER, "Idempotency-Key": f"batch-race-{i}-1234"},
+                    json={"scenario_ids": ["shadow-hybrid-chain"], "count": 1},
+                )
+                for i in range(5)
+            )
+        )
+    assert sorted(r.status_code for r in results) == [202, 402, 402, 402, 402]
+    assert _used(client) == 2
 
 
 async def test_exposure_analysis_is_metered_once_per_run(tmp_path: Path) -> None:

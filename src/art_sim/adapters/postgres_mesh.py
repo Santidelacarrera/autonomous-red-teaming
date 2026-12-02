@@ -18,7 +18,7 @@ from uuid import UUID
 
 import asyncpg
 
-from art_sim.adapters.postgres_store import COORDINATOR_SERVER_SETTINGS
+from art_sim.adapters.postgres_store import COORDINATOR_SERVER_SETTINGS, DB_ERRORS
 from art_sim.mesh.orchestrator import Incident
 from art_sim.mesh.store import MAX_OPEN_INCIDENTS_PER_ORGANIZATION, MeshStoreError
 from art_sim.platform.sqlite import OperationalStoreError
@@ -43,10 +43,13 @@ class PostgresMeshStore:
         key = f"mesh:{organization_id}"
         try:
             conn = await self._pool.acquire()
-        except asyncpg.PostgresError as exc:
+        except DB_ERRORS as exc:
             raise MeshStoreError("mesh lock unavailable") from exc
         try:
-            await conn.execute(f"SELECT pg_advisory_lock({_LOCK})", key)
+            try:
+                await conn.execute(f"SELECT pg_advisory_lock({_LOCK})", key)
+            except DB_ERRORS as exc:
+                raise MeshStoreError("mesh lock unavailable") from exc
             try:
                 yield
             finally:
@@ -63,7 +66,7 @@ class PostgresMeshStore:
                 await conn.execute(_SCOPE, organization_id)
                 rows: list[asyncpg.Record] = list(await conn.fetch(query, organization_id, *args))
                 return rows
-        except asyncpg.PostgresError as exc:
+        except DB_ERRORS as exc:
             raise MeshStoreError("mesh state could not be read") from exc
 
     async def load_open(self, organization_id: str, since: datetime) -> list[Incident]:
@@ -132,7 +135,7 @@ class PostgresMeshStore:
                         "INSERT INTO mesh_audit (organization_id, seq, hash, body) VALUES ($1, $2, $3, $4::jsonb)",
                         organization_id, env["seq"], env["hash"], json.dumps(env),
                     )
-        except asyncpg.PostgresError as exc:
+        except DB_ERRORS as exc:
             raise MeshStoreError("mesh state could not be committed") from exc
 
     async def health_check(self) -> None:

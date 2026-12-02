@@ -327,3 +327,72 @@ async def test_artifact_version_conflict_rolls_back_without_publication(tmp_path
     assert (await store.get_run(target_run.run_id)).status is SimulationRunStatus.RUNNING
     with pytest.raises(OperationalStoreError, match="does not exist"):
         await store.get_result(target_run.run_id)
+
+
+class _FlakyWorker:
+    """Raises on the first delivery, then succeeds; counts every delivery."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def run_job(self, job: SimulationJobV1) -> WorkerRunResult:
+        del job
+        self.calls += 1
+        if self.calls == 1:
+            raise RuntimeError("boom")
+        return WorkerRunResult.SUCCEEDED
+
+
+async def _until(predicate: Any, timeout: float = 20.0) -> None:
+    async with asyncio.timeout(timeout):
+        while not predicate():
+            await asyncio.sleep(0.02)
+
+
+async def test_local_dispatcher_survives_raising_job_and_store_errors_and_stops(
+    tmp_path: Path,
+) -> None:
+    store = SqliteOperationalStore(tmp_path / "survive.sqlite3")
+    await store.initialize()
+    await store.create_run(_run())
+    list_calls = 0
+    original = store.list_runs
+
+    async def flaky_list_runs(*args: Any, **kwargs: Any) -> Any:
+        nonlocal list_calls
+        list_calls += 1
+        if list_calls == 4:  # a recovery pass after start(), which uses calls 1-3
+            raise RuntimeError("store down")
+        return await original(*args, **kwargs)
+
+    store.list_runs = flaky_list_runs  # type: ignore[method-assign]
+    dispatcher = LocalSimulationDispatcher(store, recovery_interval_seconds=0.1)
+    worker = _FlakyWorker()
+    await dispatcher.start(cast(Any, worker))
+    await _until(lambda: worker.calls >= 2 and list_calls >= 8)  # consumer + recovery alive
+    await asyncio.wait_for(dispatcher.stop(), timeout=5)
+
+
+async def test_local_recovery_does_not_requeue_runs_already_in_flight(tmp_path: Path) -> None:
+    store = SqliteOperationalStore(tmp_path / "inflight.sqlite3")
+    await store.initialize()
+    await store.create_run(_run())
+    dispatcher = LocalSimulationDispatcher(store, recovery_interval_seconds=0.1)
+    calls = 0
+    release = asyncio.Event()
+
+    class _Blocking:
+        async def run_job(self, job: SimulationJobV1) -> WorkerRunResult:
+            nonlocal calls
+            del job
+            calls += 1
+            await release.wait()
+            return WorkerRunResult.SUCCEEDED
+
+    await dispatcher.start(cast(Any, _Blocking()))
+    await _until(lambda: calls == 1)
+    await asyncio.sleep(0.5)  # several recovery passes while the run is in flight
+    assert calls == 1
+    assert dispatcher._queue.qsize() == 0
+    release.set()
+    await asyncio.wait_for(dispatcher.stop(), timeout=5)

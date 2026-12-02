@@ -95,3 +95,11 @@ automation in this repository sets them.
 |---|---|---|---|
 | 12 | Compose `ComplianceService` with **operator attestations** (production IdP, TLS edge, SIEM, restored backups, branch protection, secret manager, vulnerability triage) and CI **test results** | the repository cannot prove production facts | `GET /api/v1/compliance/report` shows each operational gap closed with an owner, date and reference |
 | 13 | If billing is used: write the **plans and subscriptions JSON files** from your commercial records (prices are your decision; none ship) and, separately, choose a **payment provider** (not built: needs credentials) | commercial decisions and credentials | `GET /api/v1/billing/usage` -> `ledger_durable: true`. The durable PostgreSQL ledger itself is **done and verified** (migration 0005, atomic across replicas) |
+
+## Added 2026-12-02: reliability and provider wiring
+
+| # | Item | Why it needs the operator | Evidence |
+|---|---|---|---|
+| 25 | **Audit volume**: Helm `audit.persistence` (on by default) needs a storage class that supports `ReadWriteMany` when `replicaCount > 1` (each pod writes its own `<pod>.jsonl`), or set `audit.persistence.accessModes: [ReadWriteOnce]` with one replica / `existingClaim` | storage classes are the operator's | the PVC binds; a pod restart keeps `/app/var/audit/<pod>.jsonl` |
+| 26 | **Secret provider**: set `ART_SECRET_PROVIDER` to `mounted` (with `ART_SECRETS_DIR`), `aws_secrets_manager` (with `AWS_REGION` and workload identity) or `hashicorp_vault` (`VAULT_ADDR`, `VAULT_TOKEN`, optional `VAULT_KV_MOUNT`); any other value now stops startup | credentials and identity are the operator's | `/readiness` `secret_provider: ok` |
+| 27 | **MFA claim**: compose prod and Helm now both require step-up for run *and* mesh approvals; the IdP must emit the configured `amr`/MFA claim | IdP configuration | an approval without MFA answers 403 and logs `authentication.mfa_failure` |

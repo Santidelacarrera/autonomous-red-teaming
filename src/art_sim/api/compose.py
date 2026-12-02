@@ -18,7 +18,6 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from art_sim.adapters.jsonl_audit_sink import JsonlDurableSecurityAuditSink
-from art_sim.adapters.mounted_secret_provider import MountedSecretsProvider
 from art_sim.adapters.otlp_telemetry import OtlpTelemetrySink
 from art_sim.adapters.postgres_inventory import PostgresInventoryStore
 from art_sim.adapters.postgres_mesh import PostgresMeshStore
@@ -27,6 +26,7 @@ from art_sim.adapters.postgres_usage_ledger import PostgresUsageLedger
 from art_sim.adapters.redis_rate_limiter import RedisRateLimiter
 from art_sim.adapters.redis_streams_broker import RedisStreamsBrokerTransport, RedisStreamsSettings
 from art_sim.adapters.redis_token_revocation import RedisTokenRevocationStore
+from art_sim.adapters.secret_provider_factory import secret_provider_from_environment
 from art_sim.api.production import create_production_app
 from art_sim.billing import EntitlementService, SubscriptionRegistry, billing_files_from_environment
 from art_sim.domain.exceptions import ConfigurationError
@@ -38,7 +38,7 @@ from art_sim.platform.config import (
     RuntimeEnvironment,
     approval_ttl_from_environment,
 )
-from art_sim.platform.production_config import ProductionDependencySettings
+from art_sim.platform.production_config import DurableAuditProvider, ProductionDependencySettings
 from art_sim.security.config import SecuritySettings
 from art_sim.security.providers.oidc import OidcIdentityProvider
 from art_sim.worker.dispatcher import BrokerSimulationDispatcher
@@ -55,18 +55,25 @@ def _required_env(name: str) -> str:
     return value
 
 
+def _require_honoured_providers(settings: ProductionDependencySettings) -> None:
+    """Refuse an audit provider this composition does not build, instead of silently substituting one."""
+    if settings.audit_provider is not DurableAuditProvider.JSONL_FILE:
+        raise ConfigurationError("ART_AUDIT_PROVIDER: production composition only supports 'jsonl_file'")
+
+
 async def build_production_app() -> FastAPI:
     """Compose the fail-closed production API from real, environment-configured adapters."""
     security_settings = SecuritySettings.from_environment(RuntimeEnvironment.PRODUCTION)
     if security_settings.oidc is None:  # pragma: no cover - from_environment already enforces this
         raise ConfigurationError("Production composition requires OIDC configuration")
     dependency_settings = ProductionDependencySettings.from_environment()
+    _require_honoured_providers(dependency_settings)
     operational_settings = OperationalSettings(
         environment=RuntimeEnvironment.PRODUCTION,
         approval_secret_name=dependency_settings.secrets.approval_hmac_secret_name,
     )
 
-    secret_provider = MountedSecretsProvider(Path(_required_env("ART_SECRETS_DIR")))
+    secret_provider = secret_provider_from_environment(dependency_settings.secrets.provider.value)
     database_dsn = (
         await secret_provider.get_secret(dependency_settings.secrets.database_secret_name)
     ).get_secret_value()

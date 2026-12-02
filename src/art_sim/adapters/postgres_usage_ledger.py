@@ -17,8 +17,9 @@ from typing import ClassVar
 
 import asyncpg
 
-from art_sim.adapters.postgres_store import COORDINATOR_SERVER_SETTINGS
+from art_sim.adapters.postgres_store import COORDINATOR_SERVER_SETTINGS, DB_ERRORS
 from art_sim.billing.models import Metric, RecordOutcome, UsageEvent
+from art_sim.domain.exceptions import DependencyUnavailableError
 from art_sim.platform.sqlite import OperationalStoreError
 
 _SCOPE = "SELECT set_config('app.scope','tenant',true), set_config('app.organization_id',$1,true)"
@@ -41,24 +42,30 @@ class PostgresUsageLedger:
                     "VALUES ($1, $2, $3, $4, $5) ON CONFLICT (organization_id, event_id) DO NOTHING RETURNING 1",
                     event.organization_id, event.event_id, event.metric.value, event.quantity, event.occurred_at,
                 )
-        except asyncpg.PostgresError as exc:
-            raise OperationalStoreError("Usage could not be recorded") from exc
+        except DB_ERRORS as exc:
+            raise DependencyUnavailableError("Usage ledger is unavailable") from exc
         return inserted is not None
 
     async def contains(self, organization_id: str, event_id: str) -> bool:
-        async with self._pool.acquire() as conn, conn.transaction(readonly=True):
-            await conn.execute(_SCOPE, organization_id)
-            return bool(
-                await conn.fetchval(
-                    "SELECT EXISTS (SELECT 1 FROM usage_events WHERE organization_id = $1 AND event_id = $2)",
-                    organization_id, event_id,
+        try:
+            async with self._pool.acquire() as conn, conn.transaction(readonly=True):
+                await conn.execute(_SCOPE, organization_id)
+                return bool(
+                    await conn.fetchval(
+                        "SELECT EXISTS (SELECT 1 FROM usage_events WHERE organization_id = $1 AND event_id = $2)",
+                        organization_id, event_id,
+                    )
                 )
-            )
+        except DB_ERRORS as exc:
+            raise DependencyUnavailableError("Usage ledger is unavailable") from exc
 
     async def total(self, organization_id: str, metric: Metric, start: datetime, end: datetime) -> int:
-        async with self._pool.acquire() as conn, conn.transaction(readonly=True):
-            await conn.execute(_SCOPE, organization_id)
-            return int(await self._sum(conn, organization_id, metric, start, end))
+        try:
+            async with self._pool.acquire() as conn, conn.transaction(readonly=True):
+                await conn.execute(_SCOPE, organization_id)
+                return int(await self._sum(conn, organization_id, metric, start, end))
+        except DB_ERRORS as exc:
+            raise DependencyUnavailableError("Usage ledger is unavailable") from exc
 
     async def record_within(
         self, event: UsageEvent, *, limit: int | None, start: datetime, end: datetime
@@ -87,8 +94,8 @@ class PostgresUsageLedger:
                     event.organization_id, event.event_id, event.metric.value, event.quantity, event.occurred_at,
                 )
                 return RecordOutcome.RECORDED
-        except asyncpg.PostgresError as exc:
-            raise OperationalStoreError("Usage could not be recorded") from exc
+        except DB_ERRORS as exc:
+            raise DependencyUnavailableError("Usage ledger is unavailable") from exc
 
     async def health_check(self) -> None:
         """Fail closed unless the pool carries the coordinator scope and the table exists."""

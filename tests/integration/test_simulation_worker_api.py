@@ -165,7 +165,10 @@ async def test_api_accepts_bounded_idempotent_batches_of_five_and_ten(
     )
     assert replay.status_code == 202
     assert {item["run_id"] for item in replay.json()["items"]} <= created_ids
-    assert len(dispatcher.submitted) == 15
+    # The manual dispatcher never runs anything, so the 10 replayed runs are still CREATED and are
+    # re-dispatched (a lost first dispatch must not strand a run); no new run is created.
+    assert len(dispatcher.submitted) == 25
+    assert len(await store.list_runs(limit=30)) == 15
     assert len(await store.list_runs(limit=20)) == 15
     too_large = client.post(
         "/api/v1/simulations/batch",
