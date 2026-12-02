@@ -6,6 +6,7 @@ import time
 from itertools import permutations
 
 import pytest
+from test_exposure import NET, _asset, _gateway_scenario, _graph
 
 from art_sim.domain.models import AssetType
 from art_sim.exposure import ChokePointEngine, analyse_exposure, enumerate_routes
@@ -14,7 +15,6 @@ from art_sim.exposure import choke_points as choke_points_module
 from art_sim.exposure.serialize import exposure_dict
 from art_sim.inventory import InMemoryInventoryStore, InventoryService
 from art_sim.inventory import service as service_module
-from tests.unit.test_exposure import NET, _asset, _gateway_scenario, _graph
 
 
 def _dense_unreachable(n: int = 12):  # type: ignore[no-untyped-def]

@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Round 3 (2026-12-02)
+- **Console**: navigating between runs remounts the detail page, so a late response for run A can no longer be shown
+  (or approved) under run B; the run list ignores stale responses and fetches once per page change; a retried
+  create reuses its `Idempotency-Key` (no duplicate batches); invalid timestamps render as "—" and an error boundary
+  keeps one bad value from blanking the app; WCAG AA contrast, `role="group"` graph, non-colour crown-jewel marker.
+- **API**: request bodies are capped at 64 KB while streaming (chunked bodies used to bypass the `Content-Length`
+  check; Caddy enforces the same cap); every rate-limit key includes the organization; compliance evidence is read
+  from `ART_COMPLIANCE_EVIDENCE_ROOT` and the report is unavailable (not "all missing") without it, and a missing
+  test result is a gap instead of evidence.
+- **Exposure**: route enumeration has a step budget, betweenness/communities/ranking are skipped above explicit
+  work thresholds and reported as `skipped`, and the tenant analysis has a 20 s deadline, so a dense inventory can
+  no longer exhaust the thread pool. Small graphs are unchanged.
+- **Retention**: runs are purged only once their results/checkpoints are also out of their windows; a failure
+  mid-purge is audited as `failed` with what was deleted; `--execute` refuses to run without an audit sink, and the
+  Helm CronJob now has one.
+- **Audit chain**: a bare (unchained) line after the chain began, or a log with no chained event, fails
+  verification (`--allow-legacy` for genuinely pre-chain files).
+- **Data**: migration `0008` adds the `audit_events(run_id, sequence)`, `api_idempotency(run_id)` and
+  `inventory_relationships(organization_id, target_asset_id)` indexes (`CONCURRENTLY`); the app role can no longer
+  write `alembic_version`; the DR drill compares per-table content checksums and the recovered schema head.
+- **Helm**: Job/CronJob pods no longer match the API selector (they skewed the PDB and HPA) and have their own
+  egress-only NetworkPolicy.
+- **Correctness**: billing periods are computed on the anchor's calendar (non-UTC anchors were off by a period near
+  month ends; a 31st anchor no longer crashes in February); empty/below-floor KEV or EPSS downloads are rejected
+  instead of replacing good data; FinOps cost splits use largest remainder (never negative).
+
 ### Security
 - **Atomic simulation quota**: new runs are admitted through the durable ledger (`consume` with a deterministic
   per-item event id) before anything is created, so concurrent requests at limit-1 admit exactly one; an
