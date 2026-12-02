@@ -28,8 +28,10 @@ class RemediationVerifier:
         self, graph: SimulatedAttackGraph, source_asset_id: UUID, remediation: NormalizedRemediation
     ) -> VerificationResult:
         """Remove the proposed relation in-memory and recompute path, risk, and blast radius."""
+        # A simple path has at most len(assets)-1 edges; the default 8-hop bound would hide a longer bypass.
+        max_hops = min(32, max(1, len(graph.assets) - 1))
         try:
-            before_path = graph.find_shortest_path_to_crown_jewel(source_asset_id)
+            before_path = graph.find_shortest_path_to_crown_jewel(source_asset_id, max_hops=max_hops)
         except TopologyNotFoundError as error:
             raise VerificationError("Cannot verify a remediation when no baseline path exists") from error
         before_risk = self._risk_scorer.assess(before_path, graph.assets)
@@ -42,8 +44,20 @@ class RemediationVerifier:
         simulated_after = graph.without_relationship(relation)
         after_blast = self._blast_calculator.calculate(simulated_after, source_asset_id)
         try:
-            after_path = simulated_after.find_shortest_path_to_crown_jewel(source_asset_id)
+            after_path = simulated_after.find_shortest_path_to_crown_jewel(source_asset_id, max_hops=max_hops)
         except TopologyNotFoundError:
+            if simulated_after.reaches_crown_jewel(source_asset_id):
+                # Only a route longer than the 32-hop path model remains: never VERIFIED, risk unchanged.
+                return VerificationResult(
+                    status=VerificationStatus.FAILED,
+                    paths_removed=0,
+                    remaining_paths=1,
+                    risk_before=before_risk.score,
+                    risk_after=before_risk.score,
+                    risk_reduction=0.0,
+                    blast_radius_before=before_blast,
+                    blast_radius_after=after_blast,
+                )
             return VerificationResult(
                 status=VerificationStatus.VERIFIED,
                 paths_removed=1,

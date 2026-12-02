@@ -179,9 +179,17 @@ class ChokePointEngine:
                 f"Route enumeration hit the bound of {self._max_routes}; reductions are lower bounds."
             )
         if not routes:
-            notes.append("No entry point reaches a protected target within the hop bound.")
+            unknown = enumeration.exposure_unknown
+            notes.append(
+                "Exposure is unknown: the route search budget was exhausted before any route was found; "
+                "this does not mean no entry point reaches a protected target."
+                if unknown
+                else "No entry point reaches a protected target within the hop bound."
+            )
             empty = minimum_cut(graph)
-            return ChokePointReport(0, enumeration.truncated, 0.0, (), (), empty, (), tuple(notes))
+            return ChokePointReport(
+                0, enumeration.truncated, 0.0, (), (), empty, (), tuple(notes), ("routes",) if unknown else ()
+            )
 
         skipped: list[str] = []
         between: dict[UUID, float] = {}
@@ -431,15 +439,20 @@ def simulate_mitigation(
     }
 
 
-def route_mass_share(graph: ExposureGraph, *, max_hops: int = 8, max_routes: int = 5_000) -> tuple[dict[UUID, float], bool]:
+def route_mass_share(
+    graph: ExposureGraph, *, max_hops: int = 8, max_routes: int = 5_000
+) -> tuple[dict[UUID, float] | None, bool]:
     """Share (0-1) of total attack-route mass that traverses each asset, and whether it is a lower bound.
 
     Uses the same routes and mass as :class:`ChokePointEngine` (``ease_index * target value``), so a
     value here means exactly "this fraction of the weighted attack surface passes through this
     asset". Entry points are excluded (an attacker starts there); intermediates and targets count.
     The flag is ``True`` when route enumeration hit its bound, so every share is then a lower bound.
+    The shares are ``None`` (unavailable, not zero) when the step budget ran out before any route was found.
     """
     enumeration = enumerate_routes(graph, max_hops=max_hops, max_routes=max_routes)
+    if enumeration.exposure_unknown:
+        return None, True
     masses = [route.ease_index * graph.target_value(route.target) for route in enumeration.routes]
     total = sum(masses)
     if total <= 0:

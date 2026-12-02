@@ -285,6 +285,9 @@ class PostgresOperationalStore:
         if not 8 <= len(idempotency_key) <= 128 or not idempotency_key.replace("-", "").replace("_", "").isalnum():
             raise ValueError("Idempotency key is invalid")
         async with self._pool.acquire() as conn, conn.transaction():
+            # Serialize concurrent requests with the same key: the loser blocks here until the winner
+            # commits, then replays its run instead of racing the INSERT (FOR UPDATE locks no absent row).
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"idempotency:{idempotency_key}")
             existing = await conn.fetchrow(
                 "SELECT run_id,scenario_id FROM api_idempotency WHERE idempotency_key=$1 FOR UPDATE", idempotency_key
             )
@@ -432,7 +435,9 @@ class PostgresOperationalStore:
             if lease is not None and lease["lease_expires_at"] > now:
                 return None
             attempt = int(lease["attempt"]) + 1 if lease is not None else 1
-            if expected_attempt is not None and expected_attempt != attempt:
+            # Refuse only jobs ahead of the durable counter: after a worker dies the broker
+            # redelivers the same attempt-N job while the next attempt is N+1 (lease recovery).
+            if expected_attempt is not None and expected_attempt > attempt:
                 return None
             fencing_token = int(lease["fencing_token"]) + 1 if lease is not None else 1
             original_status = run.status

@@ -27,6 +27,7 @@ from art_sim.inventory.models import (
     InventoryIntegrityError,
     InventoryLimitError,
     InventorySnapshot,
+    PlanAssetLimitError,
 )
 from art_sim.inventory.store import (
     MAX_ASSETS_PER_ORGANIZATION,
@@ -48,16 +49,22 @@ class PostgresInventoryStore:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
 
-    async def merge(self, organization_id: str, bundle: InventoryBundle) -> ImportReceipt:
+    async def merge(
+        self, organization_id: str, bundle: InventoryBundle, max_assets: int | None = None
+    ) -> ImportReceipt:
         try:
             async with self._pool.acquire() as conn, conn.transaction():
                 await conn.execute(_SCOPE, organization_id)
+                # Serialises concurrent imports of one organization so the cap checks below are exact.
+                await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('inventory:' || $1::text, 0))", organization_id)
                 added_assets = await self._upsert_assets(conn, organization_id, bundle.assets)
                 added_rels = await self._upsert_relationships(conn, organization_id, bundle.relationships)
                 added_findings = await self._upsert_findings(conn, organization_id, bundle.findings)
                 assets = int(await conn.fetchval("SELECT count(*) FROM inventory_assets"))
                 rels = int(await conn.fetchval("SELECT count(*) FROM inventory_relationships"))
                 findings = int(await conn.fetchval("SELECT count(*) FROM inventory_findings"))
+                if max_assets is not None and assets > max_assets:
+                    raise PlanAssetLimitError(assets)
                 if (
                     assets > MAX_ASSETS_PER_ORGANIZATION
                     or rels > MAX_RELATIONSHIPS_PER_ORGANIZATION

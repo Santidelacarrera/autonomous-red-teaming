@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from art_sim.domain.exceptions import (
     ApprovalRequiredError,
+    DependencyUnavailableError,
     GraphEngineError,
     TopologyNotFoundError,
     WorkerStateError,
@@ -219,6 +220,9 @@ class SimulationWorker:
                 raise
             await self._metric("simulations_succeeded_total", 1.0, tracer)
             return WorkerRunResult.SUCCEEDED
+        except DependencyUnavailableError:
+            # Store/broker outage: leave the run RUNNING so the lease expires and the job is reclaimed.
+            raise
         except TopologyNotFoundError:
             return await self._fail(claim, tracer, "SHADOW_TOPOLOGY_NOT_FOUND")
         except ApprovalRequiredError:
@@ -264,6 +268,8 @@ class SimulationWorker:
                 self._owner_id,
                 claim.fencing_token,
             )
+        except DependencyUnavailableError:
+            raise
         except GraphEngineError:
             return WorkerRunResult.NOT_CLAIMED
         await self._metric("simulations_cancelled_total", 1.0, tracer)
@@ -282,6 +288,8 @@ class SimulationWorker:
                 claim.fencing_token,
                 error_code,
             )
+        except DependencyUnavailableError:
+            raise
         except GraphEngineError:
             return WorkerRunResult.NOT_CLAIMED
         if failed.status is SimulationRunStatus.CANCELLED:

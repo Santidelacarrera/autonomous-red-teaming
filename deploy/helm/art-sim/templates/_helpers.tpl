@@ -41,6 +41,22 @@ app.kubernetes.io/part-of: {{ include "art-sim.name" . }}
 {{- end -}}
 {{- end -}}
 
+{{/*
+Image reference. A digest wins over a tag (immutable, what the release gate attests). There is no
+default tag: CI publishes ghcr.io/<owner>/autonomous-red-teaming:<commit sha> only, so a guessed
+tag would reference an image that does not exist.
+*/}}
 {{- define "art-sim.image" -}}
-{{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) -}}
+{{- if .Values.image.digest -}}
+{{- printf "%s@%s" .Values.image.repository .Values.image.digest -}}
+{{- else -}}
+{{- printf "%s:%s" .Values.image.repository (required "image.tag (the CI-published commit SHA) or image.digest (sha256:...) is required: the chart has no default image tag" .Values.image.tag) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Worker pods: their own name label so they never match the API selector (Service, PDB, HPA). */}}
+{{- define "art-sim.workerSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "art-sim.name" . }}-worker
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: worker
 {{- end -}}

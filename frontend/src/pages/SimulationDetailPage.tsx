@@ -39,6 +39,7 @@ interface SimulationDetailProps {
   readonly canApprove: boolean;
   readonly canCancel?: boolean;
   readonly canReadAudit?: boolean;
+  readonly canReadRisk?: boolean;
   readonly onBack: () => void;
 }
 
@@ -48,6 +49,7 @@ export function SimulationDetailPage({
   canApprove,
   canCancel = false,
   canReadAudit = false,
+  canReadRisk = true,
   onBack,
 }: SimulationDetailProps) {
   const [run, setRun] = useState<SimulationRun | null>(null);
@@ -66,7 +68,7 @@ export function SimulationDetailPage({
     try {
       const runValue = await api.get(runId);
       if (isActive()) setRun(runValue);
-      const riskValue = isSuccessfulSimulation(runValue.status) ? await api.risk(runId) : null;
+      const riskValue = canReadRisk && isSuccessfulSimulation(runValue.status) ? await api.risk(runId) : null;
       if (isActive()) setRisk(riskValue);
       const eventItems = canReadAudit ? (await api.events(runId)).items : null;
       if (isActive()) {
@@ -78,7 +80,7 @@ export function SimulationDetailPage({
       if (isActive()) setError(reason);
       throw reason;
     }
-  }, [api, canReadAudit, runId]);
+  }, [api, canReadAudit, canReadRisk, runId]);
 
   useEffect(() => {
     let active = true;
@@ -129,11 +131,13 @@ export function SimulationDetailPage({
   }
   if (!run) return <LoadingState />;
 
+  // Without risk:read the Risk tab would only ever show an empty card.
+  const visibleTabs = canReadRisk ? tabs : tabs.filter((item) => item.key !== "risk");
   const onTabKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
     if (step === 0) return;
     event.preventDefault();
-    const next = tabs[(index + step + tabs.length) % tabs.length].key;
+    const next = visibleTabs[(index + step + visibleTabs.length) % visibleTabs.length].key;
     setTab(next);
     document.getElementById(`tab-${next}`)?.focus();
   };
@@ -156,7 +160,7 @@ export function SimulationDetailPage({
     {error ? <ErrorState error={error} /> : null}
     {actionError ? <ErrorState error={actionError} /> : null}
     <div className="tabs" role="tablist" aria-label="Simulation detail">
-      {tabs.map((item, index) => <button key={item.key} id={`tab-${item.key}`} className={tab === item.key ? "tab active" : "tab"} onClick={() => setTab(item.key)} onKeyDown={(event) => onTabKey(event, index)} role="tab" aria-selected={tab === item.key} aria-controls="detail-tabpanel" tabIndex={tab === item.key ? 0 : -1}>{item.label}</button>)}
+      {visibleTabs.map((item, index) => <button key={item.key} id={`tab-${item.key}`} className={tab === item.key ? "tab active" : "tab"} onClick={() => setTab(item.key)} onKeyDown={(event) => onTabKey(event, index)} role="tab" aria-selected={tab === item.key} aria-controls="detail-tabpanel" tabIndex={tab === item.key ? 0 : -1}>{item.label}</button>)}
     </div>
     <div id="detail-tabpanel" role="tabpanel" aria-labelledby={`tab-${tab}`}><Panel>
       {tab === "overview"
@@ -245,7 +249,10 @@ function Approval({
     setSubmitting(true);
     try { await onDecision(decision, reason.trim()); } finally { setSubmitting(false); }
   };
-  const decisionReady = !submitting && review?.automated_preapproval.status === "recommended_for_human_approval" && reason.trim().length >= 10;
+  const reasonOk = !submitting && reason.trim().length >= 10;
+  // The backend only gates approval on the pre-approval/review; rejecting stays possible when it is blocked or the review is not ready.
+  const approveReady = reasonOk && review?.automated_preapproval.status === "recommended_for_human_approval";
+  const rejectReady = reasonOk;
   return <div className="approval">
     <span className="proposal-label">SIMULATED REMEDIATION · HUMAN REVIEW GATE</span>
     <h3>{run.approval_status}</h3>
@@ -275,8 +282,8 @@ function Approval({
           <textarea value={reason} minLength={10} maxLength={512} onChange={(event) => setReason(event.target.value)} placeholder="Explain why this countermeasure should be approved or rejected." />
         </label>
         <div className="decision-actions">
-          <button className="primary-button" disabled={!decisionReady} onClick={() => void submit("approved")}>Approve simulated workflow</button>
-          <button className="danger-button" disabled={!decisionReady} onClick={() => void submit("rejected")}>Reject proposal</button>
+          <button className="primary-button" disabled={!approveReady} onClick={() => void submit("approved")}>Approve simulated workflow</button>
+          <button className="danger-button" disabled={!rejectReady} onClick={() => void submit("rejected")}>Reject proposal</button>
         </div>
       </>
       : <p className="permission-note">{pending ? "Your verified identity cannot approve this workflow." : "No pending approval is available for this run."}</p>}

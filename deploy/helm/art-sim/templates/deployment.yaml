@@ -69,6 +69,9 @@ spec:
             - name: ART_INTEL_DIR
               value: /app/var/intel
             {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /health

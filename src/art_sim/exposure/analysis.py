@@ -88,7 +88,8 @@ def analyse_exposure(graph: ExposureGraph, *, max_hops: int = 8) -> ExposureAnal
         weighted[target] = best_weighted
         critical[target] = _critical_path(graph, best_weighted)
 
-    routes = enumerate_routes(graph, max_hops=max_hops).routes
+    enumeration = enumerate_routes(graph, max_hops=max_hops)
+    routes = enumeration.routes
     participation: dict[UUID, int] = {}
     for route in routes:
         for node in route.nodes[1:-1]:
@@ -127,7 +128,10 @@ def analyse_exposure(graph: ExposureGraph, *, max_hops: int = 8) -> ExposureAnal
         dangerous_trusts=dangerous,
         min_cut_value=cut.value,
         unreachable_targets=tuple(unreachable),
-        skipped=() if full else ("betweenness", "closeness", "communities", "dangerous_trusts", "single_points_of_failure"),
+        skipped=(
+            *(() if full else ("betweenness", "closeness", "communities", "dangerous_trusts", "single_points_of_failure")),
+            *(("routes",) if enumeration.exposure_unknown else ()),
+        ),
     )
 
 

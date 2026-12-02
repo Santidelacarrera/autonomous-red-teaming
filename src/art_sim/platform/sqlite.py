@@ -603,7 +603,8 @@ class SqliteOperationalStore:
                 connection.rollback()
                 return None
             attempt = int(lease["attempt"]) + 1 if lease is not None else 1
-            if expected_attempt is not None and expected_attempt != attempt:
+            # Refuse only jobs ahead of the durable counter; a redelivered attempt-N job recovers an expired lease.
+            if expected_attempt is not None and expected_attempt > attempt:
                 connection.rollback()
                 return None
             fencing_token = int(lease["fencing_token"]) + 1 if lease is not None else 1

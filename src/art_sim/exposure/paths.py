@@ -50,6 +50,11 @@ class RouteEnumeration:
     truncated: bool
     steps_exhausted: bool = False  # truncated by the step budget (a subset of ``truncated``)
 
+    @property
+    def exposure_unknown(self) -> bool:
+        """The step budget ran out before any route was found: "no routes" would be a false negative."""
+        return self.steps_exhausted and not self.routes
+
 
 def enumerate_routes(
     graph: ExposureGraph, *, max_hops: int = 8, max_routes: int = 5_000, max_steps: int = MAX_ROUTE_STEPS

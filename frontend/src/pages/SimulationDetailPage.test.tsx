@@ -207,6 +207,48 @@ describe("SimulationDetailPage durable lifecycle", () => {
     await act(async () => { finish(run("resuming", { approval_status: "approved" })); await Promise.resolve(); });
   });
 
+  it("keeps Reject available when the pre-approval is blocked but disables Approve", async () => {
+    const api = apiFor(run("waiting_approval", { review_ready: true }));
+    const review = await api.review();
+    api.review.mockResolvedValue({ ...review, automated_preapproval: { ...review.automated_preapproval, status: "blocked" } });
+    render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove onBack={vi.fn()} />);
+    await screen.findByText(baseRun.run_id);
+    fireEvent.click(screen.getByRole("tab", { name: "Approval" }));
+    await screen.findByText("Review-only IAM countermeasure.");
+    fireEvent.change(screen.getByRole("textbox", { name: "Cybersecurity review rationale" }), { target: { value: "  Blocked by automated controls.  " } });
+    expect(screen.getByRole("button", { name: "Approve simulated workflow" })).toBeDisabled();
+    const reject = screen.getByRole("button", { name: "Reject proposal" });
+    expect(reject).toBeEnabled();
+    fireEvent.click(reject);
+    await waitFor(() => expect(api.decide).toHaveBeenCalledWith(baseRun.run_id, "rejected", "Blocked by automated controls."));
+  });
+
+  it("allows Reject (trimmed reason of 10+ chars) when the review is not ready, never Approve", async () => {
+    const api = apiFor(run("waiting_approval", { review_ready: false }));
+    render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove onBack={vi.fn()} />);
+    await screen.findByText(baseRun.run_id);
+    fireEvent.click(screen.getByRole("tab", { name: "Approval" }));
+    const box = screen.getByRole("textbox", { name: "Cybersecurity review rationale" });
+    fireEvent.change(box, { target: { value: "  too short  " } });
+    expect(screen.getByRole("button", { name: "Reject proposal" })).toBeDisabled();
+    fireEvent.change(box, { target: { value: "Review is not ready, rejecting." } });
+    expect(screen.getByRole("button", { name: "Reject proposal" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Approve simulated workflow" })).toBeDisabled();
+    expect(api.review).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Reject proposal" }));
+    await waitFor(() => expect(api.decide).toHaveBeenCalledWith(baseRun.run_id, "rejected", "Review is not ready, rejecting."));
+  });
+
+  it("does not call api.risk or show an error without risk:read, and still loads audit events", async () => {
+    const api = apiFor(run("succeeded", { verification_status: "verified" }));
+    render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove canReadAudit canReadRisk={false} onBack={vi.fn()} />);
+    await screen.findByText(baseRun.run_id);
+    await waitFor(() => expect(api.events).toHaveBeenCalled());
+    expect(api.risk).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Risk" })).toBeNull();
+  });
+
   it("refetches the result panel when the run changes status", async () => {
     vi.useFakeTimers();
     const api = apiFor(run("running"));

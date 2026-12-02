@@ -8,11 +8,19 @@ art-sim is deployed in PRODUCTION mode. It fails closed and will report NOT READ
   - OTLP collector ({{ .Values.config.ART_OTLP_ENDPOINT }})
   - Durable audit sink and mounted secrets at {{ .Values.secrets.mountPath }}
 
+Image: {{ include "art-sim.image" . }}
+{{- if .Values.worker.enabled }}
+Worker: {{ .Values.worker.replicas }} replica(s) consume the broker queue; without one an approved run never executes.
+{{- end }}
+
 Create the mounted secret first, e.g.:
 
   kubectl create secret generic {{ .Values.secrets.mountedSecretName }} \
     --from-literal={{ .Values.secrets.approvalSecretName }}="$(openssl rand -hex 32)" \
-    --from-literal={{ .Values.secrets.databaseDsnSecretName }}="postgresql://..." \
+    --from-literal={{ .Values.secrets.databaseDsnSecretName }}="postgresql://<unprivileged app role>..." \
+{{- if .Values.migrations.enabled }}
+    --from-literal={{ .Values.secrets.databaseMigrationDsnSecretName }}="postgresql://<schema owner>..." \
+{{- end }}
     --from-literal={{ .Values.secrets.brokerCredentialSecretName }}="rediss://..."
 
 Check readiness:

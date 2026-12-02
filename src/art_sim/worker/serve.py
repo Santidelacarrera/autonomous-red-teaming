@@ -1,0 +1,242 @@
+"""Production worker entrypoint: consume the Redis stream and execute approved simulation jobs.
+
+Built from the same environment variables and secret provider as the API
+(``art_sim.api.compose``). Run with:
+
+    python -m art_sim.worker.serve
+
+Settlement contract per delivery: terminal / NOT_CLAIMED / INVALID_JOB results are acknowledged;
+any failure (dependency outage, transient adapter error, unexpected exception) leaves the message
+pending (``retry_later``) until the consumer's max delivery attempts, then dead-letters it. The
+operational store (leases + fencing) stays the correctness authority; this loop only activates it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import os
+import signal
+import socket
+from collections.abc import Awaitable
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+from art_sim.worker.ports import BrokerJobConsumer, BrokerJobDelivery
+from art_sim.worker.worker import WorkerRunResult
+
+_LOGGER = logging.getLogger(__name__)
+
+_RECEIVE_TIMEOUT_SECONDS = 5.0
+_RECEIVE_ERROR_BACKOFF_SECONDS = 1.0
+# Where LangGraph checkpoints live. shortcut: node-local SQLite (mount a volume); no server-backed
+# saver exists yet, so a run resumed on another node restarts from the deterministic beginning.
+_DEFAULT_CHECKPOINT_DB = "/app/var/worker/checkpoints.sqlite3"
+
+
+class _Runner(Protocol):
+    """Structural type of the worker the loop drives (lets tests inject a fake)."""
+
+    async def run_serialized(self, payload: bytes | str) -> WorkerRunResult: ...
+
+
+@dataclass(frozen=True)
+class LoopSettings:
+    """Delivery policy for :func:`consume_loop`."""
+
+    max_delivery_attempts: int
+    extend_visibility_every_seconds: float
+    visibility_timeout_seconds: int
+    shutdown_grace_seconds: float
+    receive_timeout_seconds: float = _RECEIVE_TIMEOUT_SECONDS
+
+
+async def consume_loop(
+    consumer: BrokerJobConsumer,
+    worker: _Runner,
+    stop: asyncio.Event,
+    settings: LoopSettings,
+) -> None:
+    """Receive and execute jobs one at a time until ``stop`` is set.
+
+    shortcut: concurrency is 1 (one job in flight per process); scale by adding replicas, not threads.
+    """
+    while not stop.is_set():
+        try:
+            delivery = await consumer.receive(timeout_seconds=settings.receive_timeout_seconds)
+        except Exception:
+            _LOGGER.exception("Broker receive failed")
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), _RECEIVE_ERROR_BACKOFF_SECONDS)
+            continue
+        if delivery is None:
+            continue
+        job = asyncio.create_task(_handle(delivery, worker, settings), name="simulation-job")
+        stopper = asyncio.create_task(stop.wait())
+        await asyncio.wait({job, stopper}, return_when=asyncio.FIRST_COMPLETED)
+        stopper.cancel()
+        if not job.done():
+            # Shutdown requested mid-job: finish within the grace period, else leave the message
+            # unsettled; the lease expires and Redis redelivers it to another worker.
+            _, pending = await asyncio.wait({job}, timeout=settings.shutdown_grace_seconds)
+            if pending:
+                job.cancel()
+                await asyncio.gather(job, return_exceptions=True)
+                _LOGGER.warning("Shutdown grace elapsed; in-flight job left for redelivery")
+                return
+        await asyncio.gather(job, return_exceptions=True)
+
+
+async def _handle(item: BrokerJobDelivery, worker: _Runner, settings: LoopSettings) -> None:
+    extender = asyncio.create_task(_extend_visibility(item, settings))
+    try:
+        result = await worker.run_serialized(item.payload)
+    except Exception as error:  # noqa: BLE001 - dependency outage, transient error or bug: never lose the job
+        _LOGGER.warning("Job failed (%s) on delivery %s", type(error).__name__, item.delivery_attempt)
+        if item.delivery_attempt >= settings.max_delivery_attempts:
+            await _settle(item.dead_letter("MAX_DELIVERY_ATTEMPTS"))
+        else:
+            await _settle(item.retry_later())
+    else:
+        _LOGGER.info("Job settled: %s", result.value)
+        await _settle(item.acknowledge())
+    finally:
+        extender.cancel()
+        await asyncio.gather(extender, return_exceptions=True)
+
+
+async def _settle(operation: Awaitable[None]) -> None:
+    """A settlement failure leaves the message pending; redelivering a settled run is NOT_CLAIMED."""
+    try:
+        await operation
+    except Exception:
+        _LOGGER.exception("Could not settle broker delivery")
+
+
+async def _extend_visibility(delivery: BrokerJobDelivery, settings: LoopSettings) -> None:
+    """Keep the message invisible to other consumers while the job (and its lease heartbeat) runs."""
+    while True:
+        await asyncio.sleep(settings.extend_visibility_every_seconds)
+        with contextlib.suppress(Exception):
+            await delivery.extend_visibility(settings.visibility_timeout_seconds)
+
+
+async def _serve() -> None:
+    # Imported here so the consume loop (and its tests) does not pull in the whole API composition.
+    from art_sim.adapters.otlp_telemetry import OtlpTelemetrySink
+    from art_sim.adapters.postgres_store import PostgresOperationalStore, create_coordinator_pool
+    from art_sim.adapters.redis_streams_broker import RedisStreamsJobConsumer, RedisStreamsSettings
+    from art_sim.adapters.secret_provider_factory import secret_provider_from_environment
+    from art_sim.api.compose import (
+        DEFAULT_PRODUCTION_APPROVAL_TTL_SECONDS,
+        _require_honoured_providers,
+        _required_env,
+    )
+    from art_sim.api.services import ScenarioCatalog
+    from art_sim.platform.checkpoint import sqlite_langgraph_checkpointer
+    from art_sim.platform.config import (
+        OperationalSettings,
+        RuntimeEnvironment,
+        approval_ttl_from_environment,
+    )
+    from art_sim.platform.production_config import ProductionDependencySettings
+    from art_sim.worker.fixtures import shadow_scenario_catalog
+    from art_sim.worker.shadow import InMemoryScenarioRepository
+    from art_sim.worker.worker import SimulationWorker, WorkerSettings
+    from art_sim.worker.workflow import DurableSimulationWorkflow
+
+    dependency_settings = ProductionDependencySettings.from_environment()
+    _require_honoured_providers(dependency_settings)
+    operational_settings = OperationalSettings(
+        environment=RuntimeEnvironment.PRODUCTION,
+        approval_secret_name=dependency_settings.secrets.approval_hmac_secret_name,
+    )
+    broker = dependency_settings.broker
+    secret_provider = secret_provider_from_environment(dependency_settings.secrets.provider.value)
+
+    async with AsyncExitStack() as stack:
+        stack.push_async_callback(secret_provider.close)
+        database_dsn = (
+            await secret_provider.get_secret(dependency_settings.secrets.database_secret_name)
+        ).get_secret_value()
+        broker_url = (
+            await secret_provider.get_secret(dependency_settings.secrets.broker_secret_name)
+        ).get_secret_value()
+        approval_secret = await operational_settings.approval_secret_async(secret_provider)
+
+        pool = await create_coordinator_pool(
+            database_dsn,
+            min_size=dependency_settings.database.pool_min_size,
+            max_size=dependency_settings.database.pool_max_size,
+        )
+        store = PostgresOperationalStore(
+            pool, approval_ttl=approval_ttl_from_environment(DEFAULT_PRODUCTION_APPROVAL_TTL_SECONDS)
+        )
+        stack.push_async_callback(store.close)
+        await store.initialize()
+
+        identity = f"{socket.gethostname()}-{os.getpid()}"[:80]
+        consumer = RedisStreamsJobConsumer.from_url(
+            broker_url,
+            identity,
+            RedisStreamsSettings(visibility_timeout_seconds=broker.visibility_timeout_seconds),
+        )
+        stack.push_async_callback(consumer.close)
+        telemetry = OtlpTelemetrySink.from_endpoint(
+            _required_env("ART_OTLP_ENDPOINT"), health_url=os.getenv("ART_OTLP_HEALTH_URL") or None
+        )
+        stack.push_async_callback(telemetry.close)
+
+        scenarios = shadow_scenario_catalog()
+        checkpoint_db = Path(os.getenv("ART_WORKER_CHECKPOINT_DB", _DEFAULT_CHECKPOINT_DB))
+        checkpointer = await stack.enter_async_context(sqlite_langgraph_checkpointer(checkpoint_db))
+        # The lease must expire before Redis may redeliver the message, or a redelivery of a job
+        # whose owner just died would find a live lease, be acknowledged as NOT_CLAIMED and be lost.
+        lease_seconds = min(300, max(1, broker.visibility_timeout_seconds * 2 // 3))
+        worker = SimulationWorker(
+            store,
+            ScenarioCatalog(tuple(item.scenario_id for item in scenarios)),
+            InMemoryScenarioRepository(scenarios),
+            DurableSimulationWorkflow(checkpointer, approval_secret),
+            owner_id=f"worker-{identity}",
+            telemetry=telemetry,
+            settings=WorkerSettings(lease_seconds=lease_seconds),
+        )
+
+        stop = asyncio.Event()
+        _install_signal_handlers(stop)
+        _LOGGER.info("Simulation worker consuming as %s", identity)
+        await consume_loop(
+            consumer,
+            worker,
+            stop,
+            LoopSettings(
+                max_delivery_attempts=broker.max_delivery_attempts,
+                extend_visibility_every_seconds=max(1.0, lease_seconds / 3),
+                visibility_timeout_seconds=broker.visibility_timeout_seconds,
+                shutdown_grace_seconds=broker.shutdown_grace_seconds,
+            ),
+        )
+        _LOGGER.info("Simulation worker stopped")
+
+
+def _install_signal_handlers(stop: asyncio.Event) -> None:
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except NotImplementedError:  # Windows event loops
+            signal.signal(sig, lambda *_: loop.call_soon_threadsafe(stop.set))
+
+
+def main() -> None:
+    """Synchronous console entrypoint used by the container command."""
+    logging.basicConfig(level=os.getenv("ART_LOG_LEVEL", "INFO"))
+    asyncio.run(_serve())
+
+
+if __name__ == "__main__":
+    main()

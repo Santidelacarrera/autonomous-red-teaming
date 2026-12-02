@@ -77,6 +77,14 @@ class InventoryLimitError(InventoryIntegrityError):
     """The import would push the organization's inventory past its size bound."""
 
 
+class PlanAssetLimitError(InventoryLimitError):
+    """The import would push the organization past its PLAN asset cap (``count`` assets would be held)."""
+
+    def __init__(self, count: int) -> None:
+        super().__init__("the import would exceed the plan's asset cap")
+        self.count = count
+
+
 class InventorySnapshot(BaseModel):
     """Everything one organization holds, read in a single consistent view."""
 

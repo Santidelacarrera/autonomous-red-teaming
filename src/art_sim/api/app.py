@@ -125,6 +125,7 @@ class ApiError(BaseModel):
 T = TypeVar("T")
 
 MAX_REQUEST_BODY_BYTES = 65_536
+_REQUEST_ID = re.compile(r"[A-Za-z0-9-]{1,64}")  # ASCII only: str.isalnum() accepts non-ASCII letters
 
 
 class _BodyLimitMiddleware:
@@ -237,7 +238,7 @@ def create_app(
     @app.middleware("http")
     async def request_correlation(request: Request, call_next: RequestResponseEndpoint) -> Response:
         candidate = request.headers.get("X-Request-ID")
-        request_id = candidate if candidate and len(candidate) <= 64 and candidate.replace("-", "").isalnum() else str(uuid4())
+        request_id = candidate if candidate and _REQUEST_ID.fullmatch(candidate) else str(uuid4())
         request.state.request_id = request_id
         content_length = request.headers.get("content-length")
         if content_length is not None and content_length.isdigit() and int(content_length) > max_request_bytes:
@@ -418,14 +419,12 @@ def create_app(
             security.trusted_proxy_hops,
         )
         network_key = sha256(host.encode("utf-8")).hexdigest()[:24]
-        await limit(
-            request,
-            network_key,
-            RateLimitPolicy("authentication", security.auth_requests_per_minute),
-        )
         try:
             identity = await authenticator.authenticate(authorization)
         except (AuthenticationError, PermissionError) as exc:
+            # The per-address bucket is spent only by failures (brute-force throttle); valid traffic is
+            # bounded by the per-user budget below, so a busy user is not capped under that limit.
+            await limit(request, network_key, RateLimitPolicy("authentication", security.auth_requests_per_minute))
             metrics.increment("authentication_failure_total")
             await emit(request, SecurityEventType.AUTHENTICATION_FAILURE, "failed")
             raise HTTPException(status_code=401, detail="Authentication is required") from exc
@@ -436,6 +435,7 @@ def create_app(
             and identity.token_id is not None
             and await token_revocations.is_revoked(identity.token_id)
         ):
+            await limit(request, network_key, RateLimitPolicy("authentication", security.auth_requests_per_minute))
             metrics.increment("authentication_failure_total")
             await emit(request, SecurityEventType.AUTHENTICATION_FAILURE, "failed", identity)
             raise HTTPException(status_code=401, detail="Authentication is required")
@@ -945,6 +945,10 @@ def create_app(
         except MeshStoreError:
             metrics.increment("mesh_store_error_total")
             return error(request, 503, "MESH_STORE_UNAVAILABLE", "Mesh state could not be read or written; nothing was executed")
+        if event is SecurityEventType.MESH_APPROVED and isinstance(result, Incident) and result.state is IncidentState.AWAITING_APPROVAL:
+            # The orchestrator refused (e.g. wrong artifact hash): nothing was approved, so it is audited as denied.
+            await emit(request, event, "denied", identity)
+            return error(request, 409, "APPROVAL_NOT_ACCEPTED", f"The approval does not apply: {result.refusal or 'see the incident history'}")
         await emit(request, event, "succeeded", identity)
         metrics.increment(f"mesh_{event.value.split('.')[1]}_total")
         for item in result if isinstance(result, list) else [result]:
@@ -1037,8 +1041,6 @@ def create_app(
         )
         if isinstance(out, JSONResponse):
             return out
-        if out.state is IncidentState.AWAITING_APPROVAL:
-            return error(request, 409, "APPROVAL_NOT_ACCEPTED", f"The approval does not apply: {out.refusal or 'see the incident history'}")
         return out.model_dump(mode="json")
 
     @app.post("/api/v1/mesh/incidents/{incident_id}/monitor", tags=["mesh"], response_model=None)

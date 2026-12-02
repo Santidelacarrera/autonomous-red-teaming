@@ -14,6 +14,7 @@ from art_sim.inventory.models import (
     InventoryIntegrityError,
     InventoryLimitError,
     InventorySnapshot,
+    PlanAssetLimitError,
 )
 
 MAX_ASSETS_PER_ORGANIZATION = 20_000
@@ -30,8 +31,14 @@ class InventoryStore(Protocol):
     def durable(self) -> bool:
         """``True`` when the data survives a restart and is shared by every replica."""
 
-    async def merge(self, organization_id: str, bundle: InventoryBundle) -> ImportReceipt:
-        """Atomically upsert a bundle. Raises :class:`InventoryIntegrityError`; nothing is kept then."""
+    async def merge(
+        self, organization_id: str, bundle: InventoryBundle, max_assets: int | None = None
+    ) -> ImportReceipt:
+        """Atomically upsert a bundle. Raises :class:`InventoryIntegrityError`; nothing is kept then.
+
+        ``max_assets`` is the plan's asset cap, enforced on the count inside the write itself
+        (raising :class:`PlanAssetLimitError`) so concurrent imports cannot overshoot it.
+        """
 
     async def snapshot(self, organization_id: str) -> InventorySnapshot:
         """Return the organization's whole inventory."""
@@ -72,7 +79,9 @@ class InMemoryInventoryStore:
         self._rels: dict[str, dict[_RelationshipKey, AssetRelationship]] = {}
         self._findings: dict[str, dict[UUID, InventoryFinding]] = {}
 
-    async def merge(self, organization_id: str, bundle: InventoryBundle) -> ImportReceipt:
+    async def merge(
+        self, organization_id: str, bundle: InventoryBundle, max_assets: int | None = None
+    ) -> ImportReceipt:
         async with self._lock:
             assets = dict(self._assets.get(organization_id, {}))
             rels = dict(self._rels.get(organization_id, {}))
@@ -83,6 +92,8 @@ class InMemoryInventoryStore:
             assets.update({a.asset_id: a for a in bundle.assets})
             rels.update({relationship_key(r): r for r in bundle.relationships})
             findings.update({f.finding_id: f for f in bundle.findings})
+            if max_assets is not None and len(assets) > max_assets:
+                raise PlanAssetLimitError(len(assets))
             if (
                 len(assets) > MAX_ASSETS_PER_ORGANIZATION
                 or len(rels) > MAX_RELATIONSHIPS_PER_ORGANIZATION

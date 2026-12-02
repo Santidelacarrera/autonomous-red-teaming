@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from art_sim.attack.simulated_graph import SimulatedAttackGraph
-from art_sim.billing.models import Metric
+from art_sim.billing.models import Metric, QuotaExceededError
 from art_sim.exposure.analysis import analyse_exposure
 from art_sim.exposure.choke_points import ChokePointEngine, route_mass_share
 from art_sim.exposure.graph import ExposureGraph
@@ -22,7 +22,7 @@ from art_sim.intel.prioritization import (
     prioritize,
 )
 from art_sim.inventory.intel_source import FileIntelSource
-from art_sim.inventory.models import ImportReceipt, InventoryBundle, InventorySnapshot
+from art_sim.inventory.models import ImportReceipt, InventoryBundle, InventorySnapshot, PlanAssetLimitError
 from art_sim.inventory.store import InventoryStore
 
 if TYPE_CHECKING:
@@ -58,12 +58,17 @@ class InventoryService:
 
     async def import_bundle(self, organization_id: str, bundle: InventoryBundle) -> ImportReceipt:
         """Merge a bundle, refusing it first when it would push the organization over its asset cap."""
-        if self._entitlements is not None:
-            current = await self._store.snapshot(organization_id)
-            known = {asset.asset_id for asset in current.assets}
-            prospective = len(known | {asset.asset_id for asset in bundle.assets})
-            self._entitlements.require_asset_count(organization_id, prospective)
-        return await self._store.merge(organization_id, bundle)
+        if self._entitlements is None:
+            return await self._store.merge(organization_id, bundle)
+        current = await self._store.snapshot(organization_id)
+        known = {asset.asset_id for asset in current.assets}
+        prospective = len(known | {asset.asset_id for asset in bundle.assets})
+        cap = self._entitlements.require_asset_count(organization_id, prospective).limit  # fast refusal on a snapshot
+        try:  # the store re-enforces the cap inside its write, so concurrent imports cannot overshoot it
+            return await self._store.merge(organization_id, bundle, max_assets=cap)
+        except PlanAssetLimitError as exc:
+            self._entitlements.require_asset_count(organization_id, exc.count)  # raises the same quota error
+            raise
 
     async def delete_asset(self, organization_id: str, asset_id: UUID) -> bool:
         return await self._store.delete_asset(organization_id, asset_id)
@@ -148,8 +153,16 @@ class InventoryService:
         """
         snap = await self._store.snapshot(organization_id)
         digest = _digest(snap)
+        event_id = ""
         if self._entitlements is not None:
             self._entitlements.require_feature(organization_id, "choke_points")
+            # Entitlement first: an over-quota organization must not spend CPU on an analysis it cannot be charged for.
+            decision = await self._entitlements.check(organization_id, Metric.EXPOSURE_ANALYSIS)
+            period = decision.period_start.date().isoformat() if decision.period_start else "none"
+            event_id = f"inventory-exposure:{period}:{digest}"  # per billing period: each period meters once
+            # A replay of an already-charged analysis stays free even when the quota is now exhausted.
+            if not decision.allowed and not await self._entitlements._ledger.contains(organization_id, event_id):
+                raise QuotaExceededError(decision)
         try:
             result = await asyncio.wait_for(asyncio.to_thread(self._analyse, snap, digest), ANALYSIS_TIMEOUT_SECONDS)
         except TimeoutError:
@@ -159,7 +172,7 @@ class InventoryService:
                 "data_source": DATA_SOURCE,
             }
         if result.get("available") is True and self._entitlements is not None:
-            await self._entitlements.consume(organization_id, Metric.EXPOSURE_ANALYSIS, f"inventory-exposure:{digest}")
+            await self._entitlements.consume(organization_id, Metric.EXPOSURE_ANALYSIS, event_id)
         return result
 
     def _analyse(self, snap: InventorySnapshot, digest: str) -> dict[str, object]:

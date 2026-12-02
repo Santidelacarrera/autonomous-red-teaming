@@ -66,6 +66,7 @@ function CommandCenter() {
   const canApprove = auth.hasPermission("simulation:approve") && auth.hasPermission("simulation:reject");
   const canCancel = auth.hasPermission("simulation:cancel");
   const canReadAudit = auth.hasPermission("audit:read");
+  const canReadRisk = auth.hasPermission("risk:read");
   const canAdmin = auth.hasPermission("security:admin");
   const selectStatus = (nextStatus: SimulationStatus | "") => { statusRef.current = nextStatus; setStatus(nextStatus); void loadRuns(0, nextStatus); };
   let content: React.ReactNode;
@@ -76,7 +77,7 @@ function CommandCenter() {
   else if (route.view === "mesh") content = auth.hasPermission("mesh:read") ? <MeshPage api={api} canOperate={auth.hasPermission("mesh:operate")} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else if (route.view === "security") content = canAdmin ? <SecurityPage api={api} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else if (route.view === "governance") content = auth.hasPermission("compliance:read") || auth.hasPermission("billing:read") ? <GovernancePage api={api} canCompliance={auth.hasPermission("compliance:read")} canBilling={auth.hasPermission("billing:read")} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
-  else content = <SimulationDetailPage key={route.runId} api={api} runId={route.runId ?? ""} canApprove={canApprove} canCancel={canCancel} canReadAudit={canReadAudit} onBack={() => navigate("simulations")} />;
+  else content = <SimulationDetailPage key={route.runId} api={api} runId={route.runId ?? ""} canApprove={canApprove} canCancel={canCancel} canReadAudit={canReadAudit} canReadRisk={canReadRisk} onBack={() => navigate("simulations")} />;
   return <AppShell view={route.view} apiStatus={apiStatus} lastRequestId={lastRequestId} onNavigate={navigate} identity={identity} onLogout={() => void auth.logout()}><ErrorBoundary key={route.view + (route.runId ?? "")}>{content}</ErrorBoundary></AppShell>;
 }
 

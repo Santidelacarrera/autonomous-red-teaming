@@ -4,9 +4,14 @@
 
 replicaCount: 2
 
+# CI (.github/workflows/ci.yml) pushes ghcr.io/<owner>/autonomous-red-teaming:<full commit SHA> and
+# records the digest. There is NO default tag: set image.digest (preferred, immutable; wins over the
+# tag) or image.tag, otherwise the chart refuses to render.
+#   helm upgrade --install art-sim deploy/helm/art-sim --set image.digest=sha256:...
 image:
-  repository: ghcr.io/santidelacarrera/art-sim
-  tag: ""  # defaults to .Chart.appVersion
+  repository: ghcr.io/santidelacarrera/autonomous-red-teaming
+  tag: ""
+  digest: ""
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
@@ -16,6 +21,35 @@ fullnameOverride: ""
 serviceAccount:
   create: true
   name: ""
+  # Extra annotations, e.g. IRSA: eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/art-sim
+  annotations: {}
+
+# Extra container environment, passed verbatim (a list of Kubernetes EnvVar) to the API Deployment, the
+# migration Job, the retention CronJob and the worker Deployment. Use it for values that must come from
+# a Secret, e.g. a Redis URL with AUTH or a Vault token:
+#   extraEnv:
+#     - name: ART_RATE_LIMIT_ENDPOINT
+#       valueFrom: {secretKeyRef: {name: art-sim-redis, key: rate-limit-url}}
+#     - name: VAULT_TOKEN
+#       valueFrom: {secretKeyRef: {name: art-sim-vault, key: token}}
+# Entries are appended after the chart's own variables; do not repeat a name the chart already sets
+# (a name in `config` is overridden by extraEnv, because env wins over envFrom).
+extraEnv: []
+
+# The simulation worker (python -m art_sim.worker.serve) consumes the Redis Streams queue the API
+# publishes to; without it an approved run is accepted but never executes. It reads the same
+# environment and secrets as the API, has no Service and no HTTP probes, and runs under its own
+# NetworkPolicy. See docs/distributed-execution.md.
+worker:
+  enabled: true
+  replicas: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
 
 # The security audit log is a hash-chained JSONL file with ONE writer per file, so each pod writes
 # its own file (named after the pod) under /app/var/audit. It must survive pod restarts: keep this
@@ -52,9 +86,13 @@ config:
   # recorded later is refused with HTTP 410 and the run can only be cancelled.
   ART_APPROVAL_TTL_SECONDS: "86400"
   # Optional: the collector's own health endpoint (otherwise readiness opens a TCP connection).
+  # The API NetworkPolicy allows egress to TCP 13133 for it.
   # ART_OTLP_HEALTH_URL: "http://otel-collector:13133"
   ART_BROKER_PROVIDER: "redis_streams"
   ART_DATABASE_PROVIDER: "postgresql"
+  # The shipped image carries the mounted, aws_secrets_manager (boto3) and hashicorp_vault (hvac)
+  # providers. For the last two set AWS_REGION / VAULT_ADDR here and the credentials via extraEnv
+  # or IRSA (serviceAccount.annotations).
   ART_SECRET_PROVIDER: "mounted"
   ART_AUDIT_PROVIDER: "jsonl_file"
   ART_TELEMETRY_PROVIDER: "otlp"
