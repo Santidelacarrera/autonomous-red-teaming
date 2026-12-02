@@ -60,3 +60,4 @@ main { min-width: 0; }.topbar { min-height: 94px; display: flex; align-items: ce
 .graph-note { margin: 10px 0 0; color: #8ca0ad; font-size: 12px; }
 .graph-detail { margin-top: 12px; padding: 12px 14px; border: 1px solid #284452; border-radius: 8px; color: #bccbd3; font-size: 12px; }
 .graph-detail ul { margin: 8px 0 0; padding-left: 18px; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

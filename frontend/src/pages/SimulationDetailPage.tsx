@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type KeyboardEvent } from "react";
 import type { SimulationApi } from "../api/simulations";
 import type {
   SimulationLifecycleEvent,
@@ -124,6 +124,14 @@ export function SimulationDetailPage({
   }
   if (!run) return <LoadingState />;
 
+  const onTabKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (step === 0) return;
+    event.preventDefault();
+    const next = tabs[(index + step + tabs.length) % tabs.length].key;
+    setTab(next);
+    document.getElementById(`tab-${next}`)?.focus();
+  };
   const cancellable = ["created", "running", "waiting_approval", "resuming"].includes(run.status);
   return <>
     <button className="back-button" onClick={onBack}>← Simulations</button>
@@ -143,9 +151,9 @@ export function SimulationDetailPage({
     {error ? <ErrorState error={error} /> : null}
     {actionError ? <ErrorState error={actionError} /> : null}
     <div className="tabs" role="tablist" aria-label="Simulation detail">
-      {tabs.map((item) => <button key={item.key} className={tab === item.key ? "tab active" : "tab"} onClick={() => setTab(item.key)} role="tab" aria-selected={tab === item.key}>{item.label}</button>)}
+      {tabs.map((item, index) => <button key={item.key} id={`tab-${item.key}`} className={tab === item.key ? "tab active" : "tab"} onClick={() => setTab(item.key)} onKeyDown={(event) => onTabKey(event, index)} role="tab" aria-selected={tab === item.key} aria-controls="detail-tabpanel" tabIndex={tab === item.key ? 0 : -1}>{item.label}</button>)}
     </div>
-    <Panel>
+    <div id="detail-tabpanel" role="tabpanel" aria-labelledby={`tab-${tab}`}><Panel>
       {tab === "overview"
         ? <Overview run={run} events={events} />
         : tab === "risk"
@@ -155,7 +163,7 @@ export function SimulationDetailPage({
           : tab === "approval"
             ? <Approval api={api} run={run} canApprove={canApprove} error={actionError} onDecision={decide} />
             : <ResultPanel api={api} runId={runId} section={tab} />}
-    </Panel>
+    </Panel></div>
   </>;
 }
 

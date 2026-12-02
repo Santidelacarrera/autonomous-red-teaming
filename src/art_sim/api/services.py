@@ -107,8 +107,8 @@ class SimulationService:
         idempotency_key: str,
         request_id: str | None = None,
         organization_id: str = DEFAULT_ORGANIZATION_ID,
-    ) -> tuple[SimulationRun, ...]:
-        """Create a bounded set of independently durable, idempotent simulations."""
+    ) -> tuple[tuple[SimulationRun, bool], ...]:
+        """Create a bounded set of independently durable, idempotent simulations (run, created)."""
         if not 1 <= count <= 10:
             raise ValueError("Batch count must be between 1 and 10")
         if not scenario_ids or len(scenario_ids) > 10:
@@ -117,20 +117,20 @@ class SimulationService:
             raise ValueError("Batch contains a scenario that is not configured")
         if not 8 <= len(idempotency_key) <= 128:
             raise ValueError("Batch idempotency key is invalid")
-        runs: list[SimulationRun] = []
+        runs: list[tuple[SimulationRun, bool]] = []
         for index in range(count):
             scenario_id = scenario_ids[index % len(scenario_ids)]
             item_key = sha256(
                 f"{idempotency_key}:{scenario_id}:{index}".encode()
             ).hexdigest()
-            run, _ = await self.create(
+            created = await self.create(
                 scenario_id,
                 actor,
                 item_key,
                 request_id,
                 organization_id,
             )
-            runs.append(run)
+            runs.append(created)
         return tuple(runs)
 
     def scenarios(self) -> tuple[str, ...]:

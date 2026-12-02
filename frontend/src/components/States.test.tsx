@@ -1,12 +1,20 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 import { ApiClientError } from "../api/client";
 import { ErrorState } from "./States";
 
 describe("ErrorState", () => {
+  afterEach(cleanup);
+
   it("explains a pending result without portraying it as data", () => {
-    render(<ErrorState error={new ApiClientError("pending", 409, "RUN_CONFLICT", "request-1")} />);
-    expect(screen.getByText(/Not available yet/)).toBeInTheDocument();
+    render(<ErrorState error={new ApiClientError("pending", 409, "RESULT_NOT_AVAILABLE", "request-1")} />);
+    expect(screen.getByRole("status")).toHaveTextContent(/Not available yet/);
+  });
+
+  it("does not mistake another 409 for a pending result", () => {
+    render(<ErrorState error={new ApiClientError("conflict", 409, "INCIDENT_STATE", "request-1")} />);
+    expect(screen.queryByText(/Not available yet/)).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(/safe API error/);
   });
 
   it("exposes a safe correlation identifier for API failures", () => {

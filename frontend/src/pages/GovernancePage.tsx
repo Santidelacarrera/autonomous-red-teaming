@@ -25,8 +25,8 @@ function useLoaded<T>(load: () => Promise<T>, deps: readonly unknown[]): Loaded<
 }
 
 function NotConfigured({ what, error }: { readonly what: string; readonly error: unknown }) {
-  // 409 here means the deployment did not compose this capability, not that a worker is pending.
-  if (error instanceof ApiClientError && error.status === 409) return <p className="state pending">{what} is not configured on this deployment.</p>;
+  // RESULT_NOT_AVAILABLE here means the deployment did not compose this capability, not that a worker is pending.
+  if (error instanceof ApiClientError && error.isPendingResult) return <p className="state pending">{what} is not configured on this deployment.</p>;
   return <ErrorState error={error} />;
 }
 
@@ -52,7 +52,7 @@ export function CompliancePanel({ api }: { readonly api: SimulationApi }) {
       link.href = url;
       link.download = "control-evidence-report.pdf";
       link.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 0);
     } catch (reason: unknown) { setDownloadError(reason); } finally { setDownloading(false); }
   };
   return <Panel title="Control evidence" eyebrow="REPOSITORY ARTIFACTS + OPERATOR ATTESTATIONS" className="governance">

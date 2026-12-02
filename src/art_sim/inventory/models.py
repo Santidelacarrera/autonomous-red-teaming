@@ -69,6 +69,10 @@ class InventoryIntegrityError(ValueError):
     """A relationship or finding references an asset that the organization does not hold."""
 
 
+class InventoryLimitError(InventoryIntegrityError):
+    """The import would push the organization's inventory past its size bound."""
+
+
 class InventorySnapshot(BaseModel):
     """Everything one organization holds, read in a single consistent view."""
 

@@ -38,9 +38,16 @@ OpenAPI is available at `/openapi.json`; interactive docs are provided by FastAP
 | GET | `/api/v1/simulations/{run_id}/risk` | `risk:read` | Exposes persisted before/after values only. |
 | GET | analysis/remediation/verification/report paths | corresponding read permission | Reads immutable persisted results; returns `409` until success. |
 | GET | `/api/v1/billing/usage` | `billing:read` (admin) | Plan, period usage/limits and a non-binding invoice preview for the caller's organization ([compliance-and-billing](compliance-and-billing.md)). Unknown price is `null`, never 0. `409` when billing is not composed. |
-| GET | `/api/v1/compliance/report` | `compliance:read` (admin) | Control-evidence report for SOC 2 / ISO 27001 / NIST CSF / CIS (`?framework=`, `?format=json\|markdown`). Evidence availability only, never certification. |
+| GET | `/api/v1/compliance/report` | `compliance:read` (`platform_admin` inside `ART_PLATFORM_ORGANIZATION_ID` only; any other organization gets `403`) | Control-evidence report for SOC 2 / ISO 27001 / NIST CSF / CIS (`?framework=`, `?format=json\|markdown\|pdf`). Evidence availability only, never certification. |
 | GET | `/api/v1/simulations/{run_id}/exposure` | `attack_path:read` | Choke Points, minimum cut, single points of failure over the run's Shadow topology ([ctem-engine](ctem-engine.md)). Labelled `data_source: shadow-scenario-fixture`; unknown mitigation cost/time are `null`. Cross-tenant runs answer `404`. |
 | GET | `/api/v1/security/status` | `security:admin` | Safe posture, counters and redacted recent events. |
+| POST | `/api/v1/simulations/batch` | `simulation:create` | 1-10 isolated runs across selected scenarios; requires `Idempotency-Key`. A replay returns the same runs and is not counted, metered or audited again. |
+| GET | `/api/v1/inventory`, `/inventory/priorities`, `/inventory/graph`, `/inventory/exposure` | `inventory:read` | Tenant inventory, explainable priorities, topology graph and Choke Points over the organization's own imported data ([inventory](inventory.md)). |
+| POST | `/api/v1/inventory/import` | `inventory:write` | Imports assets, relationships and findings. `422 INVENTORY_INTEGRITY` for a dangling reference, `422 INVENTORY_SIZE_LIMIT` when a per-organization bound would be exceeded, `503 INVENTORY_STORE_UNAVAILABLE` when the store write fails (nothing written). |
+| DELETE | `/api/v1/inventory/assets/{id}` | `inventory:write` | Removes one asset; `404 ASSET_NOT_FOUND`, `503 INVENTORY_STORE_UNAVAILABLE`. |
+| GET | `/api/v1/attack/catalog`, `/attack/techniques/{id}` | `simulation:read` | Loaded MITRE ATT&CK release, version and upstream SHA-256 ([attack-catalog](attack-catalog.md)). |
+| GET | `/api/v1/mesh/status`, `/mesh/incidents`, `/mesh/incidents/{id}`, `/mesh/audit`, `/mesh/report?format=json\|pdf` | `mesh:read` | Scope and policy expiry, incidents, hash-chained audit, cycle report ([mesh-defense](mesh-defense.md)). Audit and report are rate-limited (`analysis`). `503 MESH_STORE_UNAVAILABLE` when the store cannot be read. |
+| POST | `/api/v1/mesh/scan`, `/mesh/incidents/{id}/approve`, `/reject`, `/monitor`, `/close` | `mesh:operate` | Scan an authorised asset; approve the exact patch hash (approver = token subject); `409 INCIDENT_STATE` in the wrong state. |
 
 The concrete result paths are `/risk`, `/attack-paths`, `/blast-radius`,
 `/remediations`, `/verification`, and `/report` below the simulation resource. They

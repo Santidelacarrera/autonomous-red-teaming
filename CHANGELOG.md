@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- **Error mapping at the API boundary**: inventory store write failures answer `503 INVENTORY_STORE_UNAVAILABLE`
+  (were `409 RUN_CONFLICT` "Simulation run is unavailable"); a full inventory answers `422 INVENTORY_SIZE_LIMIT`
+  (was reported as a dangling reference); mesh store read failures on `GET /mesh/*` answer
+  `503 MESH_STORE_UNAVAILABLE` (were an unformatted 500).
+- **Idempotent batch replay** no longer re-counts `simulation_created_total`, re-meters usage or re-emits
+  `SIMULATION_CREATED` audit events.
+- Mesh and compliance PDF rendering moved off the event loop; `GET /mesh/audit` and `/mesh/report` are rate-limited.
+- Console: only `409 RESULT_NOT_AVAILABLE` is shown as "not available yet"; other conflicts (approval, cancel,
+  incident state) now surface as errors with their request id.
+- `GitHubApiClient` is an abstract base class (a missing `request` override fails at construction).
+- Strict mypy was failing on `tests/integration/test_row_level_security.py`.
+
+### Changed
+- Accessibility: errors are announced (`role="alert"`), detail tabs follow the WAI-ARIA tabs pattern with arrow
+  keys, active navigation has `aria-current`, table actions and scenario cards have accessible names/state.
+- Mesh page shows the loaded MITRE ATT&CK catalog version and age.
+- `docs/api.md` now lists the inventory, ATT&CK and mesh routes; the compliance report permission is documented
+  as platform-operator only in README and API docs.
+
 ### Added
 - **Managed PostgreSQL on Supabase** (`deploy/supabase/`: provisioning SQL, compose override, pinned root CA,
   runbook). Verified with the production API through the Supavisor session pooler.

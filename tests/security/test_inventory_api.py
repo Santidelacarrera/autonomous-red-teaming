@@ -19,9 +19,9 @@ from art_sim.billing import (
     Plan,
     SubscriptionRegistry,
 )
-from art_sim.inventory import InMemoryInventoryStore, InventoryService
+from art_sim.inventory import InMemoryInventoryStore, InventoryLimitError, InventoryService
 from art_sim.platform.health import HealthService
-from art_sim.platform.sqlite import SqliteOperationalStore
+from art_sim.platform.sqlite import OperationalStoreError, SqliteOperationalStore
 from art_sim.security.audit import InMemorySecurityAuditSink, SecurityEventType
 
 
@@ -204,3 +204,26 @@ async def test_exposure_says_why_it_cannot_run_instead_of_returning_an_empty_ana
     other = bearer("operator", "op2", "initech")
     await api.post("/api/v1/inventory/import", headers=other, json={**no_entry, "assets": [{**a, "is_crown_jewel": a["asset_type"] == "database"} for a in no_entry["assets"]]})
     assert "internet entry point" in (await api.get("/api/v1/inventory/exposure", headers=bearer("viewer", "v", "initech"))).json()["reason"]
+
+
+async def test_store_failures_are_503_not_a_run_conflict_and_size_limits_are_422(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    op = bearer("operator", "op", "acme")
+
+    async def broken(*_: Any, **__: Any) -> Any:
+        raise OperationalStoreError("Inventory could not be written")
+
+    async def full(*_: Any, **__: Any) -> Any:
+        raise InventoryLimitError("the organization inventory size bound would be exceeded")
+
+    monkeypatch.setattr(InMemoryInventoryStore, "merge", broken)
+    monkeypatch.setattr(InMemoryInventoryStore, "delete_asset", broken)
+    imported = await api.post("/api/v1/inventory/import", headers=op, json=_payload())
+    assert imported.status_code == 503 and imported.json()["error"]["code"] == "INVENTORY_STORE_UNAVAILABLE"
+    deleted = await api.delete(f"/api/v1/inventory/assets/{uuid4()}", headers=op)
+    assert deleted.status_code == 503 and deleted.json()["error"]["code"] == "INVENTORY_STORE_UNAVAILABLE"
+
+    monkeypatch.setattr(InMemoryInventoryStore, "merge", full)
+    limited = await api.post("/api/v1/inventory/import", headers=op, json=_payload())
+    assert limited.status_code == 422 and limited.json()["error"]["code"] == "INVENTORY_SIZE_LIMIT"

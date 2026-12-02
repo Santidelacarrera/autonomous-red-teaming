@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiClientError } from "../api/client";
 import type { SimulationApi } from "../api/simulations";
-import type { MeshAudit, MeshIncident, MeshStatus } from "../api/types";
+import type { AttackCatalogStatus, MeshAudit, MeshIncident, MeshStatus } from "../api/types";
 import { MetricCard, Panel } from "../components/Panel";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import { STATE_TONE, canClose, canDecide, outcome, riskLabel, scopeNotice } from "../utils/mesh";
@@ -13,6 +13,9 @@ export function MeshPage({ api, canOperate }: { readonly api: SimulationApi; rea
   const [notice, setNotice] = useState<string | null>(null);
   const [asset, setAsset] = useState("");
   const [downloading, setDownloading] = useState(false);
+  // undefined = still loading, null = unavailable; a catalog failure must never break the page.
+  const [catalog, setCatalog] = useState<AttackCatalogStatus | null | undefined>(undefined);
+  useEffect(() => { let active = true; void Promise.resolve().then(() => api.attackCatalog()).then((value) => { if (active) setCatalog(value); }).catch(() => { if (active) setCatalog(null); }); return () => { active = false; }; }, [api]);
   const reload = useCallback(async () => {
     try {
       const [{ incidents, total }, audit, status] = await Promise.all([api.meshIncidents(), api.meshAudit(50), api.meshStatus()]);
@@ -31,7 +34,7 @@ export function MeshPage({ api, canOperate }: { readonly api: SimulationApi; rea
       const url = URL.createObjectURL(await api.meshReportPdf());
       const link = document.createElement("a");
       link.href = url; link.download = "mesh-cycle-report.pdf"; link.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 0);
     } catch (error: unknown) { setNotice(error instanceof ApiClientError ? `${error.code}: ${error.message}` : "The report could not be generated."); }
     finally { setDownloading(false); }
   };
@@ -39,6 +42,7 @@ export function MeshPage({ api, canOperate }: { readonly api: SimulationApi; rea
     <section className="page-hero compact"><div><span className="eyebrow">AUTONOMOUS MESH DEFENSE · CONTROLLED AUTONOMY</span><h2>Detect. Understand. Remediate. Verify.</h2><p>Only validated, reversible, low-risk changes on allow-listed assets run on their own. Everything else waits for a person, and every step is recorded in a tamper-evident audit trail. Findings, patches and results below come from your organization's authorised assets.</p></div></section>
     {state.loading ? <LoadingState /> : state.error ? <Unavailable error={state.error} /> : <>
       {state.status ? <ScopeBanner status={state.status} /> : null}
+      {catalog === undefined ? null : <p className="state" role="status">{catalogLine(catalog)}</p>}
       <MeshView incidents={state.incidents} total={state.total} audit={state.audit} canOperate={canOperate}
         onApprove={(i) => i.artifact ? act(() => api.meshApprove(i.incident_id, i.artifact!.sha256), "Approved: the change was bound to the exact patch you reviewed.") : Promise.resolve()}
         onReject={(i) => act(() => api.meshReject(i.incident_id), "Rejected: nothing was applied.")}
@@ -61,8 +65,13 @@ function ScopeBanner({ status }: { readonly status: MeshStatus }) {
   return <p className={notice.tone === "error" ? "state error" : notice.tone === "warn" ? "state pending" : "state"} role="status">{notice.text}</p>;
 }
 
+function catalogLine(catalog: AttackCatalogStatus | null): string {
+  if (!catalog?.available) return "ATT&CK catalog: not loaded.";
+  return `ATT&CK catalog: ${catalog.version ?? "unknown version"}${catalog.age_days === null ? "" : `, ${catalog.age_days} days old`}.`;
+}
+
 function Unavailable({ error }: { readonly error: unknown }) {
-  if (error instanceof ApiClientError && error.status === 409) return <p className="state pending">Mesh defense is not configured on this deployment.</p>;
+  if (error instanceof ApiClientError && (error.isPendingResult || error.code === "MESH_NOT_CONFIGURED")) return <p className="state pending">Mesh defense is not configured on this deployment.</p>;
   return <ErrorState error={error} />;
 }
 

@@ -14,9 +14,12 @@ describe("ApiClient", () => {
     expect(correlated).toBe("server-request");
   });
 
-  it("converts a 409 response into a typed pending-result error", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: "RUN_CONFLICT", message: "not persisted", request_id: "request-3" } }), { status: 409, headers: { "X-Request-ID": "request-3" } })));
-    await expect(new ApiClient("", () => null).request("/api/v1/simulations/run/report")).rejects.toMatchObject({ status: 409, code: "RUN_CONFLICT", requestId: "request-3" });
+  it("treats only RESULT_NOT_AVAILABLE as a pending result, not every 409", async () => {
+    const failWith = (code: string) => vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code, message: "m", request_id: "request-3" } }), { status: 409, headers: { "X-Request-ID": "request-3" } })));
+    failWith("RESULT_NOT_AVAILABLE");
+    await expect(new ApiClient("", () => null).request("/api/v1/simulations/run/report")).rejects.toMatchObject({ status: 409, code: "RESULT_NOT_AVAILABLE", requestId: "request-3", isPendingResult: true });
+    failWith("RUN_CONFLICT");
+    await expect(new ApiClient("", () => null).request("/api/v1/simulations/run/report")).rejects.toMatchObject({ status: 409, code: "RUN_CONFLICT", isPendingResult: false });
   });
 
   it("notifies the auth boundary on 401 but not on 403", async () => {

@@ -166,3 +166,16 @@ async def test_features_not_in_the_plan_answer_402_without_consuming_quota(tmp_p
     assert blocked.status_code == 402 and blocked.json()["error"]["code"] == "FEATURE_NOT_IN_PLAN"
     usage = client.get("/api/v1/billing/usage", headers=ADMIN_C).json()
     assert usage["usage"]["exposure_analysis"]["used"] == 0
+
+
+async def test_batch_replay_is_not_counted_or_audited_again(tmp_path: Path) -> None:
+    client = await _client(tmp_path)
+    org_b = {"Authorization": "Bearer development:operator:bea#org-b"}
+    body = {"scenario_ids": ["shadow-hybrid-chain"], "count": 2}
+    headers = {**org_b, "Idempotency-Key": "batch-replay-1234"}
+    first = client.post("/api/v1/simulations/batch", headers=headers, json=body)
+    replay = client.post("/api/v1/simulations/batch", headers=headers, json=body)
+    assert first.status_code == replay.status_code == 202
+    assert first.json()["items"] == replay.json()["items"]
+    status = client.get("/api/v1/security/status", headers=ADMIN_B).json()
+    assert status["metrics"]["simulation_created_total"] == 2  # the replay created nothing new

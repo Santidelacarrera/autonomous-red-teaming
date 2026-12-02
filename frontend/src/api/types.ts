@@ -231,4 +231,8 @@ export interface MeshStatus {
     execution_limit: { max: number; window_minutes: number }; observation_window_minutes: number; max_validation_age_minutes: number;
   };
 }
+export interface AttackCatalogStatus {
+  available: boolean; domain: string; version: string | null; techniques: number;
+  source_url: string | null; source_sha256: string | null; built_at: string | null; age_days: number | null; error: string | null;
+}
 export interface MeshAudit { intact: boolean; total: number; events: Array<{ seq: number; event: { type: string; reason?: string } }>; }

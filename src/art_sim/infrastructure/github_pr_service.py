@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Mapping
 from typing import TypeVar
 from urllib.parse import quote
@@ -37,9 +38,10 @@ class GitHubSettings(BaseModel):
     draft_pull_requests: bool = True
 
 
-class GitHubApiClient:
+class GitHubApiClient(ABC):
     """Small async REST boundary replaceable by a deterministic test double."""
 
+    @abstractmethod
     async def request(
         self,
         method: str,
@@ -50,7 +52,6 @@ class GitHubApiClient:
         allow_not_found: bool = False,
     ) -> object | None:
         """Issue one GitHub request and decode its JSON response."""
-        raise NotImplementedError
 
 
 class HttpxGitHubApiClient(GitHubApiClient):

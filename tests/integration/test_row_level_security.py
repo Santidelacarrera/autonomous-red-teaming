@@ -22,7 +22,6 @@ import pytest
 from alembic import command
 from alembic.config import Config
 
-from art_sim.adapters import postgres_store
 from art_sim.adapters.postgres_store import (
     PostgresOperationalStore,
     create_coordinator_pool,
@@ -272,7 +271,7 @@ async def test_coordinator_scope_holds_when_a_pooler_drops_startup_parameters(
         kwargs.pop("server_settings", None)  # what the pooler does
         return real_create_pool(*args, **kwargs)
 
-    monkeypatch.setattr(postgres_store.asyncpg, "create_pool", without_startup_settings)
+    monkeypatch.setattr(asyncpg, "create_pool", without_startup_settings)
     pool = await create_coordinator_pool(lab.app_dsn, min_size=1, max_size=1)
     try:
         for _ in range(3):

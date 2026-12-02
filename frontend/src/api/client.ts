@@ -10,7 +10,8 @@ export class ApiClientError extends Error {
     super(message);
   }
 
-  get isPendingResult(): boolean { return this.status === 409; }
+  // Only this code means "not persisted / not configured"; other 409s (RUN_CONFLICT, INCIDENT_STATE...) are real errors.
+  get isPendingResult(): boolean { return this.code === "RESULT_NOT_AVAILABLE"; }
 }
 
 export class ApiClient {
