@@ -104,7 +104,12 @@ class DurableSimulationWorkflow:
         if target is None:
             raise WorkerStateError("Attack workflow target is missing from sanitized context")
         remediation_artifact = await self._artifact_agent.generate(
-            RemediationRequest(plan=plan, simulation=simulation, target=target)
+            RemediationRequest(
+                plan=plan,
+                simulation=simulation,
+                target=target,
+                remediated_relationship=remediation.relationship_type,
+            )
         )
         verification_preview = self._verifier.verify(
             scenario.graph,

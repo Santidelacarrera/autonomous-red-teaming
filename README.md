@@ -291,18 +291,20 @@ runtime. It is explicitly `SINGLE_NODE` and is rejected by production compositio
 
 `ServerOperationalStore` and `ServerDatabaseSettings` define a PostgreSQL/equivalent
 boundary for transactions, row locking/CAS, concurrent leases, fencing, durable state,
-immutable artifacts, correlated audit, checkpoints and recovery. No PostgreSQL adapter or
-database connection is included; this capability is `READY WITH EXTERNAL DEPENDENCY`.
+immutable artifacts, correlated audit, checkpoints and recovery. The PostgreSQL adapter
+(`art_sim.adapters.postgres_store.PostgresOperationalStore`, Alembic migrations, forced row-level
+security under an unprivileged role) is included and verified against a real PostgreSQL; only the
+operator's managed database remains external (see [go-live checklist](docs/go-live-checklist.md)).
 
 ## 10. API
 
-`/health` and `/readiness` are public. Other routes require bearer authentication; object
+`/health` and `/readiness` need no bearer token at the application. The shipped edge (`deploy/edge/Caddyfile*`) answers `404` for `/readiness`, which is for the orchestrator only (pod-local). Other routes require bearer authentication; object
 data is limited to the controlled scenario catalog and persisted run identifiers.
 
 | Method | Path | Purpose | Required permission / lifecycle |
 | --- | --- | --- | --- |
 | GET | `/health` | Process liveness only | Public |
-| GET | `/readiness` | Required dependency readiness | Public; 503 when unavailable |
+| GET | `/readiness` | Required dependency readiness | No bearer token in the app; `404` at the shipped edge; 503 when unavailable |
 | GET | `/api/v1/identity` | Verified caller context | `simulation:read` |
 | POST | `/api/v1/logout` | End local session context | `simulation:read` |
 | GET | `/api/v1/scenarios` | Allow-listed Shadow scenarios | `simulation:read` |
@@ -360,7 +362,7 @@ Key groups are:
 - local Shadow E2E only: `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD`;
 - frontend: `VITE_API_BASE_URL`, `VITE_BACKEND_URL`, `VITE_AUTH_MODE`,
   `VITE_POLL_INTERVAL_MS`, `VITE_OIDC_ISSUER`, `VITE_OIDC_CLIENT_ID`, `VITE_OIDC_SCOPE`,
-  `VITE_OIDC_REDIRECT_URI`, `VITE_OIDC_STEP_UP_ACR`.
+  `VITE_OIDC_AUDIENCE`, `VITE_OIDC_REDIRECT_URI`, `VITE_OIDC_STEP_UP_ACR`.
 
 See [configuration](docs/configuration.md) for validation and trust boundaries.
 

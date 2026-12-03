@@ -13,3 +13,5 @@ var
 frontend
 artifacts
 *.sqlite*
+deploy/secrets
+deploy/dev-idp/.rehearsal

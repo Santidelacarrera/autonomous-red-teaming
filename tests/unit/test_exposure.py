@@ -240,6 +240,17 @@ def test_cost_is_unknown_by_default_and_never_zero() -> None:
     assert any("UNKNOWN" in note for note in report.notes)
 
 
+def test_partially_unknown_cost_ranks_after_fully_known_never_as_free() -> None:
+    key = ChokePointEngine._cost_key
+    effort_only = MitigationEstimate(None, 60, "operator-catalog")  # cost unknown: must not read as $0
+    priced = MitigationEstimate(Decimal(500), 60, "operator-catalog")
+    cost_only = MitigationEstimate(Decimal(500), None, "operator-catalog")
+    assert key(priced) < key(effort_only)
+    assert key(priced) < key(cost_only)  # effort unknown ranks after effort known at equal cost
+    assert key(effort_only) < key(MitigationEstimate(None, None, "unknown"))
+    assert key(MitigationEstimate(Decimal(0), 3, "x")) < key(priced)
+
+
 def test_operator_catalog_provides_cost() -> None:
     a, g = _gateway_scenario()
     gw = Candidate(CandidateKind.NODE, node=_id(a, "gw"))

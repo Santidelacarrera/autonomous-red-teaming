@@ -365,10 +365,9 @@ class ChokePointEngine:
         return " ".join(parts)
 
     @staticmethod
-    def _cost_key(estimate: MitigationEstimate) -> tuple[int, Decimal, int]:
-        if estimate.additional_infra_cost_usd is None and estimate.effort_minutes is None:
-            return (1, Decimal(0), 0)  # unknown sorts after known, never as "free"
-        return (0, estimate.additional_infra_cost_usd or Decimal(0), estimate.effort_minutes or 0)
+    def _cost_key(estimate: MitigationEstimate) -> tuple[bool, Decimal, bool, int]:
+        cost, effort = estimate.additional_infra_cost_usd, estimate.effort_minutes
+        return (cost is None, cost or Decimal(0), effort is None, effort or 0)  # unknown sorts last, never "free"
 
     @staticmethod
     def _catalog_is_unknown(ranked: tuple[ChokePoint, ...]) -> bool:

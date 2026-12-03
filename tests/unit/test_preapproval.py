@@ -34,10 +34,12 @@ def blast() -> BlastRadiusResult:
     )
 
 
-def remediation(simulated_only: bool = True) -> NormalizedRemediation:
+def remediation(
+    simulated_only: bool = True, relationship: RelationshipType = RelationshipType.NETWORK_REACHABLE
+) -> NormalizedRemediation:
     return NormalizedRemediation(
         action=RemediationAction.DISABLE_RELATIONSHIP, source_asset_id=uuid4(),
-        target_asset_id=uuid4(), relationship_type=next(iter(RelationshipType)), resource="r",
+        target_asset_id=uuid4(), relationship_type=relationship, resource="r",
         reason="x", expected_risk_reduction=10.0, simulated_only=simulated_only,
     )
 
@@ -73,7 +75,7 @@ def evaluate(
 def test_all_controls_passing_recommends_but_still_requires_a_human() -> None:
     out = evaluate()
     assert out.status is PreApprovalStatus.RECOMMENDED
-    assert all(out.checks.values()) and len(out.checks) == 5
+    assert all(out.checks.values()) and len(out.checks) == 6
     assert out.requires_human_approval is True  # a recommendation is never an authorization
     assert "human" in out.summary
 
@@ -120,3 +122,29 @@ def test_artifact_without_digest_is_blocked() -> None:
     out = evaluate(art=broken)
     assert out.status is PreApprovalStatus.BLOCKED
     assert out.checks["artifact_integrity_valid"] is False
+
+
+@pytest.mark.parametrize(
+    "relationship",
+    [RelationshipType.CONTAINER_ESCAPE, RelationshipType.CREDENTIAL_ACCESS, RelationshipType.ACCESS],
+)
+def test_artifact_that_cannot_block_the_remediated_edge_is_blocked(
+    relationship: RelationshipType,
+) -> None:
+    # A DNS-only NetworkPolicy cannot stop a container escape even though the verifier removed that edge.
+    out = evaluate(rem=remediation(relationship=relationship))
+    assert out.status is PreApprovalStatus.BLOCKED
+    assert [k for k, ok in out.checks.items() if not ok] == ["artifact_addresses_relationship"]
+
+
+def test_iam_artifact_for_role_assumption_edge_is_still_recommended() -> None:
+    iam = artifact(
+        remediation_kind=RemediationKind.AWS_IAM_POLICY, file_path="aws/iam-policies/deny-x.json"
+    )
+    out = evaluate(rem=remediation(relationship=RelationshipType.IAM_ASSUME_ROLE), art=iam)
+    assert out.status is PreApprovalStatus.RECOMMENDED
+
+
+def test_network_policy_for_role_assumption_edge_is_blocked() -> None:
+    out = evaluate(rem=remediation(relationship=RelationshipType.IAM_ASSUME_ROLE))
+    assert out.status is PreApprovalStatus.BLOCKED

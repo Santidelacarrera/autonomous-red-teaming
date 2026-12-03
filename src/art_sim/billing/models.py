@@ -86,6 +86,8 @@ class Plan:
         if self.asset_price_tiers:
             if self.monthly_price is not None:
                 raise ValueError("a plan is priced either monthly or per asset, not both")
+            if self.annual_discount_percent:
+                raise ValueError("annual_discount_percent does not apply to per-asset plans (it would be ignored)")
             bounds = [t.up_to for t in self.asset_price_tiers]
             if bounds[-1] is not None or any(b is None for b in bounds[:-1]):
                 raise ValueError("only the last asset tier may be unbounded")

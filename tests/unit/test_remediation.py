@@ -140,6 +140,17 @@ async def test_remediation_agent_generates_unattached_iam_candidate(
     assert '"Action": "sts:AssumeRole"' in artifact.content
 
 
+async def test_artifact_kind_follows_the_remediated_relationship(
+    remediation_request: RemediationRequest,
+) -> None:
+    """The relationship the planner breaks wins over the plan's action heuristic."""
+    request = remediation_request.model_copy(
+        update={"remediated_relationship": RelationshipType.IAM_ASSUME_ROLE}
+    )
+    artifact = await RemediationAgent(PolicyRemediationGenerator()).generate(request)
+    assert artifact.file_path.startswith("aws/iam-policies/")
+
+
 async def test_github_service_creates_branch_commit_and_pull_request(
     remediation_request: RemediationRequest,
 ) -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from art_sim.remediation.models import (
+    ARTIFACT_KIND_FOR_RELATIONSHIP,
     AutomatedPreApproval,
     NormalizedRemediation,
     PreApprovalStatus,
@@ -25,6 +26,11 @@ class CountermeasurePreApprovalPolicy:
         checks = {
             "simulation_only": remediation.simulated_only,
             "artifact_integrity_valid": bool(artifact.content_sha256),
+            # The verifier removes the planner's edge; the artifact must be able to block that edge.
+            "artifact_addresses_relationship": (
+                ARTIFACT_KIND_FOR_RELATIONSHIP.get(remediation.relationship_type)
+                is artifact.remediation_kind
+            ),
             "verification_succeeded": verification.status is VerificationStatus.VERIFIED,
             "risk_reduced": verification.risk_after < verification.risk_before,
             "attack_path_removed": (
