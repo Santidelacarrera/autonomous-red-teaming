@@ -6,6 +6,7 @@ from art_sim.agents.models import PlanStatus, SimulationAction, SimulationStatus
 from art_sim.domain.exceptions import RemediationEligibilityError
 from art_sim.domain.models import Environment
 from art_sim.remediation.models import (
+    ARTIFACT_KIND_FOR_RELATIONSHIP,
     RemediationArtifact,
     RemediationKind,
     RemediationPrompt,
@@ -49,7 +50,8 @@ class RemediationAgent:
     def _build_prompt(cls, request: RemediationRequest) -> RemediationPrompt:
         """Project UUIDs and enums only; evidence text is never included in a prompt."""
         actions = tuple(step.action for step in request.plan.steps)
-        kind = (
+        relationship = request.remediated_relationship
+        kind = (relationship and ARTIFACT_KIND_FOR_RELATIONSHIP.get(relationship)) or (
             RemediationKind.AWS_IAM_POLICY
             if SimulationAction.SIMULATE_ROLE_ASSUMPTION in actions
             else RemediationKind.KUBERNETES_NETWORK_POLICY

@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+# A named bash shell runs with -eo pipefail, so a failing command piped into `tee` fails its step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -258,7 +263,7 @@ jobs:
   container:
     # Never publish an image from a commit whose tests, lint or audits failed, and only from main or a
     # tag: feature-branch and fork pushes build and scan the image but do not publish it.
-    needs: validate
+    needs: [validate, unit-py313, secret-scan]
     runs-on: ubuntu-latest
     outputs:
       digest: ${{ steps.push.outputs.digest }}

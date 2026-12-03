@@ -119,5 +119,7 @@ def test_plan_and_tier_validation() -> None:
         Plan("p", "x", {}, asset_price_tiers=(AssetPriceTier(10, Decimal(1)), AssetPriceTier(10, Decimal(1)), one))
     with pytest.raises(ValueError, match="between 0 and 100"):
         Plan("p", "x", {}, annual_discount_percent=Decimal(101))
+    with pytest.raises(ValueError, match="per-asset"):  # would load but be silently ignored by pricing
+        Plan("p", "x", {}, asset_price_tiers=(one,), annual_discount_percent=Decimal(10))
     with pytest.raises(ValueError, match="between 0 and 100"):
         Subscription("o", "p", ANCHOR, discount_percent=Decimal(-1))

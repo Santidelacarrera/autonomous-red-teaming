@@ -10,7 +10,7 @@ One command, offline, no credentials, no network, simulation only. It writes
 ```
   Attack route      : internet -> web-frontend -> api-workload -> k8s-node -> node-credentials -> deploy-role -> billing-db
   Risk              : 58.67 -> 0.00 (verification: verified)
-  Blast radius      : 90% -> 50%
+  Blast radius      : 90% -> 70%
   Human approval    : approved by alice
   Controls held     : 16/16
   Audit chain       : intact (25 events); tamper detected: True

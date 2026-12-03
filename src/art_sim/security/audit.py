@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from art_sim.security.identity import ORGANIZATION_ID_PATTERN
-from art_sim.security.redaction import redact_security_text
+from art_sim.security.redaction import redact_identity_text, redact_security_text
 
 
 class AuditDurability(StrEnum):
@@ -97,11 +97,17 @@ class SecurityAuditEvent(BaseModel):
     source: str = Field(default="api", pattern=r"^[a-z0-9_-]{1,32}$")
     result: str = Field(pattern=r"^(succeeded|failed|denied|limited)$")
 
-    @field_validator("subject", "issuer", "request_id", mode="before")
+    @field_validator("request_id", mode="before")
     @classmethod
     def redact_sensitive_text(cls, value: object) -> object:
-        """Apply the same credential redaction policy to every free-text audit field."""
+        """Apply the credential redaction policy to free-text audit fields."""
         return redact_security_text(value) if isinstance(value, str) else value
+
+    @field_validator("subject", "issuer", mode="before")
+    @classmethod
+    def redact_identity(cls, value: object) -> object:
+        """Identities are redacted only when they look like credentials, not for mentioning a word."""
+        return redact_identity_text(value) if isinstance(value, str) else value
 
 
 class SecurityAuditSink(Protocol):
