@@ -76,3 +76,11 @@ app.kubernetes.io/component: console
 {{- printf "%s:%s" .Values.console.image.repository (required "console.image.tag or console.image.digest is required when console.enabled: build Dockerfile.console with your VITE_OIDC_* values and push it (docs/deployment.md)" .Values.console.image.tag) -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Non-empty only when secrets are read from the mounted Kubernetes Secret. With aws_secrets_manager /
+hashicorp_vault no such Secret exists, and mounting it would leave every pod in ContainerCreating.
+*/}}
+{{- define "art-sim.mountedSecrets" -}}
+{{- if eq (.Values.config.ART_SECRET_PROVIDER | default "mounted") "mounted" -}}true{{- end -}}
+{{- end }}

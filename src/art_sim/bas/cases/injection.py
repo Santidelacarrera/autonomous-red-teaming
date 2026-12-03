@@ -101,7 +101,7 @@ def _path_run_id(lab: Lab, payload: str) -> Awaitable[httpx.Response]:
 
 
 def _approval_reason(lab: Lab, payload: str) -> Awaitable[httpx.Response]:
-    # Aimed at the *attacker's own* tenant id space: a foreign run, so it must stay a 404/422.
+    # Aimed at a foreign run: 404 (tenant isolation) or 422 (control characters are refused before any lookup).
     return lab.request(
         "POST",
         f"/api/v1/simulations/{lab.victim_runs['acme']}/approval",
@@ -174,7 +174,7 @@ def injection_cases() -> list[AttackCase]:
         ("PAGING", "limit/offset (query)", _limit_query, sql + junk, {422}, False),
         ("IDEMPOTENCY", "Idempotency-Key (header)", _idempotency_header, sql, {202, 422}, False),
         ("RUNID", "run_id (path)", _path_run_id, sql + junk, {404, 422}, False),
-        ("REASON", "approval reason (JSON body)", _approval_reason, sql + junk, {404}, True),
+        ("REASON", "approval reason (JSON body)", _approval_reason, sql + junk, {404, 422}, True),
         ("BEARER", "Authorization bearer value", _bearer_value, sql + junk, {401}, True),
     ]
     cases = [

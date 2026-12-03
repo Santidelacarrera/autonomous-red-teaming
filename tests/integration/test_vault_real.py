@@ -27,7 +27,7 @@ hvac = pytest.importorskip("hvac")
 from art_sim.adapters.vault_secret_provider import VaultSecretProvider
 from art_sim.domain.exceptions import ConfigurationError, DependencyUnavailableError
 
-IMAGE = os.getenv("ART_VAULT_IMAGE", "hashicorp/vault:1.15")
+IMAGE = os.getenv("ART_VAULT_IMAGE", "hashicorp/vault:1.15@sha256:0450896c43b13879b19442b204ce29dd19b5a10fce43d5cf38af17da20f56f4d")
 ROOT_TOKEN = "root"
 SECRET_PATH = "art-sim/approval-hmac"
 SECRET_VALUE = "v" * 40

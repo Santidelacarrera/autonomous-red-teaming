@@ -30,7 +30,7 @@ from art_sim.domain.exceptions import DependencyUnavailableError
 from art_sim.observability.sink import MetricEvent, OperationalMetricName
 from art_sim.observability.telemetry import AgentTelemetry
 
-IMAGE = os.getenv("ART_OTEL_IMAGE", "otel/opentelemetry-collector:0.110.0")
+IMAGE = os.getenv("ART_OTEL_IMAGE", "otel/opentelemetry-collector:0.110.0@sha256:b7871dfd428cc63d626014363d6c6f43cdbab7810f25d7993be3a1c8a5d12c5d")
 CONFIG = Path(__file__).resolve().parents[2] / "deploy" / "otel-collector.yaml"
 
 

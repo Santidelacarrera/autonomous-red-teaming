@@ -17,6 +17,7 @@ Method (all quantities are computed from the graph, nothing is estimated by a mo
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -205,11 +206,12 @@ class ChokePointEngine:
         }
         candidates = self._candidates(graph, routes)
         rank_it = len(candidates) * len(routes) <= MAX_RANKING_WORK
+        hidden = _targets_behind_targets(graph) if rank_it else frozenset[UUID]()
         if not rank_it:
             skipped.append("ranking")
             notes.append("Graph too large to rank mitigations: ranking and mitigation plan skipped.")
         scored = [
-            self._evaluate(graph, c, routes, mass, total_mass, enumeration, between, between_rank)
+            self._evaluate(graph, c, routes, mass, total_mass, enumeration, between, between_rank, hidden)
             for c in (candidates if rank_it else [])
         ]
         scored.sort(
@@ -289,6 +291,7 @@ class ChokePointEngine:
         enumeration: RouteEnumeration,
         between: Mapping[UUID, float],
         between_rank: Mapping[UUID, int],
+        hidden: frozenset[UUID],
     ) -> ChokePoint:
         hit = [i for i, r in enumerate(routes) if self._hits(candidate, r)]
         hit_set = set(hit)
@@ -300,9 +303,10 @@ class ChokePointEngine:
         hit_targets = {routes[i].target for i in hit}
         gone = before_targets - after_targets
         bypassed: set[UUID] = set()
-        if gone and enumeration.truncated:
-            # Routes beyond the bound are unseen: only claim isolation when the graph without the candidate
-            # really leaves the target unreachable (hop-unbounded reachability).
+        if gone and (enumeration.truncated or gone & hidden):
+            # Route enumeration stops at every protected target and is hop-bounded, so a surviving path through
+            # one (E -> T1 -> X -> T2) or beyond the bound is unseen: only claim isolation when the graph without
+            # the candidate really leaves the target unreachable (hop-unbounded reachability through any node).
             bypassed = _still_reachable(graph, candidate, gone)
         isolated = tuple(sorted(gone - bypassed, key=str))
         still = tuple(sorted((hit_targets & after_targets) | bypassed, key=str))
@@ -416,6 +420,25 @@ class ChokePointEngine:
             if not alive:
                 break
         return tuple(plan)
+
+
+def _targets_behind_targets(graph: ExposureGraph) -> frozenset[UUID]:
+    """Targets an entry reaches through another protected target: paths route enumeration never lists."""
+    start = [(e, e in graph.targets) for e in graph.entry_points]
+    seen = set(start)
+    queue = deque(start)
+    hidden: set[UUID] = set()
+    while queue:
+        node, passed = queue.popleft()
+        passed = passed or node in graph.targets
+        for edge in graph.out_edges(node):
+            if passed and edge.target in graph.targets:
+                hidden.add(edge.target)
+            state = (edge.target, passed)
+            if state not in seen:
+                seen.add(state)
+                queue.append(state)
+    return frozenset(hidden)
 
 
 def _still_reachable(graph: ExposureGraph, candidate: Candidate, targets: set[UUID]) -> set[UUID]:

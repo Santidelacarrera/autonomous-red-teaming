@@ -113,7 +113,7 @@ deploys it, so you build it with your own identity provider's values. The `VITE_
 **public** (compiled into the JavaScript; never pass a secret) and describe the console's public PKCE client:
 
 ```bash
-docker build -f Dockerfile.console -t <registry>/art-sim-console:<immutable-version>   --build-arg VITE_OIDC_ISSUER=https://idp.example.com/realms/art   --build-arg VITE_OIDC_CLIENT_ID=art-sim-console   --build-arg VITE_OIDC_REDIRECT_URI=https://art-sim.example.com/ .   # + optional VITE_OIDC_SCOPE, VITE_OIDC_STEP_UP_ACR
+docker build -f Dockerfile.console -t <registry>/art-sim-console:<immutable-version>   --build-arg VITE_OIDC_ISSUER=https://idp.example.com/realms/art   --build-arg VITE_OIDC_CLIENT_ID=art-sim-console   --build-arg VITE_OIDC_REDIRECT_URI=https://art-sim.example.com/ .   # + optional VITE_OIDC_SCOPE, VITE_OIDC_STEP_UP_ACR, VITE_OIDC_AUDIENCE (Auth0)
 ```
 
 * **docker compose:** `deploy/edge/docker-compose.edge.yml` builds that image as the `edge` service

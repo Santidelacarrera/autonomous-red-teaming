@@ -16,6 +16,7 @@ from art_sim.platform.checkpoint import sqlite_langgraph_checkpointer
 from art_sim.platform.models import SimulationRun, SimulationRunStatus
 from art_sim.platform.sqlite import SqliteOperationalStore
 from art_sim.worker.fixtures import shadow_demo_scenario
+from art_sim.worker.jobs import SimulationJobV1
 from art_sim.worker.retry import TransientAdapterError
 from art_sim.worker.serve import LoopSettings, consume_loop
 from art_sim.worker.shadow import InMemoryScenarioRepository
@@ -84,6 +85,29 @@ async def test_store_outage_while_completing_leaves_run_running_then_recovers(tm
         assert (await store.get_run(run.run_id)).status is SimulationRunStatus.RUNNING
         now[0] += timedelta(seconds=6)  # lease expires; the broker redelivers the attempt-1 job
         assert await worker.run(run.run_id) is WorkerRunResult.SUCCEEDED
+
+
+class _GetRunOutageStore(SqliteOperationalStore):
+    async def get_run(self, run_id: Any) -> Any:
+        raise DependencyUnavailableError("Operational store is unavailable")
+
+
+async def test_store_outage_reading_the_run_is_raised_for_retry_not_acked_as_invalid(tmp_path: Path) -> None:
+    store = _GetRunOutageStore(tmp_path / "getrun.sqlite3")
+    await store.initialize()
+    scenario = shadow_demo_scenario(requires_approval=False)
+    run = _run()
+    await store.create_run(run)
+    async with sqlite_langgraph_checkpointer(tmp_path / "getrun.sqlite3") as saver:
+        worker = SimulationWorker(
+            store,
+            ScenarioCatalog((scenario.scenario_id,)),
+            InMemoryScenarioRepository((scenario,)),
+            DurableSimulationWorkflow(saver, b"o" * 32),
+            owner_id="outage-worker",
+        )
+        with pytest.raises(DependencyUnavailableError):
+            await worker.run_job(SimulationJobV1.for_run(run, 1))
 
 
 # ---- consume loop ---------------------------------------------------------------------------

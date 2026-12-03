@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.cors import CORSMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -107,6 +107,9 @@ class BatchCreateSimulationRequest(BaseModel):
     count: int = Field(ge=1, le=10)
 
 
+_CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # C0 except \t \n \r, and DEL
+
+
 class ApprovalRequest(BaseModel):
     """One human decision; backend CAS controls all state transitions."""
 
@@ -114,6 +117,14 @@ class ApprovalRequest(BaseModel):
 
     decision: ApprovalDecision
     reason: str = Field(min_length=10, max_length=512)
+
+    @field_validator("reason")
+    @classmethod
+    def _no_control_characters(cls, value: str) -> str:
+        # PostgreSQL jsonb rejects \u0000 (a false 503 downstream); other C0/DEL characters have no place in a log line.
+        if _CONTROL_CHARACTERS.search(value):
+            raise ValueError("reason must not contain control characters")
+        return value
 
 
 class ApiError(BaseModel):

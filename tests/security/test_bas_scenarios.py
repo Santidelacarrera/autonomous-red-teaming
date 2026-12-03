@@ -113,8 +113,22 @@ async def test_scenarios_not_selected_are_reported_as_not_run(
 ) -> None:
     report = await run_campaign(tmp_path, authorization=bas_grant, only={"TEN-NO-CREDS"})
     statuses = {s.scenario_id: s.status for s in report.scenarios}
-    assert statuses["SCN-05"] is ScenarioStatus.HELD  # judged only by the cases that ran
+    assert statuses["SCN-05"] is ScenarioStatus.NOT_RUN  # only some of its cases ran: never reported as held
     assert statuses["SCN-01"] is ScenarioStatus.NOT_RUN
+
+
+def test_partially_run_scenario_is_not_held_but_a_failure_in_the_subset_still_shows() -> None:
+    from art_sim.bas.runner import CaseResult, _scenario_results
+
+    scn = next(s for s in SCENARIOS if len(cases_of(s, CASE_IDS)) > 1)
+    first = cases_of(scn, CASE_IDS)[0]
+
+    def status(verdict: Verdict) -> ScenarioStatus:
+        done = (CaseResult(first, "c", "t", "title", verdict, 403, "d", True, True),)
+        return next(r for r in _scenario_results(done) if r.scenario_id == scn.scenario_id).status
+
+    assert status(Verdict.BLOCKED) is ScenarioStatus.NOT_RUN
+    assert status(Verdict.BREACHED) is ScenarioStatus.FAIL
 
 
 async def test_a_removed_control_fails_the_scenario_that_guards_it(

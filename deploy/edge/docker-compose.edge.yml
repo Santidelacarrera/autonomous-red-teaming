@@ -9,8 +9,8 @@
 #   docker compose -f docker-compose.prod.yml -f deploy/edge/docker-compose.edge.yml up -d --build
 #
 # The VITE_OIDC_* values are PUBLIC (compiled into the JavaScript bundle): issuer and client id of
-# the console's public (PKCE) client, never a secret. VITE_OIDC_SCOPE, VITE_OIDC_REDIRECT_URI and
-# VITE_OIDC_STEP_UP_ACR are optional; unset means the console's own default. The redirect URI must
+# the console's public (PKCE) client, never a secret. VITE_OIDC_SCOPE, VITE_OIDC_REDIRECT_URI,
+# VITE_OIDC_STEP_UP_ACR and VITE_OIDC_AUDIENCE (Auth0) are optional; unset means the console's own default. The redirect URI must
 # be registered at the identity provider.
 #
 # The api service's own port publication (127.0.0.1:8080) stays loopback-only; only the
@@ -27,6 +27,7 @@ services:
         VITE_OIDC_SCOPE: ${VITE_OIDC_SCOPE:-}
         VITE_OIDC_REDIRECT_URI: ${VITE_OIDC_REDIRECT_URI:-}
         VITE_OIDC_STEP_UP_ACR: ${VITE_OIDC_STEP_UP_ACR:-}
+        VITE_OIDC_AUDIENCE: ${VITE_OIDC_AUDIENCE:-}
     image: art-sim-console:local
     depends_on:
       api:

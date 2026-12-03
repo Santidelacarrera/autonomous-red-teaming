@@ -17,11 +17,15 @@ RUN --mount=type=secret,id=ca_bundle,required=false \
     if [ -s /run/secrets/ca_bundle ]; then export PIP_CERT=/run/secrets/ca_bundle; fi \
     && python -m pip install --prefix=/install --no-compile --require-hashes -r requirements-runtime.lock
 
+# The build backend (hatchling) comes from a hash-locked file and the project is built with
+# --no-build-isolation, so no unpinned/unhashed package is fetched while building the wheel.
+COPY requirements-build.lock ./
 COPY pyproject.toml README.md ./
 COPY src ./src
 RUN --mount=type=secret,id=ca_bundle,required=false \
     if [ -s /run/secrets/ca_bundle ]; then export PIP_CERT=/run/secrets/ca_bundle; fi \
-    && python -m pip install --prefix=/install --no-deps --no-compile .
+    && python -m pip install --no-compile --require-hashes -r requirements-build.lock \
+    && python -m pip install --prefix=/install --no-deps --no-compile --no-build-isolation .
 
 FROM python:3.13.18-slim-trixie@sha256:09a17cad02668ae61ece136b4fd36ac3849e14f670ebedb637ea3e15580525bc AS runtime
 

@@ -64,3 +64,36 @@ def test_retention_job_writes_to_the_audit_volume(docs: list[dict[str, Any]]) ->
     assert {"name": "audit", "mountPath": "/app/var/audit"} in container["volumeMounts"]
     volume = next(v for v in pod["volumes"] if v["name"] == "audit")
     assert volume["persistentVolumeClaim"]["claimName"] == "rel-art-sim-audit"
+
+
+def _rendered(*extra: str) -> list[dict[str, Any]]:
+    out = subprocess.run(
+        ["helm", "template", "rel", str(CHART), "--set", "image.tag=test", "--set", "retention.enabled=true", *extra],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    return [d for d in yaml.safe_load_all(out) if d]
+
+
+def _pod_specs(rendered: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [t["spec"] for t in _job_pod_templates(rendered)] + [
+        d["spec"]["template"]["spec"] for d in _by_kind(rendered, "Deployment")
+    ]
+
+
+def test_mounted_secret_volume_exists_only_for_the_mounted_provider() -> None:
+    """aws_secrets_manager / hashicorp_vault have no k8s Secret: mounting it hangs every pod in ContainerCreating."""
+    for provider in ("aws_secrets_manager", "hashicorp_vault"):
+        for spec in _pod_specs(_rendered("--set", f"config.ART_SECRET_PROVIDER={provider}")):
+            assert "secrets" not in [v["name"] for v in spec.get("volumes", [])]
+            for container in spec["containers"]:
+                assert "secrets" not in [m["name"] for m in container.get("volumeMounts", [])]
+    with_secrets = [s for s in _pod_specs(_rendered()) if "secrets" in [v["name"] for v in s.get("volumes", [])]]
+    assert len(with_secrets) == 4  # api, worker, retention, migration
+
+
+def test_migration_job_mounts_only_the_schema_owner_dsn() -> None:
+    job = _by_kind(_rendered(), "Job")[0]
+    volume = next(v for v in job["spec"]["template"]["spec"]["volumes"] if v["name"] == "secrets")
+    assert volume["secret"]["items"] == [
+        {"key": "ART_DATABASE_MIGRATION_DSN", "path": "ART_DATABASE_MIGRATION_DSN"}
+    ]

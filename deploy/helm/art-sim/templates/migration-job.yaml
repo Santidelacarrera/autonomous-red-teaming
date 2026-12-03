@@ -56,15 +56,22 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if include "art-sim.mountedSecrets" . }}
             - name: secrets
               mountPath: {{ .Values.secrets.mountPath }}
               readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
       volumes:
+        {{- if include "art-sim.mountedSecrets" . }}
         - name: secrets
           secret:
             secretName: {{ .Values.secrets.mountedSecretName }}
+            # Only the schema-owner DSN: the migration Job must not see the approval key, app DSN or broker credential.
+            items:
+              - {key: {{ .Values.secrets.databaseMigrationDsnSecretName | quote }}, path: {{ .Values.secrets.databaseMigrationDsnSecretName | quote }}}
+        {{- end }}
         - name: tmp
           emptyDir:
             medium: Memory
