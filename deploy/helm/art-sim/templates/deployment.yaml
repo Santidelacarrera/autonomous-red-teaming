@@ -93,9 +93,11 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if include "art-sim.mountedSecrets" . }}
             - name: secrets
               mountPath: {{ .Values.secrets.mountPath }}
               readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
             - name: var
@@ -113,6 +115,7 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- if include "art-sim.mountedSecrets" . }}
         - name: secrets
           secret:
             secretName: {{ .Values.secrets.mountedSecretName }}
@@ -121,6 +124,7 @@ spec:
               - {key: {{ .Values.secrets.approvalSecretName | quote }}, path: {{ .Values.secrets.approvalSecretName | quote }}}
               - {key: {{ .Values.secrets.databaseDsnSecretName | quote }}, path: {{ .Values.secrets.databaseDsnSecretName | quote }}}
               - {key: {{ .Values.secrets.brokerCredentialSecretName | quote }}, path: {{ .Values.secrets.brokerCredentialSecretName | quote }}}
+        {{- end }}
         - name: tmp
           emptyDir:
             medium: Memory

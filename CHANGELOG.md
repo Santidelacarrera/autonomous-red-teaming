@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Round 9 (2026-12-03)
+No high-severity findings this round; twelve medium ones fixed.
+- **Helm with AWS Secrets Manager / Vault (pods never started)**: every pod mounted the `art-sim-secrets` Kubernetes
+  Secret unconditionally, so with `ART_SECRET_PROVIDER=aws_secrets_manager`/`hashicorp_vault` and no such Secret all
+  pods (including the pre-install migration Job) stayed in `ContainerCreating`. The volume and mount now render
+  only for the `mounted` provider. The migration Job projects only the schema-owner DSN item (it could read the
+  approval signing key, the app DSN and the broker credential).
+- **Console Auth0 build**: `Dockerfile.console` and the edge compose dropped `VITE_OIDC_AUDIENCE`, so a console
+  built per the docs got tokens for the wrong audience (401 on every call). It is now a declared build arg; a test
+  checks every `VITE_OIDC_*` the console reads is passed through.
+- **Exposure overclaim**: "Fully isolates" (and the avoided-loss figure built on it) could be claimed on a complete
+  enumeration when the target was still reachable through another protected target (`E→T1→X→T2`). Isolation is
+  now confirmed by reachability whenever such a hidden path exists or the search was truncated. The console shows
+  "Exposure unknown" instead of "no route" when the route search bound was hit before any route was found.
+- **Worker**: a database blip while loading the run before the claim acked the job as `INVALID_JOB`, stalling the
+  run until the broker dedup key expired (up to 1 h); the delivery is now retried.
+- **API**: an approval reason with control characters (NUL broke the `jsonb` generated column: a false 503) is a 422.
+  The BAS case `INJ-REASON` accepts 404 or 422; the campaign fingerprint was re-pinned.
+- **BAS**: with `--only`, a partially run scenario whose subset was all blocked is `NOT_RUN`, not `HELD`.
+- **Supply chain**: the image and the release wheel build with a hash-locked `requirements-build.lock`
+  (hatchling) and `--no-build-isolation`; Keycloak, Vault, the OTel collector and the DR drill's PostgreSQL are
+  pinned by digest; `fix-npm-audit.yml` no longer leaves the write token on disk while `npm update` runs
+  (`--ignore-scripts`, token only in the push step).
+- **DR drill**: it pins `ART_MIGRATION_DATABASE_DSN` to its disposable container, so a shell with the production
+  owner DSN exported can no longer migrate production.
+
 ### Round 8 (2026-12-03)
 - **Secrets (owner DSN leaked to every pod)**: Helm API/worker/retention pods project only the secret files they
   read (`items:`); only the migration Job sees `ART_DATABASE_MIGRATION_DSN`. Compose now splits

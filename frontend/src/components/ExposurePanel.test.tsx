@@ -78,6 +78,14 @@ describe("ExposurePanel", () => {
     expect(screen.getByRole("status").textContent).toMatch(/Analyses skipped.*ranking/);
   });
 
+  it("reports exposure as unknown, not all-clear, when the route search bound was hit before any route", async () => {
+    const unknown = { ...report, routes_total: 0, routes_truncated: true, choke_points: [], mitigation_plan: [], single_points_of_failure: [], skipped: ["routes"] };
+    render(<ExposurePanel api={apiWith(() => Promise.resolve(unknown))} runId="r1" />);
+    expect((await screen.findAllByText(/Exposure unknown/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/no entry point reaches a protected target/)).toBeNull();
+    expect(screen.queryByText(/no route to a protected target/)).toBeNull();
+  });
+
   it("shows 'not computed' for skipped single points of failure and a dash for skipped betweenness", async () => {
     const skipped = { ...report, single_points_of_failure: [], skipped: ["betweenness", "single_points_of_failure"] };
     render(<ExposurePanel api={apiWith(() => Promise.resolve(skipped))} runId="r1" />);

@@ -123,6 +123,8 @@ class SimulationWorker:
         """Claim and execute one job; duplicate and stale deliveries are safe no-ops."""
         try:
             run = await self._store.get_run(job.run_id)
+        except DependencyUnavailableError:
+            raise  # a transient store outage must retry the delivery, never ack it as an invalid job
         except GraphEngineError:
             return WorkerRunResult.INVALID_JOB
         if (

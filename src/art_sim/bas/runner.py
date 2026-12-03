@@ -142,17 +142,17 @@ def campaign_fingerprint(results: tuple[CaseResult, ...]) -> str:
 def _scenario_results(results: tuple[CaseResult, ...]) -> tuple[ScenarioResult, ...]:
     by_case = {r.case_id: r.verdict for r in results}
     ids = [case.case_id for case in catalogue()]
-    return tuple(
-        ScenarioResult(
-            s.scenario_id,
-            s.name,
-            s.objective,
-            s.success_criterion,
-            scenario_status([by_case[c] for c in cases_of(s, ids) if c in by_case]),
-            cases_of(s, ids),
-        )
-        for s in SCENARIOS
-    )
+    out: list[ScenarioResult] = []
+    for s in SCENARIOS:
+        members = cases_of(s, ids)
+        ran = [by_case[c] for c in members if c in by_case]
+        status = scenario_status(ran)
+        # A partially run scenario (``--only``) proves nothing about its missing cases: never fold it to HELD.
+        # A breach or gap seen in the subset still stands, so only the clean outcome is downgraded.
+        if status is ScenarioStatus.HELD and len(ran) < len(members):
+            status = ScenarioStatus.NOT_RUN
+        out.append(ScenarioResult(s.scenario_id, s.name, s.objective, s.success_criterion, status, members))
+    return tuple(out)
 
 
 async def run_campaign(

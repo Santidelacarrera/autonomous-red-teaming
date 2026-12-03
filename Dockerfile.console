@@ -5,7 +5,8 @@
 #     --build-arg VITE_OIDC_ISSUER=https://idp.example.com/realms/art \
 #     --build-arg VITE_OIDC_CLIENT_ID=art-sim-console \
 #     --build-arg VITE_OIDC_REDIRECT_URI=https://art-sim.example.com/ .
-# An empty/unset arg is left out of the build so the console's own default applies.
+# An empty/unset arg is left out of the build so the console's own default applies. Optional:
+# VITE_OIDC_SCOPE, VITE_OIDC_REDIRECT_URI, VITE_OIDC_STEP_UP_ACR and VITE_OIDC_AUDIENCE (Auth0 needs it).
 #
 # Two entrypoints ship in the image (the bundle is the same):
 #   /etc/caddy/Caddyfile         TLS edge for docker compose (deploy/edge/docker-compose.edge.yml):
@@ -26,7 +27,8 @@ ARG VITE_OIDC_CLIENT_ID=""
 ARG VITE_OIDC_SCOPE=""
 ARG VITE_OIDC_REDIRECT_URI=""
 ARG VITE_OIDC_STEP_UP_ACR=""
-RUN for v in VITE_OIDC_ISSUER VITE_OIDC_CLIENT_ID VITE_OIDC_SCOPE VITE_OIDC_REDIRECT_URI VITE_OIDC_STEP_UP_ACR; do \
+ARG VITE_OIDC_AUDIENCE=""
+RUN for v in VITE_OIDC_ISSUER VITE_OIDC_CLIENT_ID VITE_OIDC_SCOPE VITE_OIDC_REDIRECT_URI VITE_OIDC_STEP_UP_ACR VITE_OIDC_AUDIENCE; do \
         eval "[ -n \"\${$v}\" ]" || unset "$v"; \
     done \
     && npm run build

@@ -187,6 +187,17 @@ def test_isolation_is_not_claimed_when_a_longer_bypass_exists_beyond_the_hop_bou
     assert next(cp for cp in plain.ranking if cp.label == "short").targets_isolated == (a["db"].asset_id,)
 
 
+def test_isolation_is_not_claimed_when_a_path_runs_through_another_crown_jewel() -> None:
+    # Route enumeration stops at every crown jewel, so E -> T1 -> X -> T2 is never listed even when complete.
+    a = {"net": _asset("internet", AssetType.INTERNET), "e": _asset("e"), "c": _asset("c"), "x": _asset("x"),
+         "t1": _asset("t1", AssetType.DATABASE, crown=True), "t2": _asset("t2", AssetType.DATABASE, crown=True)}
+    links = [("net", "e", NET), ("e", "t1", NET), ("t1", "x", NET), ("x", "t2", NET), ("e", "c", NET), ("c", "t2", NET)]
+    report = ChokePointEngine().analyse(_graph(a, links))
+    assert not report.routes_truncated
+    c = next(cp for cp in report.ranking if cp.label == "c" and cp.candidate.node is not None)
+    assert c.targets_isolated == () and a["t2"].asset_id in c.targets_still_reachable
+
+
 def test_genuinely_unreachable_target_still_reports_no_exposure() -> None:
     a = {"net": _asset("internet", AssetType.INTERNET), "web": _asset("web"), "db": _asset("db", AssetType.DATABASE, crown=True)}
     report = ChokePointEngine().analyse(_graph(a, [("net", "web", NET)]))

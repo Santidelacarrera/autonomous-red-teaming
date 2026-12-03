@@ -275,8 +275,11 @@ async def test_unauthenticated_and_malformed_credentials_cannot_decide(tmp_path:
         {"decision": "approved", "reason": "short"},  # reason below the 10-char review bar
         {"decision": "maybe", "reason": "Reviewed the simulated countermeasure."},
         {"decision": "approved", "reason": "Reviewed.", "actor": "someone-else"},  # forged field
+        {"decision": "approved", "reason": "Reviewed the\x00 simulated countermeasure."},  # jsonb rejects NUL
+        {"decision": "approved", "reason": "Reviewed the\x1b[31m simulated countermeasure."},
+        {"decision": "approved", "reason": "Reviewed the\x7f simulated countermeasure."},
     ],
-    ids=["short-reason", "unknown-decision", "extra-field"],
+    ids=["short-reason", "unknown-decision", "extra-field", "nul", "escape", "delete"],
 )
 async def test_malformed_decisions_are_rejected_before_touching_state(
     tmp_path: Path, body: dict[str, str]

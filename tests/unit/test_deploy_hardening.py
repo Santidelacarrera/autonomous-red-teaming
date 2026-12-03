@@ -74,7 +74,7 @@ def test_only_the_migration_job_can_read_the_schema_owner_dsn() -> None:
         assert all(i["key"] == i["path"] for i in secret["items"])  # the file names the app resolves
         assert OWNER_DSN not in str(secret)
     migrate = next(spec for name, spec in specs.items() if "-migrate-" in name)
-    assert "items" not in _secret_volume(migrate)  # the Job keeps the whole Secret, owner DSN included
+    assert _secret_volume(migrate)["items"] == [{"key": OWNER_DSN, "path": OWNER_DSN}]  # the owner DSN alone
 
 
 @needs_helm
@@ -210,3 +210,67 @@ def test_ingress_without_the_console_routes_only_the_public_api_paths() -> None:
     paths = ingress["spec"]["rules"][0]["http"]["paths"]
     assert {(p["path"], p["pathType"]) for p in paths} == {("/api", "Prefix"), ("/health", "Prefix")}
     assert all(p["backend"]["service"]["name"] == "rel-art-sim" for p in paths)  # /readiness is never routed
+
+
+# --- 7. supply chain: build backend lock, third-party image digests, workflow token scope -------
+
+
+def test_dockerfile_and_ci_build_the_wheel_from_the_hash_locked_build_requirements() -> None:
+    lock = _text("requirements-build.lock")
+    assert re.search(r"^hatchling==", lock, flags=re.MULTILINE) and "--hash=sha256:" in lock
+    dockerfile = _text("Dockerfile")
+    assert "--require-hashes -r requirements-build.lock" in dockerfile
+    assert re.search(r"pip install .*--no-build-isolation \.", dockerfile)
+    steps = [s.get("run", "") for s in _yaml(".github/workflows/ci.yml")["jobs"]["validate"]["steps"]]
+    assert "python -m pip install --require-hashes -r requirements-build.lock" in steps
+    assert any("pip wheel" in s and "--no-build-isolation" in s for s in steps)
+
+
+def test_third_party_images_used_by_ci_and_drills_are_pinned_by_digest() -> None:
+    for relative in ("deploy/dev-idp/docker-compose.yml", "deploy/dev-idp/docker-compose.rehearsal.yml"):
+        for name, service in _yaml(relative)["services"].items():
+            if "image" in service:
+                assert DIGEST.search(service["image"]), (relative, name)
+    for relative, variable in (
+        ("scripts/backup_restore_drill.sh", r"PG_IMAGE="),
+        ("tests/integration/test_vault_real.py", r"IMAGE = os\.getenv\(\"ART_VAULT_IMAGE\", "),
+        ("tests/integration/test_otel_collector.py", r"IMAGE = os\.getenv\(\"ART_OTEL_IMAGE\", "),
+    ):
+        assert re.search(variable + r'"[^"@]+@sha256:[0-9a-f]{64}"', _text(relative)), relative
+
+
+def test_every_run_migrations_call_in_shell_scripts_pins_the_owner_dsn() -> None:
+    """run_migrations.py prefers ART_MIGRATION_DATABASE_DSN: an inherited prod value would migrate production."""
+    calls = 0
+    for script in sorted((REPO / "scripts").glob("*.sh")):
+        for line in script.read_text(encoding="utf-8").splitlines():
+            if "run_migrations.py" in line and not line.lstrip().startswith("#"):
+                calls += 1
+                assert "ART_MIGRATION_DATABASE_DSN=" in line, (script.name, line)
+    assert calls >= 1
+
+
+def test_npm_bump_workflow_does_not_expose_the_write_token_to_dependency_code() -> None:
+    workflow = _yaml(".github/workflows/fix-npm-audit.yml")
+    steps = workflow["jobs"]["bump"]["steps"]
+    checkout = next(s for s in steps if s.get("uses", "").startswith("actions/checkout"))
+    assert checkout["with"]["persist-credentials"] is False
+    update = next(s for s in steps if "npm update" in s.get("run", ""))
+    assert "npm update --ignore-scripts" in update["run"]
+    assert "GH_TOKEN" not in update.get("env", {})
+    push = next(s for s in steps if "git " in s.get("run", "") and " push " in s["run"])
+    assert "GH_TOKEN" in push["env"] and "extraheader" in push["run"]
+
+
+# --- 8. console image: every VITE_OIDC_* the bundle reads is a build arg ---------------------------
+
+
+def test_every_oidc_variable_the_console_reads_is_a_build_arg_of_the_image_and_compose() -> None:
+    read = set(re.findall(r"\b(VITE_OIDC_[A-Z_]+)\b", _text("frontend/src/auth/oidc.ts")))
+    assert {"VITE_OIDC_ISSUER", "VITE_OIDC_AUDIENCE"} <= read  # the scan itself works
+    dockerfile = _text("Dockerfile.console")
+    build_args = _yaml("deploy/edge/docker-compose.edge.yml")["services"]["edge"]["build"]["args"]
+    for name in sorted(read):
+        assert re.search(rf"^ARG {name}=", dockerfile, flags=re.MULTILINE), name
+        assert re.search(rf"\b{name}\b[^\n]*; do", dockerfile), name  # in the unset-if-empty loop
+        assert name in build_args, name

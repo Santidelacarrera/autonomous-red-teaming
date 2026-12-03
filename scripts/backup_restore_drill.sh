@@ -28,7 +28,7 @@ set -euo pipefail
 SOURCE_CONTAINER="art-sim-dr-drill-source"
 RECOVERY_CONTAINER="art-sim-dr-drill-recovery"
 NETWORK="art-sim-dr-drill-net"
-PG_IMAGE="postgres:16-alpine"
+PG_IMAGE="postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d"
 # Generated fresh for this disposable container on every run (never a literal secret
 # checked into the script) -- it never outlives the drill and is used nowhere else.
 PG_PASSWORD="$(openssl rand -hex 16)"
@@ -94,7 +94,7 @@ wait_for_postgres "${SOURCE_CONTAINER}" "${SOURCE_PORT}"
 SOURCE_DSN="postgresql://postgres:${PG_PASSWORD}@127.0.0.1:${SOURCE_PORT}/${DB_NAME}"
 
 log "step 2/9: applying migrations to the source (the real production schema path)"
-ART_DATABASE_DSN="${SOURCE_DSN}" python "${REPO_ROOT}/scripts/run_migrations.py" upgrade head
+ART_MIGRATION_DATABASE_DSN="${SOURCE_DSN}" ART_DATABASE_DSN="${SOURCE_DSN}" python "${REPO_ROOT}/scripts/run_migrations.py" upgrade head
 
 log "step 3/9: seeding representative rows across every coordination table"
 RUN_ID="$(python -c 'import uuid; print(uuid.uuid4())')"
