@@ -97,6 +97,11 @@ spec:
         - name: secrets
           secret:
             secretName: {{ .Values.secrets.mountedSecretName }}
+            # Only the files this pod reads: the schema-owner DSN (databaseMigrationDsnSecretName) is for the migration Job alone.
+            items:
+              - {key: {{ .Values.secrets.approvalSecretName | quote }}, path: {{ .Values.secrets.approvalSecretName | quote }}}
+              - {key: {{ .Values.secrets.databaseDsnSecretName | quote }}, path: {{ .Values.secrets.databaseDsnSecretName | quote }}}
+              - {key: {{ .Values.secrets.brokerCredentialSecretName | quote }}, path: {{ .Values.secrets.brokerCredentialSecretName | quote }}}
         - name: tmp
           emptyDir:
             medium: Memory

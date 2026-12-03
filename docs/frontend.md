@@ -53,6 +53,20 @@ public client (no client secret) and list the redirect URI as both a redirect an
 | `VITE_OIDC_SCOPE` | Optional, default `openid profile email`. |
 | `VITE_OIDC_REDIRECT_URI` | Optional, default `<origin>/`. |
 | `VITE_OIDC_STEP_UP_ACR` | Optional `acr_values` sent with step-up sign-in; the value is IdP-specific. |
+| `VITE_OIDC_AUDIENCE` | Optional API audience, sent as `audience` on the authorize request. Required for Auth0, which otherwise issues an access token without the API audience (every `/api/v1/identity` call then returns 401). Use the same value as `ART_OIDC_AUDIENCE`. |
+
+Token requirements. The console uses the **access token** as the API bearer, and the backend rejects it
+unless it carries (a) the API audience (`ART_OIDC_AUDIENCE`; Keycloak needs an audience mapper, Auth0
+needs `VITE_OIDC_AUDIENCE`, Entra/Okta need the API registered as the token resource), (b) the
+organization claim named by `ART_OIDC_ORGANIZATION_CLAIM` (default `org_id`; a single-tenant deployment
+may set `ART_OIDC_DEFAULT_ORGANIZATION` instead), (c) a `roles` claim (a string or list of API role
+names; `role` is accepted as a fallback), and, if step-up is used, the claim configured in
+`ART_OIDC_MFA_CLAIM` / `ART_OIDC_MFA_VALUES`. The access-token lifetime must not exceed
+`ART_OIDC_MAX_TOKEN_LIFETIME_SECONDS` (default 3600). Recommended: 30-60 minutes. The console does not
+refresh tokens: when the token expires the next API call returns 401 and the user is signed out. The
+console shows a "Session expires in N min" notice during the last two minutes (read from the token's `exp`, for display only) and keeps the approval rationale being typed in `sessionStorage` (never tokens)
+so it is restored after signing in again; logout clears it. `deploy/dev-idp/realm-art.json` defines a
+ready-made `art-sim-console` public client for local development.
 
 Flow: `state`, `nonce` and the PKCE verifier come from `crypto.getRandomValues`; only the
 verifier, nonce and current route are kept in `sessionStorage` under the `state`, and that entry is
@@ -65,8 +79,7 @@ a page reload therefore signs in again, silently when the IdP session is alive. 
 `/api/v1/logout` and then the IdP `end_session_endpoint` (with an in-memory `id_token_hint`) when it
 is advertised.
 
-Step-up: when an approval needs MFA (`MFA_REQUIRED`, or the session has `mfa_satisfied=false`), the
-approval UI shows **Sign in again with MFA**, which restarts the flow with `max_age=0` (and
+Step-up: when the server answers an approval with `403 MFA_REQUIRED`, the approval UI (simulation approval and Mesh) shows **Sign in again with MFA**, which restarts the flow with `max_age=0` (and
 `acr_values` when `VITE_OIDC_STEP_UP_ACR` is set). The new token replaces the old one only after the
 backend verifies it.
 

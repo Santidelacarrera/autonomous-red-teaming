@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import StrEnum
-from typing import ClassVar, Protocol
+from typing import ClassVar, Protocol, runtime_checkable
 from uuid import UUID
 
 from art_sim.platform.models import (
@@ -177,3 +178,16 @@ class ServerOperationalStore(OperationalStore, Protocol):
 
     async def close(self) -> None:
         """Drain and close the server connection pool."""
+
+
+@runtime_checkable
+class RunReconciliationStore(Protocol):
+    """Optional store capability the worker's reconciler uses to recover runs nothing else will pick up."""
+
+    async def expire_pending_approvals(self, *, limit: int = 50) -> int:
+        """Close ``WAITING_APPROVAL`` runs past their review window as REJECTED / APPROVAL_EXPIRED."""
+
+    async def list_orphaned_runs(
+        self, *, lease_expired_before: datetime, limit: int = 50
+    ) -> tuple[SimulationRun, ...]:
+        """``RUNNING`` runs whose worker lease expired before the given instant."""

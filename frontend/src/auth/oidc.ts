@@ -23,6 +23,8 @@ export interface OidcConfig {
   readonly scope: string;
   readonly redirectUri: string;
   readonly stepUpAcr?: string;
+  /** API audience (ART_OIDC_AUDIENCE). Auth0 only puts it in the access token when asked on the authorize request. */
+  readonly audience?: string;
 }
 
 /** Returns null unless both the issuer and the client id are configured. */
@@ -36,6 +38,7 @@ export function readOidcConfig(env: Readonly<Record<string, string | undefined>>
     scope: env.VITE_OIDC_SCOPE?.trim() || "openid profile email",
     redirectUri: env.VITE_OIDC_REDIRECT_URI?.trim() || `${origin}/`,
     stepUpAcr: env.VITE_OIDC_STEP_UP_ACR?.trim() || undefined,
+    audience: env.VITE_OIDC_AUDIENCE?.trim() || undefined,
   };
 }
 
@@ -76,6 +79,7 @@ export function createBrowserOidcAdapter(
       url.searchParams.set("nonce", nonce);
       url.searchParams.set("code_challenge", await challengeFor(verifier));
       url.searchParams.set("code_challenge_method", "S256");
+      if (config.audience) url.searchParams.set("audience", config.audience);
       if (options.stepUp) {
         url.searchParams.set("max_age", "0");
         if (config.stepUpAcr) url.searchParams.set("acr_values", config.stepUpAcr);

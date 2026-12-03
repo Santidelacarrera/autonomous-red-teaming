@@ -31,9 +31,26 @@ RUN for v in VITE_OIDC_ISSUER VITE_OIDC_CLIENT_ID VITE_OIDC_SCOPE VITE_OIDC_REDI
     done \
     && npm run build
 
-FROM caddy:2.9-alpine@sha256:b4e3952384eb9524a887633ce65c752dd7c71314d2c2acf98cd5c715aaa534f0 AS runtime
+FROM caddy:2.11-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS runtime
+
+# The official image grants /usr/bin/caddy the file capability cap_net_bind_service=+ep. Under the
+# hardened pod/container settings (drop ALL, no-new-privileges, non-root) the kernel refuses to exec
+# a binary whose file capabilities exceed the bounding set ("operation not permitted"), so the
+# capability is stripped and the process runs as uid 10001, like the API image. Ports below 1024
+# (the compose edge's 80/443) then need `sysctls: net.ipv4.ip_unprivileged_port_start=0`, set in
+# deploy/edge/docker-compose.edge.yml; the Helm console listens on 8080 and needs nothing.
+# `apk upgrade` picks up the distribution's security fixes newer than the pinned base (as the API image's apt-get upgrade does).
+RUN apk upgrade --no-cache \
+    && apk add --no-cache libcap \
+    && setcap -r /usr/bin/caddy \
+    && apk del libcap \
+    && adduser -D -H -u 10001 -s /sbin/nologin art \
+    && mkdir -p /config /data \
+    # The base image leaves /config/caddy and /data/caddy owned by root.
+    && chown -R 10001:10001 /config /data
 
 COPY deploy/edge/Caddyfile deploy/edge/Caddyfile.static /etc/caddy/
 COPY --from=build /app/frontend/dist /srv
 
+USER 10001:10001
 EXPOSE 80 443 8080

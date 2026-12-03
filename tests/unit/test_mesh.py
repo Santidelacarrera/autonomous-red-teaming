@@ -35,6 +35,7 @@ from art_sim.mesh.models import (
     ValidationStatus,
     VerificationStatus,
 )
+from art_sim.mesh.report import build_report
 from art_sim.mesh.validation import ValidationEngine
 
 NOW = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
@@ -320,6 +321,19 @@ def test_incomplete_rollback_is_not_reported_as_success() -> None:
     m = MeshOrchestrator(ORG, adapter, _DEP_RULES, policy(allowed_keys=frozenset({"public_access", "dep"})))
     (inc,) = m.scan("lab-1", NOW)
     assert inc.state is IncidentState.BLOCKED and inc.history[-1][1] == "rollback_incomplete"
+    report = build_report(ORG, [inc], {"intact": True, "total": 0}, "test", NOW)
+    assert report["summary"]["rolled_back"] == 1 and report["summary"]["blocked"] == 1  # the revert did happen
+
+
+def test_unrelated_drift_while_awaiting_approval_is_not_a_regression_of_the_fix() -> None:
+    m, adapter = mesh({"public_access": False, "tls_min": "1.0", "mfa": True})  # only R-TLS violated at scan time
+    (inc,) = m.scan("lab-1", NOW)
+    assert inc.state is IncidentState.AWAITING_APPROVAL and inc.baseline == frozenset({"R-TLS"})
+    adapter.tamper("lab-1", "public_access", True)  # unrelated rule R-PUBLIC breaks while the human decides
+    done = m.approve(inc.incident_id, approval(inc.artifact), NOW)  # type: ignore[arg-type]
+    assert done.state is IncidentState.VERIFIED and adapter.read("lab-1")["tls_min"] == "1.2"
+    assert done.verifications[-1].new_violations == frozenset()
+    assert m.monitor(inc.incident_id, NOW).state is IncidentState.VERIFIED  # monitoring uses the same reference
 
 
 def test_validation_blocks_a_fix_that_the_sandbox_can_see_breaks_another_rule() -> None:

@@ -4,6 +4,7 @@ import { SimulationApi } from "./api/simulations";
 import type { Page, SimulationRun, SimulationStatus } from "./api/types";
 import { AuthProvider } from "./auth/AuthProvider";
 import { createBrowserOidcAdapter, readOidcConfig } from "./auth/oidc";
+import { SessionExpiryNotice } from "./auth/SessionExpiryNotice";
 import { useAuth } from "./auth/useAuth";
 import { AppShell, type AppView } from "./components/AppShell";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -82,11 +83,11 @@ function CommandCenter() {
   else if (route.view === "simulations") content = <SimulationListPage page={page} status={status} loading={loading} error={error} onStatus={selectStatus} onRefresh={() => void loadRuns(page?.offset ?? 0)} onSelect={openRun} onPageChange={(offset) => void loadRuns(offset)} onCreate={() => navigate("new-simulation")} canCreate={canCreate} />;
   else if (route.view === "new-simulation") content = canCreate ? <NewSimulationPage api={api} canCreate onCreated={openRun} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else if (route.view === "priorities") content = auth.hasPermission("inventory:read") ? <PrioritiesPage api={api} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
-  else if (route.view === "mesh") content = auth.hasPermission("mesh:read") ? <MeshPage api={api} canOperate={auth.hasPermission("mesh:operate")} stepUpRequired={!identity.authentication.mfa_satisfied} onStepUp={onStepUp} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
+  else if (route.view === "mesh") content = auth.hasPermission("mesh:read") ? <MeshPage api={api} canOperate={auth.hasPermission("mesh:operate")} onStepUp={onStepUp} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else if (route.view === "security") content = canAdmin ? <SecurityPage api={api} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else if (route.view === "governance") content = auth.hasPermission("compliance:read") || auth.hasPermission("billing:read") ? <GovernancePage api={api} canCompliance={auth.hasPermission("compliance:read")} canBilling={auth.hasPermission("billing:read")} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
-  else content = <SimulationDetailPage key={route.runId} api={api} runId={route.runId ?? ""} canApprove={canApprove} stepUpRequired={!identity.authentication.mfa_satisfied} onStepUp={onStepUp} canCancel={canCancel} canReadAudit={canReadAudit} canReadRisk={canReadRisk} onBack={() => navigate("simulations")} />;
-  return <AppShell view={route.view} apiStatus={apiStatus} lastRequestId={lastRequestId} onNavigate={navigate} identity={identity} onLogout={() => void auth.logout()}><ErrorBoundary key={route.view + (route.runId ?? "")}>{content}</ErrorBoundary></AppShell>;
+  else content = <SimulationDetailPage key={route.runId} api={api} runId={route.runId ?? ""} canApprove={canApprove} onStepUp={onStepUp} canCancel={canCancel} canReadAudit={canReadAudit} canReadRisk={canReadRisk} onBack={() => navigate("simulations")} />;
+  return <AppShell view={route.view} apiStatus={apiStatus} lastRequestId={lastRequestId} onNavigate={navigate} identity={identity} onLogout={() => void auth.logout()}><SessionExpiryNotice token={auth.token} /><ErrorBoundary key={route.view + (route.runId ?? "")}>{content}</ErrorBoundary></AppShell>;
 }
 
 function readRoute(): Route {

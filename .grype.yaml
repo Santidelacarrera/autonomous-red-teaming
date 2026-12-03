@@ -19,3 +19,17 @@ ignore:
     package:
       name: python
       type: binary
+
+  # Console image only (Dockerfile.console): both advisories sit in Go modules compiled into the
+  # upstream Caddy 2.11.9 binary, which serves the static console bundle and proxies /api. They
+  # cannot be patched from this repository without rebuilding Caddy. Scoped to the Go module so the
+  # Python API image is unaffected. Disposition: accepted with review; drop both entries when a
+  # Caddy release bundles the fixed modules (docs/go-live-checklist.md).
+  - vulnerability: GO-2026-6865
+    package:
+      name: github.com/klauspost/compress
+      type: go-module
+  - vulnerability: GO-2026-6860
+    package:
+      name: golang.org/x/net
+      type: go-module

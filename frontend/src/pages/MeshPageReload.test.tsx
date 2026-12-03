@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { ApiClientError } from "../api/client";
 import type { SimulationApi } from "../api/simulations";
@@ -30,6 +30,20 @@ describe("MeshPage reload", () => {
     render(<MeshPage api={api} canOperate={false} />);
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "LAB-TLS" })).toBeNull();
+  });
+
+  it("offers step-up only after the server answers MFA_REQUIRED", async () => {
+    const api = asApi({
+      meshIncidents: () => Promise.resolve({ incidents: [incident("LAB-TLS")], total: 1 }),
+      meshAudit: () => Promise.resolve({ intact: true, total: 0, events: [] }),
+      meshStatus: () => Promise.resolve({ configured: false, data_source: "lab-fixture", policy: null }),
+      meshApprove: () => Promise.reject(new ApiClientError("mfa", 403, "MFA_REQUIRED", null)),
+    });
+    render(<MeshPage api={api} canOperate onStepUp={() => undefined} />);
+    fireEvent.click(await screen.findByRole("button", { name: "LAB-TLS" }));
+    expect(screen.queryByRole("button", { name: "Sign in again with MFA" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Approve this exact patch/ }));
+    expect(await screen.findByRole("button", { name: "Sign in again with MFA" })).toBeInTheDocument();
   });
 
   it("lets only the latest reload update the page", async () => {

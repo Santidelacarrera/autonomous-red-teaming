@@ -21,7 +21,6 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -r requirements.lock
-      - run: python -m pip install "alembic>=1.13,<2.0" "sqlalchemy[asyncio]>=2.0,<3.0"
       - run: python -m pip install -e . --no-deps
       - name: Run the backup/failure/restore/verify drill
         run: bash scripts/backup_restore_drill.sh

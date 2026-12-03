@@ -64,9 +64,13 @@ CREATE TABLE IF NOT EXISTS audit_events (
   run_id UUID NOT NULL REFERENCES simulation_runs(run_id), payload TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS api_idempotency (
-  idempotency_key TEXT PRIMARY KEY, run_id UUID NOT NULL REFERENCES simulation_runs(run_id),
-  scenario_id TEXT NOT NULL
+  idempotency_key TEXT PRIMARY KEY, run_id UUID NOT NULL, scenario_id TEXT NOT NULL
 );
+ALTER TABLE api_idempotency DROP CONSTRAINT IF EXISTS api_idempotency_run_id_fkey;
+ALTER TABLE simulation_runs ADD COLUMN IF NOT EXISTS organization_id TEXT
+  GENERATED ALWAYS AS (COALESCE((payload::jsonb)->>'organization_id', 'default')) STORED;
+CREATE INDEX IF NOT EXISTS ix_simulation_runs_organization_updated_at
+  ON simulation_runs (organization_id, updated_at DESC);
 CREATE TABLE IF NOT EXISTS worker_leases (
   run_id UUID PRIMARY KEY REFERENCES simulation_runs(run_id), owner_id TEXT NOT NULL,
   attempt INTEGER NOT NULL, fencing_token BIGINT NOT NULL, acquired_at TIMESTAMPTZ NOT NULL,
@@ -191,6 +195,10 @@ _TABLE_NAMES = (
     "simulation_reviews",
 )
 
+# Ends a lease. The fencing token is bumped so a heartbeat renew that was already in flight (it read its
+# clock before the release committed, so ``lease_expires_at > now`` would still hold) cannot revive it.
+_END_LEASE = "UPDATE worker_leases SET lease_expires_at=$1, fencing_token=fencing_token+1 WHERE run_id=$2"
+
 _EXECUTABLE = frozenset(
     {SimulationRunStatus.CREATED, SimulationRunStatus.RUNNING, SimulationRunStatus.RESUMING}
 )
@@ -246,7 +254,13 @@ class PostgresOperationalStore:
                 "SELECT count(*) FROM unnest($1::text[]) AS t(name) WHERE to_regclass(t.name) IS NOT NULL",
                 list(_TABLE_NAMES),
             )
-            if present != len(_TABLE_NAMES):
+            # The tenant column comes from migration 0003; a development database built by an older
+            # _SCHEMA lacks it, and list_runs filters on it.
+            has_tenant_column = await conn.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('simulation_runs') "
+                "AND attname = 'organization_id' AND NOT attisdropped)"
+            )
+            if present != len(_TABLE_NAMES) or not has_tenant_column:
                 await conn.execute(_SCHEMA)
 
     # ---- checkpoints -------------------------------------------------------------------
@@ -312,7 +326,9 @@ class PostgresOperationalStore:
                     raise OperationalStoreError("Idempotency key was already used for another scenario")
                 payload = await conn.fetchval("SELECT payload FROM simulation_runs WHERE run_id=$1", existing["run_id"])
                 if payload is None:
-                    raise OperationalStoreError("Idempotency record references an unavailable run")
+                    raise OperationalStoreError(
+                        "Idempotency key was already used by a run that retention has since purged"
+                    )
                 return SimulationRun.model_validate_json(str(payload)), False
             try:
                 await conn.execute(
@@ -351,9 +367,10 @@ class PostgresOperationalStore:
             parameters.append(status.value)
             clauses.append(f"status=${len(parameters)}")
         if organization_id is not None:
-            # Rows written before tenancy existed carry no key and belong to "default".
+            # The generated column (migration 0003) is COALESCE(payload->>'organization_id','default'), so rows
+            # written before tenancy existed still belong to "default"; filtering on it uses its index.
             parameters.append(organization_id)
-            clauses.append(f"COALESCE((payload::jsonb)->>'organization_id','default')=${len(parameters)}")
+            clauses.append(f"organization_id=${len(parameters)}")
         where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
         parameters.extend((limit, offset))
         # `where` is assembled only from the constant fragments above plus `$n` placeholders;
@@ -422,15 +439,7 @@ class PostgresOperationalStore:
             expired = self._approval_ttl is not None and now - (run.approval_requested_at or run.updated_at) > self._approval_ttl
             if expired and decision is ApprovalDecision.APPROVED:
                 # A human may always reject, but a late approval is refused: close the run so it is purged, not stranded.
-                SimulationRunStateMachine.require(run.status, SimulationRunStatus.REJECTED)
-                await self._write_run(conn, run.model_copy(update={
-                    "approval_status": ApprovalStatus.REJECTED, "status": SimulationRunStatus.REJECTED,
-                    "error_code": "APPROVAL_EXPIRED", "updated_at": now,
-                }))
-                await self._append_event(conn, AuditEvent(
-                    run_id=run_id, event_type="simulation.approval_expired", actor="system:approval-expiry",
-                    status="rejected", metadata={"error_code": "APPROVAL_EXPIRED"},
-                ))
+                await self._close_expired_approval(conn, run, now)
             else:
                 approval_status = ApprovalStatus.APPROVED if decision is ApprovalDecision.APPROVED else ApprovalStatus.REJECTED
                 SimulationRunStateMachine.require(run.status, SimulationRunStatus.RESUMING)
@@ -446,6 +455,56 @@ class PostgresOperationalStore:
                 return updated
         # Raised after the transaction committed the terminal REJECTED state.
         raise ApprovalExpiredError("The review window for this simulation has closed")
+
+    async def _close_expired_approval(self, conn: Any, run: SimulationRun, now: datetime) -> None:
+        SimulationRunStateMachine.require(run.status, SimulationRunStatus.REJECTED)
+        await self._write_run(conn, run.model_copy(update={
+            "approval_status": ApprovalStatus.REJECTED, "status": SimulationRunStatus.REJECTED,
+            "error_code": "APPROVAL_EXPIRED", "updated_at": now,
+        }))
+        await self._append_event(conn, AuditEvent(
+            run_id=run.run_id, event_type="simulation.approval_expired", actor="system:approval-expiry",
+            status="rejected", metadata={"error_code": "APPROVAL_EXPIRED"},
+        ))
+
+    async def expire_pending_approvals(self, *, limit: int = 50) -> int:
+        """Close up to ``limit`` ``WAITING_APPROVAL`` runs whose review window has passed (REJECTED / APPROVAL_EXPIRED).
+
+        The same transition ``decide`` applies to a late approval, so nobody has to decide for a stranded run
+        to become purgeable. Rows are claimed with SKIP LOCKED and re-checked under the lock.
+        """
+        if self._approval_ttl is None:
+            return 0
+        now = self._now()
+        closed = 0
+        async with self._pool.acquire() as conn, conn.transaction():
+            # updated_at equals approval_requested_at while a run waits; the payload anchor is re-checked below.
+            rows = await conn.fetch(
+                "SELECT payload FROM simulation_runs WHERE status=$1 AND approval_status=$2 AND updated_at < $3 "
+                "ORDER BY updated_at LIMIT $4 FOR UPDATE SKIP LOCKED",
+                SimulationRunStatus.WAITING_APPROVAL.value, ApprovalStatus.PENDING.value,
+                now - self._approval_ttl, limit,
+            )
+            for row in rows:
+                run = SimulationRun.model_validate_json(str(row["payload"]))
+                if now - (run.approval_requested_at or run.updated_at) > self._approval_ttl:
+                    await self._close_expired_approval(conn, run, now)
+                    closed += 1
+        return closed
+
+    async def list_orphaned_runs(self, *, lease_expired_before: datetime, limit: int = 50) -> tuple[SimulationRun, ...]:
+        """``RUNNING`` runs whose worker lease expired before ``lease_expired_before`` (oldest lease first).
+
+        A live lease is never listed: re-dispatching it would only be NOT_CLAIMED. Runs listed here lost
+        their job message (broker outage past every delivery attempt) and nothing else will pick them up.
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT r.payload FROM simulation_runs r JOIN worker_leases l ON l.run_id = r.run_id "
+                "WHERE r.status=$1 AND l.lease_expires_at < $2 ORDER BY l.lease_expires_at LIMIT $3",
+                SimulationRunStatus.RUNNING.value, lease_expired_before, limit,
+            )
+        return tuple(SimulationRun.model_validate_json(str(row["payload"])) for row in rows)
 
     # ---- execution ownership / lease / fencing ----------------------------------------
 
@@ -519,8 +578,7 @@ class PostgresOperationalStore:
         async with self._pool.acquire() as conn, conn.transaction():
             await self._owned_run(conn, run_id, owner_id, fencing_token)
             await conn.execute(
-                "UPDATE worker_leases SET lease_expires_at=$1 WHERE run_id=$2 AND owner_id=$3 AND fencing_token=$4",
-                now, run_id, owner_id, fencing_token,
+                f"{_END_LEASE} AND owner_id=$3 AND fencing_token=$4", now, run_id, owner_id, fencing_token,
             )
             await self._append_event(conn, AuditEvent(
                 run_id=run_id, event_type="simulation.lease_released", actor=f"worker:{owner_id}",
@@ -546,7 +604,7 @@ class PostgresOperationalStore:
             # Recovery budget restarts for the post-approval phase; attempts stay monotonic.
             updated = run.model_copy(update={"status": target, "review_ready": review is not None, "approval_requested_at": now, "updated_at": now, "attempt_base": int(attempt) if attempt is not None else 0})
             await self._write_run(conn, updated)
-            await conn.execute("UPDATE worker_leases SET lease_expires_at=$1 WHERE run_id=$2", now, run_id)
+            await conn.execute(_END_LEASE, now, run_id)
             await self._append_event(conn, AuditEvent(
                 run_id=run_id,
                 event_type="simulation.cancelled" if target is SimulationRunStatus.CANCELLED else "simulation.waiting_approval",
@@ -580,7 +638,7 @@ class PostgresOperationalStore:
                 "updated_at": now,
             })
             await self._write_run(conn, updated)
-            await conn.execute("UPDATE worker_leases SET lease_expires_at=$1 WHERE run_id=$2", now, artifacts.run_id)
+            await conn.execute(_END_LEASE, now, artifacts.run_id)
             await self._append_event(conn, AuditEvent(
                 run_id=artifacts.run_id, event_type="simulation.completed", actor=f"worker:{owner_id}",
                 status="succeeded", metadata={"trace_id": str(artifacts.trace_id)},
@@ -611,7 +669,7 @@ class PostgresOperationalStore:
                 "updated_at": now,
             })
             await self._write_run(conn, updated)
-            await conn.execute("UPDATE worker_leases SET lease_expires_at=$1 WHERE run_id=$2", now, run_id)
+            await conn.execute(_END_LEASE, now, run_id)
             await self._append_event(conn, AuditEvent(
                 run_id=run_id,
                 event_type=(
@@ -664,7 +722,7 @@ class PostgresOperationalStore:
             SimulationRunStateMachine.require(run.status, SimulationRunStatus.CANCELLED)
             updated = run.model_copy(update={"status": SimulationRunStatus.CANCELLED, "updated_at": now})
             await self._write_run(conn, updated)
-            await conn.execute("UPDATE worker_leases SET lease_expires_at=$1 WHERE run_id=$2", now, run_id)
+            await conn.execute(_END_LEASE, now, run_id)
             await self._append_event(conn, AuditEvent(
                 run_id=run_id, event_type="simulation.cancelled", actor=f"worker:{owner_id}",
                 status="cancelled", metadata={"fencing_token": str(fencing_token)},
@@ -736,7 +794,11 @@ class PostgresOperationalStore:
                 return total
 
     async def purge_expired_runs(self, *, older_than: datetime, dry_run: bool) -> int:
-        """Delete terminal runs (and every dependent row) last updated before ``older_than``."""
+        """Delete terminal runs (and every dependent row) last updated before ``older_than``.
+
+        ``api_idempotency`` rows stay as tombstones (no foreign key since migration 0009): the usage ledger
+        outlives the run, so a replayed key must keep answering a conflict instead of creating a free run.
+        """
         return await self._purge_batched(
             source="simulation_runs sr",
             where="sr.status = ANY($1::text[]) AND sr.updated_at < $2",
@@ -747,7 +809,6 @@ class PostgresOperationalStore:
                 "workflow_checkpoints",
                 "worker_leases",
                 "audit_events",
-                "api_idempotency",
                 "simulation_runs",
             ),
             older_than=older_than,

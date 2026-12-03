@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import time
-from itertools import permutations
+from itertools import pairwise, permutations
 from uuid import UUID
 
 import pytest
 from test_exposure import NET, _asset, _gateway_scenario, _graph
 
-from art_sim.domain.models import AssetType
+from art_sim.domain.models import Asset, AssetType, Criticality, RelationshipType, Vulnerability
 from art_sim.exposure import ChokePointEngine, ExposureGraph, analyse_exposure, enumerate_routes
 from art_sim.exposure import algorithms as algorithms_module
 from art_sim.exposure import choke_points as choke_points_module
 from art_sim.exposure.serialize import exposure_dict
+from art_sim.intel.prioritization import Finding, FindingStatus, prioritize
 from art_sim.inventory import InMemoryInventoryStore, InventoryService
 from art_sim.inventory import service as service_module
 
@@ -130,6 +131,60 @@ def test_exhausted_budget_with_no_routes_is_unknown_exposure_not_unreachable(mon
     assert shares is None and lower_bound
     body = exposure_dict(g, report, analyse_exposure(g))
     assert "routes" in body["skipped"]
+
+
+def _chain(hops: int) -> tuple[dict[str, Asset], list[tuple[str, str, RelationshipType]]]:
+    """internet -> c1 -> ... -> db with exactly ``hops`` edges."""
+    a = {f"c{i}": _asset(f"c{i}") for i in range(1, hops)}
+    a["net"], a["db"] = _asset("internet", AssetType.INTERNET), _asset("db", AssetType.DATABASE, crown=True)
+    names = ["net", *(f"c{i}" for i in range(1, hops)), "db"]
+    return a, [(x, y, NET) for x, y in pairwise(names)]
+
+
+def test_route_beyond_the_hop_bound_is_unknown_exposure_not_zero() -> None:
+    a, links = _chain(9)  # 9 hops > default bound of 8
+    g = _graph(a, links)
+    enum = enumerate_routes(g)
+    assert enum.routes == () and enum.truncated and not enum.steps_exhausted and enum.exposure_unknown
+    shares, lower_bound = choke_points_module.route_mass_share(g)
+    assert shares is None and lower_bound
+    report = ChokePointEngine().analyse(g)
+    assert "routes" in report.skipped and not any("No entry point reaches" in n for n in report.notes)
+    vuln = Vulnerability(cve_id="CVE-2024-0001", title="x", severity=Criticality.HIGH, cvss_score=8.0,
+                         affected_asset_id=a["c1"].asset_id)
+    finding = Finding(vuln, FindingStatus.DETECTED)
+    ranked = prioritize([finding], {x.asset_id: x for x in a.values()}, path_share=shares)[0]
+    assert "attack_path" in ranked.missing_factors
+    # a chain that fits the bound is still measured, not unknown
+    ok_a, ok_links = _chain(8)
+    ok = choke_points_module.route_mass_share(_graph(ok_a, ok_links))[0]
+    assert ok is not None and ok[ok_a["db"].asset_id] == 1.0
+
+
+def test_hop_bound_prunes_only_branches_that_could_reach_a_target() -> None:
+    a = {"net": _asset("internet", AssetType.INTERNET), "db": _asset("db", AssetType.DATABASE, crown=True)}
+    a |= {f"d{i}": _asset(f"d{i}") for i in range(1, 12)}  # long dead-end chain, never reaches the target
+    names = ["net", *(f"d{i}" for i in range(1, 12))]
+    g = _graph(a, [(x, y, NET) for x, y in pairwise(names)])
+    enum = enumerate_routes(g)
+    assert enum.routes == () and not enum.truncated  # genuinely no route: still reported as "none"
+
+
+def test_isolation_is_not_claimed_when_a_longer_bypass_exists_beyond_the_hop_bound() -> None:
+    a = {"net": _asset("internet", AssetType.INTERNET), "short": _asset("short"), "db": _asset("db", AssetType.DATABASE, crown=True)}
+    a |= {f"b{i}": _asset(f"b{i}") for i in range(1, 10)}
+    bypass = ["net", *(f"b{i}" for i in range(1, 10)), "db"]  # 10 hops
+    links = [("net", "short", NET), ("short", "db", NET), *((x, y, NET) for x, y in pairwise(bypass))]
+    g = _graph(a, links)
+    report = ChokePointEngine().analyse(g)
+    assert report.routes_total == 1 and report.routes_truncated and any("lower bounds" in n for n in report.notes)
+    short = next(cp for cp in report.ranking if cp.label == "short" and cp.candidate.node is not None)
+    assert short.risk_reduction == 1.0  # of the routes seen...
+    assert short.targets_isolated == () and short.targets_still_reachable == (a["db"].asset_id,)
+    assert "Fully isolates" not in short.explanation
+    # control: without the bypass the same fix does isolate the target
+    plain = ChokePointEngine().analyse(_graph(a, links[:2]))
+    assert next(cp for cp in plain.ranking if cp.label == "short").targets_isolated == (a["db"].asset_id,)
 
 
 def test_genuinely_unreachable_target_still_reports_no_exposure() -> None:

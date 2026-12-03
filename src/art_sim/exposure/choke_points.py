@@ -29,6 +29,7 @@ from art_sim.exposure.algorithms import (
     MinCut,
     betweenness_centrality,
     minimum_cut,
+    multi_source_bfs,
     within_quadratic_budget,
 )
 from art_sim.exposure.graph import ExposureGraph
@@ -176,12 +177,13 @@ class ChokePointEngine:
             )
         elif enumeration.truncated:
             notes.append(
-                f"Route enumeration hit the bound of {self._max_routes}; reductions are lower bounds."
+                f"Route enumeration hit a bound ({self._max_routes} routes or {self._max_hops} hops); "
+                "reductions are lower bounds."
             )
         if not routes:
             unknown = enumeration.exposure_unknown
             notes.append(
-                "Exposure is unknown: the route search budget was exhausted before any route was found; "
+                "Exposure is unknown: the route search hit a bound (hops or step budget) before any route was found; "
                 "this does not mean no entry point reaches a protected target."
                 if unknown
                 else "No entry point reaches a protected target within the hop bound."
@@ -296,8 +298,14 @@ class ChokePointEngine:
         before_targets = {r.target for r in routes}
         after_targets = {r.target for r in survivors}
         hit_targets = {routes[i].target for i in hit}
-        isolated = tuple(sorted(before_targets - after_targets, key=str))
-        still = tuple(sorted(hit_targets & after_targets, key=str))
+        gone = before_targets - after_targets
+        bypassed: set[UUID] = set()
+        if gone and enumeration.truncated:
+            # Routes beyond the bound are unseen: only claim isolation when the graph without the candidate
+            # really leaves the target unreachable (hop-unbounded reachability).
+            bypassed = _still_reachable(graph, candidate, gone)
+        isolated = tuple(sorted(gone - bypassed, key=str))
+        still = tuple(sorted((hit_targets & after_targets) | bypassed, key=str))
         alt = sum(1 for r in survivors if r.target in hit_targets)
         node = candidate.node
         b = between.get(node, 0.0) if node is not None else 0.0
@@ -410,6 +418,21 @@ class ChokePointEngine:
         return tuple(plan)
 
 
+def _still_reachable(graph: ExposureGraph, candidate: Candidate, targets: set[UUID]) -> set[UUID]:
+    """Targets an entry point still reaches (any hop count) once the candidate is fixed."""
+    if candidate.kind is CandidateKind.NODE:
+        if candidate.node is None:
+            raise ValueError("node candidate without a node")
+        after = graph.without(nodes=(candidate.node,))
+    else:
+        if candidate.edge is None:
+            raise ValueError("edge candidate without an edge")
+        u, v = candidate.edge
+        after = graph.without(edges=tuple((e.source, e.target, e.relationship) for e in graph.out_edges(u) if e.target == v))
+    reached = multi_source_bfs(after, sorted(after.entry_points, key=str))
+    return {t for t in targets if t in reached}
+
+
 def _with_rank(cp: ChokePoint, rank: int) -> ChokePoint:
     return replace(cp, reduction_rank=rank)
 
@@ -448,7 +471,8 @@ def route_mass_share(
     value here means exactly "this fraction of the weighted attack surface passes through this
     asset". Entry points are excluded (an attacker starts there); intermediates and targets count.
     The flag is ``True`` when route enumeration hit its bound, so every share is then a lower bound.
-    The shares are ``None`` (unavailable, not zero) when the step budget ran out before any route was found.
+    The shares are ``None`` (unavailable, not zero) when a bound (hops or step budget) cut the search
+    before any route was found.
     """
     enumeration = enumerate_routes(graph, max_hops=max_hops, max_routes=max_routes)
     if enumeration.exposure_unknown:

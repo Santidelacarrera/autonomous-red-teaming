@@ -8,9 +8,11 @@ import { STATE_TONE, canClose, canDecide, outcome, riskLabel, scopeNotice } from
 
 interface Loaded { readonly loading: boolean; readonly error: unknown; readonly incidents: MeshIncident[]; readonly total: number; readonly audit: MeshAudit | null; readonly status: MeshStatus | null; readonly partial: boolean; }
 
-export function MeshPage({ api, canOperate, stepUpRequired = false, onStepUp }: { readonly api: SimulationApi; readonly canOperate: boolean; readonly stepUpRequired?: boolean; readonly onStepUp?: () => void }) {
+export function MeshPage({ api, canOperate, onStepUp }: { readonly api: SimulationApi; readonly canOperate: boolean; readonly onStepUp?: () => void }) {
   const [state, setState] = useState<Loaded>({ loading: true, error: null, incidents: [], total: 0, audit: null, status: null, partial: false });
   const [notice, setNotice] = useState<string | null>(null);
+  // Set only by a real 403 MFA_REQUIRED from the server; the session claims alone cannot tell whether the server enforces MFA.
+  const [mfaRequired, setMfaRequired] = useState(false);
   const [asset, setAsset] = useState("");
   const [downloading, setDownloading] = useState(false);
   // undefined = still loading, null = unavailable; a catalog failure must never break the page.
@@ -33,7 +35,8 @@ export function MeshPage({ api, canOperate, stepUpRequired = false, onStepUp }: 
   useEffect(() => { void Promise.resolve().then(reload); }, [reload]);
   const act = async (run: () => Promise<unknown>, done: string) => {
     setNotice(null);
-    try { await run(); setNotice(done); } catch (error: unknown) { setNotice(error instanceof ApiClientError ? `${error.code}: ${error.message}` : "The operation failed; nothing was applied."); }
+    setMfaRequired(false);
+    try { await run(); setNotice(done); } catch (error: unknown) { setMfaRequired(error instanceof ApiClientError && error.code === "MFA_REQUIRED"); setNotice(error instanceof ApiClientError ? `${error.code}: ${error.message}` : "The operation failed; nothing was applied."); }
     await reload();
   };
   const download = async () => {
@@ -52,7 +55,7 @@ export function MeshPage({ api, canOperate, stepUpRequired = false, onStepUp }: 
       {state.partial ? <p className="state pending" role="status">The audit chain or scope status could not be loaded right now; incidents are shown without it. Reload to retry.</p> : null}
       {state.status ? <ScopeBanner status={state.status} /> : null}
       {catalog === undefined ? null : <p className="state" role="status">{catalogLine(catalog)}</p>}
-      <MeshView incidents={state.incidents} total={state.total} audit={state.audit} canOperate={canOperate} stepUpRequired={stepUpRequired} onStepUp={onStepUp}
+      <MeshView incidents={state.incidents} total={state.total} audit={state.audit} canOperate={canOperate} stepUpRequired={mfaRequired} onStepUp={onStepUp}
         onApprove={(i) => i.artifact ? act(() => api.meshApprove(i.incident_id, i.artifact!.sha256), "Approved: the change was bound to the exact patch you reviewed.") : Promise.resolve()}
         onReject={(i) => act(() => api.meshReject(i.incident_id), "Rejected: nothing was applied.")}
         onMonitor={(i) => act(() => api.meshMonitor(i.incident_id), "Observation tick recorded.")}

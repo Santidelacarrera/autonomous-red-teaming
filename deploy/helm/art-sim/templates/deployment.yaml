@@ -86,7 +86,9 @@ spec:
               port: http
             initialDelaySeconds: 5
             periodSeconds: 10
-            timeoutSeconds: 5
+            # Above the 5 s per-dependency check timeout (art_sim.platform.health), so a slow
+            # dependency is reported as NOT READY by the app instead of as a probe timeout.
+            timeoutSeconds: 8
             failureThreshold: 3
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
@@ -114,6 +116,11 @@ spec:
         - name: secrets
           secret:
             secretName: {{ .Values.secrets.mountedSecretName }}
+            # Only the files this pod reads: the schema-owner DSN (databaseMigrationDsnSecretName) is for the migration Job alone.
+            items:
+              - {key: {{ .Values.secrets.approvalSecretName | quote }}, path: {{ .Values.secrets.approvalSecretName | quote }}}
+              - {key: {{ .Values.secrets.databaseDsnSecretName | quote }}, path: {{ .Values.secrets.databaseDsnSecretName | quote }}}
+              - {key: {{ .Values.secrets.brokerCredentialSecretName | quote }}, path: {{ .Values.secrets.brokerCredentialSecretName | quote }}}
         - name: tmp
           emptyDir:
             medium: Memory

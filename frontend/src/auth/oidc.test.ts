@@ -25,9 +25,9 @@ function fetchStub(extra: (url: string, init?: RequestInit) => Response | undefi
   });
 }
 
-async function startAuthorization(stepUp = false) {
+async function startAuthorization(stepUp = false, cfg: OidcConfig = config) {
   const navigate = vi.fn();
-  const adapter = createBrowserOidcAdapter(config, navigate);
+  const adapter = createBrowserOidcAdapter(cfg, navigate);
   void adapter.authorizeWithPkce({ stepUp });
   await vi.waitFor(() => expect(navigate).toHaveBeenCalledOnce());
   const url = new URL(navigate.mock.calls[0][0] as string);
@@ -43,9 +43,10 @@ describe("readOidcConfig", () => {
     expect(readOidcConfig({ VITE_OIDC_ISSUER: ISSUER }, "https://app.example.com")).toBeNull();
     expect(readOidcConfig({ VITE_OIDC_CLIENT_ID: "c" }, "https://app.example.com")).toBeNull();
     expect(readOidcConfig({ VITE_OIDC_ISSUER: ISSUER, VITE_OIDC_CLIENT_ID: "c" }, "https://app.example.com"))
-      .toEqual({ issuer: ISSUER, clientId: "c", scope: "openid profile email", redirectUri: "https://app.example.com/", stepUpAcr: undefined });
+      .toEqual({ issuer: ISSUER, clientId: "c", scope: "openid profile email", redirectUri: "https://app.example.com/", stepUpAcr: undefined, audience: undefined });
     expect(readOidcConfig({ VITE_OIDC_ISSUER: ISSUER, VITE_OIDC_CLIENT_ID: "c", VITE_OIDC_SCOPE: "openid", VITE_OIDC_REDIRECT_URI: "https://x/cb", VITE_OIDC_STEP_UP_ACR: "mfa" }, "https://app.example.com"))
       .toMatchObject({ scope: "openid", redirectUri: "https://x/cb", stepUpAcr: "mfa" });
+    expect(readOidcConfig({ VITE_OIDC_ISSUER: ISSUER, VITE_OIDC_CLIENT_ID: "c", VITE_OIDC_AUDIENCE: " art-sim " }, "https://app.example.com")?.audience).toBe("art-sim");
   });
 });
 
@@ -61,6 +62,13 @@ describe("createBrowserOidcAdapter", () => {
     expect(entry?.verifier.length).toBeGreaterThanOrEqual(43);
     expect(url.searchParams.has("max_age")).toBe(false);
     expect(localStorage.length).toBe(0);
+  });
+
+  it("sends the API audience on the authorize request only when configured", async () => {
+    vi.stubGlobal("fetch", fetchStub());
+    expect((await startAuthorization()).url.searchParams.has("audience")).toBe(false);
+    sessionStorage.clear();
+    expect((await startAuthorization(false, { ...config, audience: "art-sim" })).url.searchParams.get("audience")).toBe("art-sim");
   });
 
   it("asks for a fresh MFA authentication on step-up", async () => {

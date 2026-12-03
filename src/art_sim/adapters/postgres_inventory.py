@@ -69,9 +69,9 @@ class PostgresInventoryStore:
                 added_assets = await self._upsert_assets(conn, organization_id, bundle.assets)
                 added_rels = await self._upsert_relationships(conn, organization_id, bundle.relationships)
                 added_findings = await self._upsert_findings(conn, organization_id, bundle.findings)
-                assets = int(await conn.fetchval("SELECT count(*) FROM inventory_assets"))
-                rels = int(await conn.fetchval("SELECT count(*) FROM inventory_relationships"))
-                findings = int(await conn.fetchval("SELECT count(*) FROM inventory_findings"))
+                assets = int(await conn.fetchval("SELECT count(*) FROM inventory_assets WHERE organization_id = $1", organization_id))
+                rels = int(await conn.fetchval("SELECT count(*) FROM inventory_relationships WHERE organization_id = $1", organization_id))
+                findings = int(await conn.fetchval("SELECT count(*) FROM inventory_findings WHERE organization_id = $1", organization_id))
                 if max_assets is not None and assets > max_assets:
                     raise PlanAssetLimitError(assets)
                 if (
@@ -97,11 +97,18 @@ class PostgresInventoryStore:
         try:
             async with self._pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
                 await conn.execute(_SCOPE, organization_id)
-                assets = await conn.fetch("SELECT payload FROM inventory_assets ORDER BY asset_id")
-                rels = await conn.fetch(
-                    "SELECT payload FROM inventory_relationships ORDER BY source_asset_id, target_asset_id, relationship_type"
+                # Explicit organization filter (RLS stays the backstop): lets the (organization_id, ...) primary key serve the scan.
+                assets = await conn.fetch(
+                    "SELECT payload FROM inventory_assets WHERE organization_id = $1 ORDER BY asset_id", organization_id
                 )
-                findings = await conn.fetch("SELECT payload FROM inventory_findings ORDER BY finding_id")
+                rels = await conn.fetch(
+                    "SELECT payload FROM inventory_relationships WHERE organization_id = $1 "
+                    "ORDER BY source_asset_id, target_asset_id, relationship_type",
+                    organization_id,
+                )
+                findings = await conn.fetch(
+                    "SELECT payload FROM inventory_findings WHERE organization_id = $1 ORDER BY finding_id", organization_id
+                )
         except DB_ERRORS as exc:
             raise DependencyUnavailableError("Inventory store is unavailable") from exc
         # Validating up to 20k assets / 200k findings is CPU-bound: keep it off the event loop.
@@ -111,7 +118,7 @@ class PostgresInventoryStore:
         try:
             async with self._pool.acquire() as conn, conn.transaction(readonly=True):
                 await conn.execute(_SCOPE, organization_id)
-                return int(await conn.fetchval("SELECT count(*) FROM inventory_assets"))
+                return int(await conn.fetchval("SELECT count(*) FROM inventory_assets WHERE organization_id = $1", organization_id))
         except DB_ERRORS as exc:
             raise DependencyUnavailableError("Inventory store is unavailable") from exc
 
@@ -120,9 +127,10 @@ class PostgresInventoryStore:
             async with self._pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
                 await conn.execute(_SCOPE, organization_id)
                 row = await conn.fetchrow(
-                    "SELECT (SELECT count(*) FROM inventory_assets) AS a, "
-                    "(SELECT count(*) FROM inventory_relationships) AS r, "
-                    "(SELECT count(*) FROM inventory_findings) AS f"
+                    "SELECT (SELECT count(*) FROM inventory_assets WHERE organization_id = $1) AS a, "
+                    "(SELECT count(*) FROM inventory_relationships WHERE organization_id = $1) AS r, "
+                    "(SELECT count(*) FROM inventory_findings WHERE organization_id = $1) AS f",
+                    organization_id,
                 )
         except DB_ERRORS as exc:
             raise DependencyUnavailableError("Inventory store is unavailable") from exc
@@ -136,7 +144,9 @@ class PostgresInventoryStore:
                 await conn.execute(_SCOPE, organization_id)
                 return int(
                     await conn.fetchval(
-                        "SELECT count(*) FROM inventory_assets WHERE asset_id = ANY($1::uuid[])", list(set(asset_ids))
+                        "SELECT count(*) FROM inventory_assets WHERE organization_id = $1 AND asset_id = ANY($2::uuid[])",
+                        organization_id,
+                        list(set(asset_ids)),
                     )
                 )
         except DB_ERRORS as exc:

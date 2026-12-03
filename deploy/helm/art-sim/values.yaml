@@ -53,8 +53,9 @@ worker:
 
 # The security audit log is a hash-chained JSONL file with ONE writer per file, so each pod writes
 # its own file (named after the pod) under /app/var/audit. It must survive pod restarts: keep this
-# enabled in production. Replicas share the claim, so it needs ReadWriteMany unless replicas run
-# on one node. Disabling it falls back to an emptyDir that is LOST on every restart (dev only).
+# enabled in production. The API, worker and retention pods all mount the same claim, so it needs
+# ReadWriteMany: the chart refuses ReadWriteOnce while worker or retention is enabled (Multi-Attach).
+# Disabling it falls back to an emptyDir that is LOST on every restart (dev only).
 audit:
   persistence:
     enabled: true
@@ -128,7 +129,9 @@ config:
 
 # Secret names resolved from the mounted secret volume (one file per name).
 secrets:
-  # Name of an existing Kubernetes Secret projected at /run/secrets.
+  # Name of an existing Kubernetes Secret projected at /run/secrets. The API and worker pods get only
+  # the approval, database and broker keys; the retention CronJob only the last two; the schema-owner
+  # DSN (databaseMigrationDsnSecretName) is projected into the migration Job alone (`items:`).
   mountedSecretName: art-sim-secrets
   mountPath: /run/secrets
   approvalSecretName: ART_SIM_APPROVAL_SECRET

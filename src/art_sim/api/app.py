@@ -110,7 +110,7 @@ class BatchCreateSimulationRequest(BaseModel):
 class ApprovalRequest(BaseModel):
     """One human decision; backend CAS controls all state transitions."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)  # the store strips too: pad-only reasons are a 422
 
     decision: ApprovalDecision
     reason: str = Field(min_length=10, max_length=512)
@@ -588,9 +588,9 @@ def create_app(
                 identity.organization_id,
                 _run_admission(identity.organization_id),
             )
-            if created:
+            if created:  # a replay is neither counted nor audited again (as in the batch endpoint)
                 metrics.increment("simulation_created_total")
-            await emit(request, SecurityEventType.SIMULATION_CREATED, "succeeded", identity, run.run_id)
+                await emit(request, SecurityEventType.SIMULATION_CREATED, "succeeded", identity, run.run_id)
             return {**_run_response(run), "created": created}
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Scenario is not configured") from exc
@@ -902,11 +902,17 @@ def create_app(
 
     @app.get("/api/v1/inventory/graph", tags=["inventory"])
     async def inventory_graph(
+        request: Request,
         identity: Principal = Depends(require(Permission.INVENTORY_READ)),  # noqa: B008
     ) -> dict[str, object]:
         """The caller organization's topology (assets, typed edges, finding counts) for the graph view."""
         if inventory_service is None:
             raise ResultNotAvailableError("Inventory is not configured")
+        await limit(
+            request,
+            f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("analysis", security.analysis_requests_per_minute),
+        )
         return await inventory_service.graph(identity.organization_id)
 
     @app.get("/api/v1/inventory/exposure", tags=["inventory"])

@@ -43,6 +43,21 @@
         { "name": "aud", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
           "config": { "included.custom.audience": "art-sim", "access.token.claim": "true", "id.token.claim": "false" } }
       ]
+    },
+    {
+      "clientId": "art-sim-console", "enabled": true, "publicClient": true,
+      "standardFlowEnabled": true, "directAccessGrantsEnabled": false,
+      "redirectUris": [ "http://localhost:5173/*" ],
+      "webOrigins": [ "http://localhost:5173" ],
+      "attributes": { "pkce.code.challenge.method": "S256", "post.logout.redirect.uris": "http://localhost:5173/*" },
+      "protocolMappers": [
+        { "name": "org", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": { "claim.name": "org_id", "claim.value": "acme", "jsonType.label": "String", "access.token.claim": "true", "id.token.claim": "false" } },
+        { "name": "roles", "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": { "claim.name": "roles", "multivalued": "true", "jsonType.label": "String", "access.token.claim": "true", "id.token.claim": "false" } },
+        { "name": "aud", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "art-sim", "access.token.claim": "true", "id.token.claim": "false" } }
+      ]
     }
   ]
 }

@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
         env:
           POSTGRES_PASSWORD: devpw
           POSTGRES_DB: artsim
@@ -21,7 +21,7 @@ jobs:
         options: >-
           --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
       redis:
-        image: redis:7-alpine
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         ports:
           - 6379:6379
         options: >-
@@ -142,7 +142,7 @@ jobs:
           fi
       - name: Helm chart lint and render (pinned helm image, no cluster needed)
         run: |
-          helm="docker run --rm -v $PWD/deploy/helm:/charts alpine/helm:3.16.2"
+          helm="docker run --rm -v $PWD/deploy/helm:/charts alpine/helm:3.16.2@sha256:a19a2968fd672336d39771f6c899781424d725229148656dbc2a1e305003cdec"
           $helm lint /charts/art-sim --set image.tag=ci
           $helm template r /charts/art-sim --set image.tag=ci --set secrets.databaseMigrationDsnSecretName=ART_DATABASE_MIGRATION_DSN > /dev/null
       - name: Verify the AegisTrace forensic chains
@@ -194,6 +194,21 @@ jobs:
             dist/*.whl
             dist/*.json
             dist/SHA256SUMS
+
+  unit-py313:
+    # The runtime image is python 3.13 (Dockerfile) while `validate` runs 3.12: run the unit suite on 3.13
+    # too so a 3.13-only break is caught before the image ships. Database/Redis suites skip here (no
+    # services); `validate` is the full run.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -r requirements.lock
+      - run: python -m pip install -e . --no-deps
+      - run: python -m pytest tests/unit -q
 
   attest-release:
     # Build-provenance attestations are only available on public repositories (or with GitHub
@@ -261,6 +276,22 @@ jobs:
         run: |
           docker build -f Dockerfile.console --tag art-sim-console:${{ github.sha }} \
             --build-arg VITE_OIDC_ISSUER=https://idp.invalid --build-arg VITE_OIDC_CLIENT_ID=ci-smoke .
+      - name: Console image smoke (non-root, no capabilities, read-only filesystem, as in the pod)
+        # Caddy's official image carries a file capability that makes exec fail under drop ALL +
+        # no-new-privileges; Dockerfile.console strips it. This is the check that it stays fixed.
+        run: |
+          docker run -d --name console-smoke -p 18080:8080 --user 10001 --cap-drop ALL \
+            --security-opt no-new-privileges --read-only --tmpfs /config --tmpfs /data \
+            art-sim-console:${{ github.sha }} caddy run --config /etc/caddy/Caddyfile.static --adapter caddyfile
+          code=000
+          for i in $(seq 1 20); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/ || true)"
+            [ "$code" = "200" ] && break
+            sleep 1
+          done
+          docker logs console-smoke
+          docker rm -f console-smoke
+          test "$code" = "200"
       - name: Scan image vulnerabilities
         id: scan
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
@@ -276,6 +307,21 @@ jobs:
         run: |
           jq -r '.runs[].results[] | "\(.level)\t\(.ruleId)\t\(.message.text | split("\n")[0])"' \
             "${{ steps.scan.outputs.sarif }}" | sort -u | head -60
+      - name: Scan console image vulnerabilities
+        id: scan-console
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: art-sim-console:${{ github.sha }}
+          grype-version: v0.119.0
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: true
+          output-format: sarif
+      - name: Show blocking console findings
+        if: failure() && steps.scan-console.outputs.sarif != ''
+        run: |
+          jq -r '.runs[].results[] | "\(.level)\t\(.ruleId)\t\(.message.text | split("\n")[0])"' \
+            "${{ steps.scan-console.outputs.sarif }}" | sort -u | head -60
       - name: Generate container SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:

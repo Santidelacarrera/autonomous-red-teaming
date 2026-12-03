@@ -19,8 +19,8 @@ spec:
     - host: {{ .Values.ingress.host | quote }}
       http:
         paths:
-          {{- if .Values.console.enabled }}
-          # One origin: the API paths go to the API, everything else is the console (no CORS needed).
+          # The API owns only /api and /health: /readiness is for the orchestrator and is never routed
+          # publicly (the console's Caddy answers it with 404). Without the console, anything else is a 404.
           - path: /api
             pathType: Prefix
             backend:
@@ -35,6 +35,8 @@ spec:
                 name: {{ include "art-sim.fullname" . }}
                 port:
                   number: {{ .Values.service.port }}
+          {{- if .Values.console.enabled }}
+          # One origin: everything else is the console (no CORS needed).
           - path: /
             pathType: Prefix
             backend:
@@ -42,13 +44,5 @@ spec:
                 name: {{ include "art-sim.fullname" . }}-console
                 port:
                   number: {{ .Values.console.service.port }}
-          {{- else }}
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ include "art-sim.fullname" . }}
-                port:
-                  number: {{ .Values.service.port }}
           {{- end }}
 {{- end }}
