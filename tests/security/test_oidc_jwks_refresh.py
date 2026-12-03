@@ -48,9 +48,10 @@ class _Idp:
             keys.append(jwk)
         return {"keys": keys}
 
-    def token(self, kid: str) -> str:
+    def token(self, kid: str, **extra: Any) -> str:
         now = datetime.now(UTC)
         claims = {
+            **extra,
             "iss": ISSUER,
             "aud": "art-sim",
             "sub": "oidc-user",
@@ -102,6 +103,15 @@ async def test_unknown_kid_flood_triggers_a_single_fetch(clock: _Clock) -> None:
             await provider.validate_token(forged)
     assert idp.fetches == 2  # one forced refresh, then the cooldown: cached keys still serve key-1
     await provider.validate_token(idp.token("key-1"))
+
+
+@pytest.mark.parametrize("auth_time", [1e20, -1e20, 1e308, 2**80])
+async def test_absurd_auth_time_is_an_authentication_failure_not_a_server_error(clock: _Clock, auth_time: float) -> None:
+    idp = _Idp()
+    provider = idp.provider()
+    with pytest.raises(AuthenticationError):
+        await provider.validate_token(idp.token("key-1", auth_time=auth_time))
+    assert (await provider.validate_token(idp.token("key-1"))).subject == "oidc-user"  # sane tokens still work
 
 
 async def test_unknown_kid_causes_one_fetch_per_cooldown_window(clock: _Clock) -> None:

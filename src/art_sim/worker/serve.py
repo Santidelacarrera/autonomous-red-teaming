@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Protocol
 from uuid import UUID
 
 from art_sim.platform.models import SimulationRunStatus
-from art_sim.platform.ports import OperationalStore
+from art_sim.platform.ports import OperationalStore, RunReconciliationStore
 from art_sim.worker.broker import BrokerSettings
 from art_sim.worker.ports import BrokerJobConsumer, BrokerJobDelivery
 from art_sim.worker.worker import WorkerRunResult
@@ -120,14 +120,23 @@ async def reconcile_stuck_runs(
     now: datetime | None = None,
     batch: int = _RECONCILE_BATCH,
 ) -> int:
-    """Re-publish runs stuck CREATED (publish failed after commit) or RESUMING (dispatch failed after the decision).
+    """Re-publish runs stuck CREATED (publish failed after commit), RESUMING (dispatch failed after the decision)
+    or RUNNING with a lease that expired more than ``older_than`` ago (the job message was lost: the store was
+    down past every delivery attempt). Also closes WAITING_APPROVAL runs past their review window.
 
-    A claimed run is RUNNING, so the status filter already excludes anything with a live lease; the job's
-    message id is stable per (run, attempt), so the broker's dedup key swallows a job that is merely still
-    queued, and lease fencing in ``acquire_execution`` makes any residual duplicate a harmless NOT_CLAIMED.
+    A RUNNING run with a live lease is never re-dispatched; the job's message id is stable per (run, attempt),
+    so the broker's dedup key swallows a job that is merely still queued, and lease fencing in
+    ``acquire_execution`` makes any residual duplicate a harmless NOT_CLAIMED.
     """
     cutoff = (now or datetime.now(UTC)) - older_than
     redispatched = 0
+    reconcilable = store if isinstance(store, RunReconciliationStore) else None
+    if reconcilable is not None:
+        try:
+            if expired := await reconcilable.expire_pending_approvals(limit=batch):
+                _LOGGER.info("Closed %d approval request(s) past their review window", expired)
+        except Exception:
+            _LOGGER.warning("Could not expire pending approvals", exc_info=True)
     for status in (SimulationRunStatus.CREATED, SimulationRunStatus.RESUMING):
         for page in range(_RECONCILE_MAX_PAGES):
             runs = await store.list_runs(limit=_RECONCILE_PAGE, offset=page * _RECONCILE_PAGE, status=status)
@@ -144,6 +153,13 @@ async def reconcile_stuck_runs(
                     _LOGGER.warning("Could not re-dispatch stuck run %s", run.run_id, exc_info=True)
             if len(runs) < _RECONCILE_PAGE:
                 break
+    if reconcilable is not None and redispatched < batch:
+        for run in await reconcilable.list_orphaned_runs(lease_expired_before=cutoff, limit=batch - redispatched):
+            try:
+                await dispatcher.dispatch(run.run_id)
+                redispatched += 1
+            except Exception:
+                _LOGGER.warning("Could not re-dispatch orphaned run %s", run.run_id, exc_info=True)
     return redispatched
 
 

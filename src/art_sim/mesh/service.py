@@ -26,7 +26,7 @@ APPROVAL_TTL = timedelta(minutes=15)
 VERIFY_INTERVAL = 900.0  # seconds between full audit-chain verifications per organization
 REPORT_INCIDENT_LIMIT = 1_000
 _DEFAULT_WINDOW = timedelta(hours=24)
-_APPROVER = re.compile(r"^[A-Za-z0-9._@:+\-]{1,128}$")
+_APPROVER = re.compile(r"^[A-Za-z0-9._@:+|\-]{1,128}$")
 R = TypeVar("R")
 
 

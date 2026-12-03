@@ -159,7 +159,7 @@ class OidcIdentityProvider:
             return self._identity(claims, token)
         except (AuthenticationError, ExternalDependencyError):
             raise  # an IdP outage is a 503, never a failed login
-        except (jwt.PyJWTError, KeyError, TypeError, ValueError) as error:
+        except (jwt.PyJWTError, KeyError, TypeError, ValueError, OverflowError, OSError) as error:  # huge auth_time
             raise AuthenticationError("Authentication credential is invalid") from error
 
     async def get_identity(self, authorization: str | None) -> Identity:

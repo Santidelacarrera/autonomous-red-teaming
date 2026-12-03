@@ -52,8 +52,20 @@ class RouteEnumeration:
 
     @property
     def exposure_unknown(self) -> bool:
-        """The step budget ran out before any route was found: "no routes" would be a false negative."""
-        return self.steps_exhausted and not self.routes
+        """A bound (steps, hops) cut the search before any route was found: "no routes" would be a false negative."""
+        return self.truncated and not self.routes
+
+
+def _can_reach_target(graph: ExposureGraph) -> set[UUID]:
+    """Nodes with some directed path to a target (reverse BFS; ignores simple-path and hop limits)."""
+    seen = set(graph.targets)
+    stack = list(seen)
+    while stack:
+        for edge in graph.in_edges(stack.pop()):
+            if edge.source not in seen:
+                seen.add(edge.source)
+                stack.append(edge.source)
+    return seen
 
 
 def enumerate_routes(
@@ -66,6 +78,7 @@ def enumerate_routes(
         raise ValueError(f"max_routes must be between 1 and {MAX_PATHS_LIMIT}")
     routes: list[AttackRoute] = []
     truncated = False
+    reach: set[UUID] | None = None
     steps = 0
     for entry in sorted(graph.entry_points, key=str):
         # explicit stack of (node, iterator position) to avoid recursion limits
@@ -92,6 +105,7 @@ def enumerate_routes(
                 continue
             if edge.target in graph.targets:
                 if len(path_edges) + 1 > max_hops:
+                    truncated = True  # a longer route exists but is beyond the hop bound
                     continue
                 if len(routes) >= max_routes:
                     truncated = True
@@ -101,6 +115,9 @@ def enumerate_routes(
                 )
                 continue  # a target is terminal: do not traverse through a protected asset
             if len(path_edges) + 1 >= max_hops:
+                if reach is None:
+                    reach = _can_reach_target(graph)
+                truncated = truncated or edge.target in reach  # pruned branch may still lead to a target
                 continue
             path_nodes.append(edge.target)
             path_edges.append(edge)

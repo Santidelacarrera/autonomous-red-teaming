@@ -172,7 +172,8 @@ def create_production_app(
             **({"inventory": inventory_health} if inventory_health is not None else {}),
             **({"mesh": mesh_health} if mesh_health is not None else {}),
             **({"billing_ledger": entitlements_health} if entitlements_health is not None else {}),
-        }
+        },
+        optional=frozenset({"telemetry"}),
     )
 
     async def audit_startup_failure() -> None:

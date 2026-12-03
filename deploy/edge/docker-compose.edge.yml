@@ -36,11 +36,18 @@ services:
     ports:
       - "80:80"
       - "443:443"
+    # Non-root with every capability dropped (the image runs as uid 10001 and has no file capability
+    # on caddy, see Dockerfile.console). Ports 80/443 are then allowed by lowering the unprivileged
+    # port floor inside this container's own network namespace, not by granting NET_BIND_SERVICE.
+    user: "10001:10001"
+    cap_drop: ["ALL"]
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
     security_opt:
       - no-new-privileges:true
     read_only: true
     tmpfs:
-      - /config:rw,noexec,nosuid,nodev,size=16m
+      - /config:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001
     volumes:
       # The Caddyfile and the console bundle are baked into the image (Dockerfile.console).
       - caddy-data:/data

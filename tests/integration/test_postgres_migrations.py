@@ -168,7 +168,7 @@ async def test_upgrade_is_idempotent_against_an_already_initialized_database(
         version = await conn.fetchval("SELECT version_num FROM alembic_version")
     finally:
         await conn.close()
-    assert version == "0008"
+    assert version == "0009"
 
 
 async def test_upgrade_head_enables_forced_row_level_security_everywhere(
@@ -293,3 +293,23 @@ async def test_0008_replaces_an_invalid_leftover_index(migration_dsn: str) -> No
     finally:
         await conn.close()
     assert {r["relname"]: r["indisvalid"] for r in rows} == dict.fromkeys(_HOT_PATH_INDEXES, True)
+
+
+async def test_0009_drops_the_idempotency_foreign_key_so_purged_runs_leave_tombstones(migration_dsn: str) -> None:
+    config = _config_for(migration_dsn)
+
+    async def has_fk() -> bool:
+        conn = await asyncpg.connect(migration_dsn)
+        try:
+            return bool(
+                await conn.fetchval("SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'api_idempotency'::regclass AND contype = 'f')")
+            )
+        finally:
+            await conn.close()
+
+    await _upgrade(config, "head")
+    assert await has_fk() is False
+    await _downgrade(config, "0008")
+    assert await has_fk() is True
+    await _upgrade(config, "head")  # re-applies cleanly
+    assert await has_fk() is False

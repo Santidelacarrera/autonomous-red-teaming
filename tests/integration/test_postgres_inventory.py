@@ -164,3 +164,22 @@ async def test_counts_and_existing_asset_count_match_the_snapshot_and_stay_scope
     assert await store.count_existing_assets("acme", (net.asset_id, web.asset_id, uuid4())) == 2
     assert await store.count_existing_assets("other", (net.asset_id,)) == 0
     assert await store.count_existing_assets("acme", ()) == 0
+
+
+async def test_counts_and_existence_checks_are_scoped_to_the_organization_and_can_use_its_key(
+    store: PostgresInventoryStore,
+) -> None:
+    _, web, _, bundle = _chain()
+    await store.merge("acme", bundle)
+    await store.merge("globex", InventoryBundle(assets=(web,)))  # same asset id in another tenant
+    assert await store.counts("acme") == (3, 2, 1) and await store.counts("globex") == (1, 0, 0)
+    assert await store.count_existing_assets("globex", (web.asset_id, uuid4())) == 1
+    assert await store.count_existing_assets("initech", (web.asset_id,)) == 0
+    assert (await store.merge("acme", bundle)).assets_total == 3  # merge totals are per organization too
+
+    async with store._pool.acquire() as conn, conn.transaction():
+        await conn.execute("SET LOCAL enable_seqscan = off")
+        plan = " ".join(
+            row[0] for row in await conn.fetch("EXPLAIN SELECT payload FROM inventory_assets WHERE organization_id = $1", "acme")
+        )
+    assert "inventory_assets_pkey" in plan

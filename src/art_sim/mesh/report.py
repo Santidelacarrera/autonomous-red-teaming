@@ -37,7 +37,9 @@ def _stages(incident: Incident) -> dict[str, bool]:
         "recommended": incident.artifact is not None,
         "approved_by_human": any(r.startswith("approved_by=") for r in reasons),
         "executed": executed,
-        "rolled_back": "ROLLED_BACK" in {s.value for s in states},
+        # an incomplete rollback ends BLOCKED, but the executor did roll the change back
+        "rolled_back": "ROLLED_BACK" in {s.value for s in states}
+        or (incident.execution is not None and incident.execution.status.value == "ROLLED_BACK"),
         "verified": bool(incident.verifications) and incident.verifications[-1].status.value == "VERIFIED",
     }
 

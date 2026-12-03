@@ -89,7 +89,7 @@ function apiFor(value: SimulationRun) {
   };
 }
 
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); sessionStorage.clear(); });
 
 describe("SimulationDetailPage durable lifecycle", () => {
   it("polls CREATED, RUNNING, WAITING_APPROVAL and RESUMING only", () => {
@@ -111,13 +111,43 @@ describe("SimulationDetailPage durable lifecycle", () => {
     view.unmount();
   });
 
-  it("notes that step-up sign-in is required but keeps the approve button", async () => {
+  it("does not show an up-front step-up banner", async () => {
     const api = apiFor(run("waiting_approval", { review_ready: true }));
-    render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove stepUpRequired onBack={vi.fn()} />);
+    render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove onStepUp={vi.fn()} onBack={vi.fn()} />);
     await screen.findByText(baseRun.run_id);
     fireEvent.click(screen.getByRole("tab", { name: "Approval" }));
-    expect(await screen.findByText(/requires step-up sign-in \(MFA\)/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Approve simulated workflow" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Approve simulated workflow" })).toBeInTheDocument();
+    expect(screen.queryByText(/requires step-up sign-in/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sign in again with MFA" })).toBeNull();
+  });
+
+  it("keeps the audit timeline and shows a risk failure only in the Risk tab", async () => {
+    const api = apiFor(run("succeeded"));
+    api.risk.mockRejectedValue(new ApiClientError("risk unavailable", 503, "UNAVAILABLE", null));
+    api.events.mockResolvedValue({ items: [{ event_id: "e1", event_type: "simulation.created", timestamp: "2026-01-01T00:00:00Z" }] });
+    render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove canReadAudit onBack={vi.fn()} />);
+    expect(await screen.findByText(/created · /)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Risk" }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+  });
+
+  it("restores the approval rationale after a re-login and drops it once decided", async () => {
+    const api = apiFor(run("waiting_approval", { review_ready: true }));
+    const props = { api: api as unknown as SimulationApi, runId: baseRun.run_id, canApprove: true, onBack: vi.fn() };
+    const first = render(<SimulationDetailPage {...props} />);
+    await screen.findByText(baseRun.run_id);
+    fireEvent.click(screen.getByRole("tab", { name: "Approval" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Cybersecurity review rationale" }), { target: { value: "Typed before the session expired." } });
+    first.unmount(); // a 401 replaces the app with the login page
+    render(<SimulationDetailPage {...props} />);
+    await screen.findByText(baseRun.run_id);
+    fireEvent.click(screen.getByRole("tab", { name: "Approval" }));
+    expect(await screen.findByDisplayValue("Typed before the session expired.")).toBeInTheDocument();
+    expect(sessionStorage.length).toBe(1);
+    api.get.mockResolvedValue(run("resuming", { approval_status: "approved" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve simulated workflow" }));
+    await waitFor(() => expect(sessionStorage.length).toBe(0));
   });
 
   it("shows approval controls only for a waiting authorized operator", async () => {
@@ -312,11 +342,11 @@ describe("SimulationDetailPage durable lifecycle", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Approve simulated workflow" })).toBeNull());
   });
 
-  it("offers a step-up button on MFA_REQUIRED and when the session lacks MFA", async () => {
+  it("offers a step-up button only after the server answers MFA_REQUIRED", async () => {
     const api = apiFor(run("waiting_approval", { review_ready: true }));
     api.decide.mockRejectedValue(new ApiClientError("mfa", 403, "MFA_REQUIRED", null));
     const onStepUp = vi.fn();
-    const view = render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove onStepUp={onStepUp} onBack={vi.fn()} />);
+    render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove onStepUp={onStepUp} onBack={vi.fn()} />);
     await screen.findByText(baseRun.run_id);
     fireEvent.click(screen.getByRole("tab", { name: "Approval" }));
     await screen.findByText("Review-only IAM countermeasure.");
@@ -325,10 +355,5 @@ describe("SimulationDetailPage durable lifecycle", () => {
     fireEvent.click(screen.getByRole("button", { name: "Approve simulated workflow" }));
     fireEvent.click(await screen.findByRole("button", { name: "Sign in again with MFA" }));
     expect(onStepUp).toHaveBeenCalledOnce();
-    view.unmount();
-    render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove stepUpRequired onStepUp={onStepUp} onBack={vi.fn()} />);
-    await screen.findByText(baseRun.run_id);
-    fireEvent.click(screen.getByRole("tab", { name: "Approval" }));
-    expect(await screen.findByRole("button", { name: "Sign in again with MFA" })).toBeInTheDocument();
   });
 });

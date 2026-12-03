@@ -3,7 +3,7 @@
 Implements the ``BrokerTransport`` publishing boundary and the ``BrokerJobConsumer`` /
 ``BrokerJobDelivery`` consumption contract over Redis Streams consumer groups:
 
-- publish idempotency via a ``SET NX`` dedup key (returns False on a logical duplicate);
+- publish idempotency via a dedup key written atomically with the ``XADD`` (returns False on a logical duplicate);
 - at-least-once delivery with explicit ack (``XACK`` + ``XDEL``);
 - visibility / redelivery of stalled messages via ``XAUTOCLAIM`` with a min-idle timeout;
 - a dead-letter stream for poison jobs.
@@ -16,7 +16,6 @@ leases, and fencing; the broker only provides durable at-least-once activation.
 
 from __future__ import annotations
 
-from contextlib import suppress
 from datetime import datetime
 from typing import Any, ClassVar
 from uuid import UUID
@@ -35,6 +34,15 @@ _DEFAULT_TIMEOUT_SECONDS = 5.0
 _HEALTH_CHECK_INTERVAL_SECONDS = 30
 _PURGE_PAGE_SIZE = 1_000
 _CANCELLATIONS_MAXLEN = 10_000
+# KEYS: dedup key, jobs stream. ARGV: dedup TTL seconds, payload, correlation id. The XADD comes first so a
+# failure before any write leaves nothing behind (Redis scripts do not roll back).
+# shortcut: touching two keys in one script needs a single node/slot; Redis Cluster would need a shared hash tag.
+_PUBLISH_ONCE = """
+if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+redis.call('XADD', KEYS[2], '*', 'payload', ARGV[2], 'correlation_id', ARGV[3])
+redis.call('SET', KEYS[1], '1', 'EX', ARGV[1])
+return 1
+"""
 
 
 class RedisStreamsSettings(BaseModel):
@@ -68,6 +76,7 @@ class RedisStreamsBrokerTransport:
     def __init__(self, client: Redis, settings: RedisStreamsSettings | None = None) -> None:
         self._client = client
         self._settings = settings or RedisStreamsSettings()
+        self._publish_script = client.register_script(_PUBLISH_ONCE)
 
     @classmethod
     def from_url(
@@ -87,22 +96,16 @@ class RedisStreamsBrokerTransport:
         return cls(client, settings)
 
     async def publish(self, job: SimulationJobV1, deduplication_key: str) -> bool:
-        """Publish once logically; return False when the dedup key already exists."""
-        dedup = f"{self._settings.key_prefix}:dedup:{deduplication_key}"
-        reserved = await self._client.set(dedup, b"1", nx=True, ex=self._settings.dedup_ttl_seconds)
-        if not reserved:
-            return False
-        try:
-            await self._client.xadd(
-                self._settings.jobs_stream,
-                {_PAYLOAD_FIELD: job.encode(), _CORRELATION_FIELD: job.correlation_id.encode("utf-8")},
-            )
-        except BaseException:
-            # Release the reservation so a re-dispatch is not mistaken for a duplicate.
-            with suppress(Exception):
-                await self._client.delete(dedup)
-            raise
-        return True
+        """Publish once logically; return False when the dedup key already exists.
+
+        One script does the XADD and the dedup SET, so a failure (or a crash) can never leave a dedup key
+        without its message, which would make every re-dispatch of that run look like a duplicate.
+        """
+        added = await self._publish_script(
+            keys=[f"{self._settings.key_prefix}:dedup:{deduplication_key}", self._settings.jobs_stream],
+            args=[self._settings.dedup_ttl_seconds, job.encode(), job.correlation_id.encode("utf-8")],
+        )
+        return bool(added)
 
     async def publish_cancellation(self, run_id: UUID, correlation_id: str) -> bool:
         """Publish a cooperative cancellation signal to the cancellation stream."""

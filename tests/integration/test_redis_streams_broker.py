@@ -153,26 +153,53 @@ async def test_health_checks_report_ready(
     assert (await consumer.health_check()).ready is True
 
 
-async def test_failed_xadd_releases_dedup_key_so_redispatch_publishes(
+async def test_publish_writes_dedup_key_and_stream_entry_together(
+    broker: tuple[RedisStreamsBrokerTransport, RedisStreamsJobConsumer],
+) -> None:
+    transport, consumer = broker
+    client = transport._client
+    assert await transport.publish(_job(), "dedup-F") is True
+    assert await client.exists(f"{FAST.key_prefix}:dedup:dedup-F") == 1
+    assert await client.xlen(FAST.jobs_stream) == 1
+    assert 0 < await client.ttl(f"{FAST.key_prefix}:dedup:dedup-F") <= FAST.dedup_ttl_seconds
+    assert await transport.publish(_job(), "dedup-F") is False  # a duplicate adds neither key nor entry
+    assert await client.xlen(FAST.jobs_stream) == 1
+    assert await consumer.receive(timeout_seconds=1) is not None
+
+
+async def test_failed_publish_leaves_no_dedup_key_so_redispatch_publishes(
     broker: tuple[RedisStreamsBrokerTransport, RedisStreamsJobConsumer],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     transport, consumer = broker
     client = transport._client
     job = _job()
-    real_xadd = client.xadd
+    real_script = transport._publish_script
 
-    async def failing_xadd(*args: object, **kwargs: object) -> object:
-        raise RedisError("xadd down")
+    async def failing_script(*args: object, **kwargs: object) -> object:
+        raise RedisError("redis down")
 
-    monkeypatch.setattr(client, "xadd", failing_xadd)
+    monkeypatch.setattr(transport, "_publish_script", failing_script)
     with pytest.raises(RedisError):
-        await transport.publish(job, "dedup-F")
-    assert await client.exists(f"{FAST.key_prefix}:dedup:dedup-F") == 0
+        await transport.publish(job, "dedup-G")
+    assert await client.exists(f"{FAST.key_prefix}:dedup:dedup-G") == 0
+    assert await client.xlen(FAST.jobs_stream) == 0
 
-    monkeypatch.setattr(client, "xadd", real_xadd)
-    assert await transport.publish(job, "dedup-F") is True
+    monkeypatch.setattr(transport, "_publish_script", real_script)
+    assert await transport.publish(job, "dedup-G") is True
     assert await consumer.receive(timeout_seconds=1) is not None
+
+
+async def test_a_script_error_before_any_write_leaves_nothing_behind(
+    broker: tuple[RedisStreamsBrokerTransport, RedisStreamsJobConsumer],
+) -> None:
+    """Redis scripts do not roll back: the XADD must run before the SET so a failing XADD leaves no orphan key."""
+    transport, _ = broker
+    client = transport._client
+    await client.set(FAST.jobs_stream, "not-a-stream")  # XADD on a string key fails with WRONGTYPE
+    with pytest.raises(RedisError):
+        await transport.publish(_job(), "dedup-H")
+    assert await client.exists(f"{FAST.key_prefix}:dedup:dedup-H") == 0
 
 
 async def test_extend_visibility_keeps_attempt_and_owner(

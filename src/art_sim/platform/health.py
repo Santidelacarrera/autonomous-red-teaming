@@ -25,12 +25,18 @@ class HealthService:
         checks: dict[str, Callable[[], Awaitable[None]]],
         *,
         timeout_seconds: float = 5.0,
+        optional: frozenset[str] = frozenset(),
     ) -> None:
-        """Inject explicit non-sensitive dependency probes."""
+        """Inject explicit non-sensitive dependency probes.
+
+        A failing ``optional`` probe is reported as ``degraded`` but never makes the service not ready
+        (e.g. a telemetry collector restart must not mark every pod NotReady).
+        """
         if not 0.1 <= timeout_seconds <= 60.0:
             raise ValueError("readiness timeout must be between 0.1 and 60 seconds")
         self._checks = dict(checks)
         self._timeout_seconds = timeout_seconds
+        self._optional = optional
 
     async def health(self) -> HealthStatus:
         """Return liveness without contacting external dependencies."""
@@ -42,7 +48,7 @@ class HealthService:
             try:
                 await asyncio.wait_for(check(), timeout=self._timeout_seconds)
             except Exception:  # noqa: BLE001 - a probe must report "unavailable", never raise (driver errors too)
-                return name, "unavailable"
+                return name, "degraded" if name in self._optional else "unavailable"
             return name, "ok"
 
         results = dict(
@@ -50,4 +56,4 @@ class HealthService:
                 *(run(name, check) for name, check in self._checks.items())
             )
         )
-        return HealthStatus(status="ok" if all(value == "ok" for value in results.values()) else "not_ready", checks=results)
+        return HealthStatus(status="not_ready" if "unavailable" in results.values() else "ok", checks=results)

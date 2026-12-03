@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiClient, ApiClientError } from "../api/client";
 import type { ApiRole, Identity } from "../api/types";
 import { AuthContext, type AuthContextValue } from "./context";
+import { clearReasonDrafts } from "../utils/reasonDraft";
 import { OidcError, type BrowserOidcAdapter, type OidcSignInOptions } from "./oidc";
 
 const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
@@ -80,6 +81,7 @@ export function AuthProvider({ children, oidcAdapter }: { readonly children: Rea
     } catch {
       failure ??= "Sign-out could not be confirmed by the identity provider.";
     } finally {
+      clearReasonDrafts();
       setToken(null);
       setIdentity(null);
       setError(failure);

@@ -6,6 +6,41 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Round 8 (2026-12-03)
+- **Secrets (owner DSN leaked to every pod)**: Helm API/worker/retention pods project only the secret files they
+  read (`items:`); only the migration Job sees `ART_DATABASE_MIGRATION_DSN`. Compose now splits
+  `deploy/secrets/app/` (api, worker) from `deploy/secrets/owner/` (migrate only): **existing compose setups must
+  move their files** (go-live item 30).
+- **Console image could not start under Helm**: the Caddy binary carried `cap_net_bind_service=+ep`, so with uid
+  10001 + drop ALL + no-new-privileges `exec` failed. The capability is removed, the image runs as 10001 (base
+  bumped to `caddy:2.11-alpine`, digest-pinned) and the compose edge binds 80/443 through the
+  `ip_unprivileged_port_start` sysctl. CI smoke-runs the console with the chart's security settings and scans it
+  with Grype (two upstream Caddy Go-module advisories ignored with review, go-live item 31).
+- **Runs no longer strand**: the reconciler re-dispatches RUNNING runs whose lease expired (dead-lettered while the
+  database was down) and closes WAITING_APPROVAL runs past the review window as `REJECTED`/`APPROVAL_EXPIRED`
+  (bounded, SKIP LOCKED). Redis publish is one Lua script (a failed XADD can no longer leave a dedup key that
+  blocks re-dispatch for an hour). Ending a lease bumps the fencing token, so a late heartbeat cannot revive it.
+- **Billing/idempotency**: a broker failure after the run committed answers 202 (the reconciler publishes it)
+  instead of a 503 that made clients create and pay for a second run. Migration `0009` keeps `api_idempotency`
+  rows as tombstones after retention: replaying a purged key is a 409, not a free run. A replayed create is
+  audited once.
+- **Mesh**: the regression check compares against the asset's state right before the change, so drift on another
+  rule while an incident awaits approval no longer rolls back a correct fix; a rollback that ends BLOCKED is
+  counted as rolled back in the report; Auth0-style subjects (`auth0|…`) can approve.
+- **Exposure**: routes pruned by the hop bound mark the analysis truncated; with no route found the exposure is
+  unknown (`attack_path` in `missing_factors`, not a measured 0), and "fully isolates" is confirmed by
+  reachability on the graph without the candidate.
+- **API/scale**: `list_runs` filters on the indexed `organization_id` column and inventory reads carry an explicit
+  tenant `WHERE`; `/inventory/graph` has the `analysis` rate limit; a whitespace-padded approval reason is a 422;
+  an absurd `auth_time` is a 401, not a 500; readiness treats telemetry as optional (degraded, still 200) and the
+  probe timeout (8 s) exceeds the per-check timeout.
+- **Console**: optional `VITE_OIDC_AUDIENCE` (Auth0), session-expiry warning, approval rationale kept per run across
+  a re-login (never the token), no permanent false MFA banner, a risk error no longer hides the audit timeline.
+  The dev realm has a PKCE console client; docs list the claims the console token needs and a 30–60 min lifetime.
+- **Deploy/CI**: the chart refuses a ReadWriteOnce audit claim while the worker or retention runs; without the
+  console the Ingress exposes only `/api` and `/health`; unit tests also run on Python 3.13 (the runtime);
+  service/tool images pinned by digest; the DR drill installs only from the lock.
+
 ### Round 7 (2026-12-03)
 - **Console sign-in (was impossible in production)**: a browser Authorization Code + PKCE adapter
   (`frontend/src/auth/oidc.ts`, WebCrypto, no new dependency) configured by `VITE_OIDC_ISSUER` /

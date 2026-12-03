@@ -20,7 +20,12 @@ from art_sim.compliance import (
     render_pdf,
     report_dict,
 )
-from art_sim.domain.exceptions import ApprovalRequiredError, ResultNotAvailableError
+from art_sim.domain.exceptions import (
+    ApprovalRequiredError,
+    DependencyOperationError,
+    DependencyUnavailableError,
+    ResultNotAvailableError,
+)
 from art_sim.exposure import ChokePointEngine, ExposureGraph, analyse_exposure
 from art_sim.exposure.serialize import exposure_dict
 from art_sim.platform.models import AuditEvent, SimulationRun, SimulationRunStatus
@@ -108,15 +113,29 @@ class SimulationService:
             await admit((f"run:{idempotency_key or run.run_id}",))
         if idempotency_key is None:
             await self._store.create_run(run)
-            if self._dispatcher is not None:
-                await self._dispatcher.dispatch(run.run_id)
+            await self._dispatch_after_commit(run.run_id)
             return run, True
         persisted, created = await self._store.create_run_idempotent(run, idempotency_key)
         # A replay of a run still in CREATED re-dispatches: the first dispatch may have failed after the
         # commit (broker outage), and nothing else would ever pick the run up. Dispatch is deduplicated.
-        if self._dispatcher is not None and (created or persisted.status is SimulationRunStatus.CREATED):
-            await self._dispatcher.dispatch(persisted.run_id)
+        if created or persisted.status is SimulationRunStatus.CREATED:
+            await self._dispatch_after_commit(persisted.run_id)
         return persisted, created
+
+    async def _dispatch_after_commit(self, run_id: UUID) -> None:
+        """Publish the committed run; a broker failure must not fail the request.
+
+        The run (and its quota charge) is already durable: a 503 here would make the client retry and
+        create a second, separately billed run. The worker's reconciler re-publishes runs left in CREATED.
+        """
+        if self._dispatcher is None:
+            return
+        try:
+            await self._dispatcher.dispatch(run_id)
+        except (DependencyUnavailableError, DependencyOperationError):
+            logging.getLogger(__name__).warning(
+                "Dispatch failed after commit for run %s; the reconciler will re-publish it", run_id, exc_info=True
+            )
 
     async def create_batch(
         self,

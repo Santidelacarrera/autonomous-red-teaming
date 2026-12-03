@@ -3,15 +3,17 @@
 # NOT READY on /readiness until a real OIDC issuer/JWKS is reachable — that dependency is
 # external by design. /health comes up once PostgreSQL and the mounted secrets are present.
 #
-# Before starting, create the mounted secrets (git-ignored):
-#   mkdir -p deploy/secrets
-#   openssl rand -hex 32 > deploy/secrets/ART_SIM_APPROVAL_SECRET
+# Before starting, create the mounted secrets (git-ignored). The schema owner's DSN lives in its own
+# directory so that only the one-shot `migrate` service can ever read it; api and worker mount
+# deploy/secrets/app/ and never see it:
+#   mkdir -p deploy/secrets/app deploy/secrets/owner
+#   openssl rand -hex 32 > deploy/secrets/app/ART_SIM_APPROVAL_SECRET
 #   export ART_APP_DB_PASSWORD="$(openssl rand -hex 24)"
 #   # Schema owner: used ONLY by the one-shot `migrate` service.
-#   printf 'postgresql://artsim:artsim@postgres:5432/artsim' > deploy/secrets/ART_DATABASE_MIGRATION_DSN
+#   printf 'postgresql://artsim:artsim@postgres:5432/artsim' > deploy/secrets/owner/ART_DATABASE_MIGRATION_DSN
 #   # Application identity: an unprivileged role, so row-level security applies to it.
-#   printf "postgresql://artsim_app:${ART_APP_DB_PASSWORD}@postgres:5432/artsim" > deploy/secrets/ART_DATABASE_DSN
-#   printf 'redis://redis:6379/1' > deploy/secrets/ART_BROKER_CREDENTIAL
+#   printf "postgresql://artsim_app:${ART_APP_DB_PASSWORD}@postgres:5432/artsim" > deploy/secrets/app/ART_DATABASE_DSN
+#   printf 'redis://redis:6379/1' > deploy/secrets/app/ART_BROKER_CREDENTIAL
 #
 # Then:  docker compose -f docker-compose.prod.yml up --build
 #
@@ -90,7 +92,7 @@ services:
     pids_limit: 256
     mem_limit: 512m
     volumes:
-      - ./deploy/secrets:/run/secrets:ro
+      - ./deploy/secrets/app:/run/secrets:ro
       # Named volume (not tmpfs): the hash-chained audit log under /app/var/audit must survive restarts.
       # Docker seeds it from the image's /app/var, which is owned by the non-root app user.
       - app-var:/app/var
@@ -125,7 +127,7 @@ services:
     pids_limit: 256
     mem_limit: 512m
     volumes:
-      - ./deploy/secrets:/run/secrets:ro
+      - ./deploy/secrets/app:/run/secrets:ro
       - app-var:/app/var
     restart: unless-stopped
 
@@ -170,7 +172,7 @@ services:
     security_opt:
       - no-new-privileges:true
     volumes:
-      - ./deploy/secrets:/run/secrets:ro
+      - ./deploy/secrets/owner:/run/secrets:ro
     restart: "no"
 
   db-roles:
@@ -234,7 +236,7 @@ services:
       retries: 5
 
   otel-collector:
-    image: otel/opentelemetry-collector:0.116.1
+    image: otel/opentelemetry-collector:0.116.1@sha256:6260c3c942f6abcb45f255ac67835600cfd2fc6ce8be65e0ee3af6da2dfb98fb
     command: ["--config=/etc/otelcol/config.yaml"]
     security_opt:
       - no-new-privileges:true

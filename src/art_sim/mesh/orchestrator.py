@@ -175,7 +175,7 @@ class MeshOrchestrator:
         inc = self._get(incident_id)
         self._expect(inc, IncidentState.VERIFIED)
         self._registry_check(Role.MONITORING, Tool.READ_CONFIG)
-        run = verify(self._rules, self._adapter.read(inc.finding.asset_id), inc.finding.rule_id, inc.baseline, when, True)
+        run = verify(self._rules, self._adapter.read(inc.finding.asset_id), inc.finding.rule_id, inc.verifications[0].violations_before, when, True)
         inc.verifications.append(run)
         if run.status is not VerificationStatus.VERIFIED:
             self._to(inc, IncidentState.REGRESSION_DETECTED, run.status.value, when)
@@ -265,6 +265,10 @@ class MeshOrchestrator:
         self.registry.require_tool(dfn, Tool.REQUEST_EXECUTION)
         self._handoff(dfn, self._agents[Role.ORCHESTRATOR], "execution_request", inc, now)
         self._to(inc, IncidentState.EXECUTING, "execution_requested", now)
+        # Judge regression against the state right before the change: other rules may have drifted while the
+        # incident waited for approval, and that must not make a correct fix look like a regression (inc.baseline
+        # stays the scan-time view for reporting).
+        reference = violations(self._rules, self._adapter.read(inc.finding.asset_id))
         result = self._executor.execute(self.policy, inc.finding, art, inc.validation, approval, now)
         inc.execution = result
         if result.status is not ExecutionStatus.EXECUTED:
@@ -272,7 +276,7 @@ class MeshOrchestrator:
             return
         self._to(inc, IncidentState.EXECUTED, "applied", now)
         self._to(inc, IncidentState.VERIFYING, "post_change_verification", now)
-        run = verify(self._rules, self._adapter.read(inc.finding.asset_id), inc.finding.rule_id, inc.baseline, now)
+        run = verify(self._rules, self._adapter.read(inc.finding.asset_id), inc.finding.rule_id, reference, now)
         inc.verifications.append(run)
         if run.status is VerificationStatus.VERIFIED:
             self._to(inc, IncidentState.VERIFIED, "finding_gone_no_regression", now)
@@ -289,7 +293,7 @@ class MeshOrchestrator:
             self._to(inc, IncidentState.ROLLBACK_PENDING, "regression", now)
             rolled = self._executor.rollback(art, result, now)
             inc.execution = rolled
-            restored = violations(self._rules, self._adapter.read(inc.finding.asset_id)) == inc.baseline
+            restored = violations(self._rules, self._adapter.read(inc.finding.asset_id)) == reference
             if rolled.status is ExecutionStatus.ROLLED_BACK and restored:
                 self._to(inc, IncidentState.ROLLED_BACK, "restored_snapshot", now)
             elif rolled.status is ExecutionStatus.ROLLED_BACK:

@@ -1,4 +1,7 @@
 {{- if and .Values.audit.persistence.enabled (not .Values.audit.persistence.existingClaim) }}
+{{- if and (has "ReadWriteOnce" .Values.audit.persistence.accessModes) (or .Values.worker.enabled .Values.retention.enabled) }}
+{{- fail "audit.persistence.accessModes contains ReadWriteOnce, but the API, the worker and the retention CronJob all mount this claim from different pods (and usually nodes): that ends in a Multi-Attach error. Use ReadWriteMany, or disable worker and retention and run a single API replica." }}
+{{- end }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

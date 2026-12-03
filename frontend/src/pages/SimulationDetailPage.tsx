@@ -14,6 +14,7 @@ import { RiskCard } from "../components/RiskCard";
 import { ErrorState, LoadingState } from "../components/States";
 import { StatusBadge } from "../components/StatusBadge";
 import { formatTimestamp } from "../utils/format";
+import { loadReasonDraft, saveReasonDraft } from "../utils/reasonDraft";
 import {
   isSuccessfulSimulation,
   shouldPollSimulation,
@@ -38,7 +39,6 @@ interface SimulationDetailProps {
   readonly api: SimulationApi;
   readonly runId: string;
   readonly canApprove: boolean;
-  readonly stepUpRequired?: boolean;
   readonly onStepUp?: () => void;
   readonly canCancel?: boolean;
   readonly canReadAudit?: boolean;
@@ -50,7 +50,6 @@ export function SimulationDetailPage({
   api,
   runId,
   canApprove,
-  stepUpRequired = false,
   onStepUp,
   canCancel = false,
   canReadAudit = false,
@@ -63,6 +62,7 @@ export function SimulationDetailPage({
     risk_after: number | null;
     risk_delta: number | null;
   } | null>(null);
+  const [riskError, setRiskError] = useState<unknown>(null);
   const [events, setEvents] = useState<SimulationLifecycleEvent[]>([]);
   const [error, setError] = useState<unknown>(null);
   const [actionError, setActionError] = useState<unknown>(null);
@@ -78,11 +78,14 @@ export function SimulationDetailPage({
     try {
       const runValue = await api.get(runId);
       if (isCurrent()) setRun(runValue);
-      const riskValue = canReadRisk && isSuccessfulSimulation(runValue.status) ? await api.risk(runId) : null;
-      if (isCurrent()) setRisk(riskValue);
-      const eventItems = canReadAudit ? (await api.events(runId)).items : null;
+      // allSettled: a risk 409/503 must not hide the audit timeline (or vice versa); the risk error is shown in the Risk tab only.
+      const [riskResult, eventsResult] = await Promise.allSettled([
+        canReadRisk && isSuccessfulSimulation(runValue.status) ? api.risk(runId) : Promise.resolve(null),
+        canReadAudit ? api.events(runId) : Promise.resolve(null),
+      ]);
       if (isCurrent()) {
-        if (eventItems) setEvents(eventItems);
+        if (riskResult.status === "fulfilled") { setRisk(riskResult.value); setRiskError(null); } else setRiskError(riskResult.reason);
+        if (eventsResult.status === "fulfilled" && eventsResult.value) setEvents(eventsResult.value.items);
         setError(null);
       }
       return runValue;
@@ -191,11 +194,11 @@ export function SimulationDetailPage({
       {tab === "overview"
         ? <Overview run={run} events={events} />
         : tab === "risk"
-          ? <RiskCard before={risk?.risk_before ?? null} after={risk?.risk_after ?? null} />
+          ? riskError ? <ErrorState error={riskError} /> : <RiskCard before={risk?.risk_before ?? null} after={risk?.risk_after ?? null} />
           : tab === "exposure"
             ? <ExposurePanel key={run.status} api={api} runId={runId} />
           : tab === "approval"
-            ? <Approval api={api} run={run} canApprove={canApprove} stepUpRequired={stepUpRequired} onStepUp={onStepUp} error={actionError} onDecision={decide} />
+            ? <Approval api={api} run={run} canApprove={canApprove} onStepUp={onStepUp} error={actionError} onDecision={decide} />
             : <ResultPanel key={run.status} api={api} runId={runId} section={tab} />}
     </Panel></div>
   </>;
@@ -240,7 +243,6 @@ function Approval({
   api,
   run,
   canApprove,
-  stepUpRequired,
   onStepUp,
   error,
   onDecision,
@@ -248,16 +250,17 @@ function Approval({
   readonly api: SimulationApi;
   readonly run: SimulationRun;
   readonly canApprove: boolean;
-  readonly stepUpRequired: boolean;
   readonly onStepUp?: () => void;
   readonly error: unknown;
   readonly onDecision: (decision: "approved" | "rejected", reason: string) => Promise<void>;
 }) {
-  const [reason, setReason] = useState("");
+  const [reason, setReason] = useState(() => loadReasonDraft(run.run_id));
   const [review, setReview] = useState<SimulationReview | null>(null);
   const [reviewError, setReviewError] = useState<unknown>(null);
   const [submitting, setSubmitting] = useState(false);
   const pending = run.status === "waiting_approval" && run.approval_status === "pending";
+  // Decided (or no longer pending): the kept draft is spent.
+  useEffect(() => { if (!pending) saveReasonDraft(run.run_id, ""); }, [pending, run.run_id]);
   useEffect(() => {
     let active = true;
     if (!run.review_ready) return () => { active = false; };
@@ -308,10 +311,9 @@ function Approval({
     {pending && canApprove
       ? <>
         <label className="review-reason">Cybersecurity review rationale
-          <textarea value={reason} minLength={10} maxLength={512} onChange={(event) => setReason(event.target.value)} placeholder="Explain why this countermeasure should be approved or rejected." />
+          <textarea value={reason} minLength={10} maxLength={512} onChange={(event) => { setReason(event.target.value); saveReasonDraft(run.run_id, event.target.value); }} placeholder="Explain why this countermeasure should be approved or rejected." />
         </label>
-        {stepUpRequired ? <p className="permission-note">Approval requires step-up sign-in (MFA); your current session did not use it.</p> : null}
-        {onStepUp && (stepUpRequired || (error instanceof ApiClientError && error.code === "MFA_REQUIRED"))
+        {onStepUp && error instanceof ApiClientError && error.code === "MFA_REQUIRED"
           ? <p><button className="secondary-button" onClick={onStepUp}>Sign in again with MFA</button></p>
           : null}
         <div className="decision-actions">

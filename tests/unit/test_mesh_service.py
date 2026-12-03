@@ -242,6 +242,18 @@ async def test_unsafe_approver_identities_are_refused_not_written_to_the_audit()
     assert (await service.incident("org-a", inc.incident_id)).state is IncidentState.AWAITING_APPROVAL
 
 
+async def test_auth0_style_subjects_can_approve_reject_and_close() -> None:
+    service, adapters, _ = factory({"org-a": {"public_access": False, "tls_min": "1.0"}})
+    (inc,) = await service.scan("org-a", "lab-1", NOW)
+    assert inc.artifact
+    done = await service.approve("org-a", inc.incident_id, "auth0|abc123", inc.artifact.sha256, NOW)
+    assert done.state is IncidentState.VERIFIED and adapters["org-a"].read("lab-1")["tls_min"] == "1.2"
+    assert ("APPROVED", "approved_by=user:auth0|abc123") in [(s.value, r) for s, r in done.history]
+    closed = await service.close("org-a", inc.incident_id, "google-oauth2|1234567890", NOW)
+    assert closed.state is IncidentState.CLOSED
+    assert (await service.audit("org-a", 500))["intact"] is True
+
+
 async def test_listing_is_paginated_and_counts_closed_history() -> None:
     service, _, _ = factory({"org-a": {"public_access": True, "tls_min": "1.0"}})
     await service.scan("org-a", "lab-1", NOW)
@@ -292,7 +304,7 @@ class _FlakyAdapter(LabConfigAdapter):
 
 
 async def test_a_connector_failure_after_the_change_blocks_the_incident_instead_of_leaving_it_stuck() -> None:
-    adapter = _FlakyAdapter(fail_on_read=4)  # detect, analyse, validate, then the post-change verification
+    adapter = _FlakyAdapter(fail_on_read=5)  # detect, analyse, validate, pre-change reference, then the post-change verification
     store = InMemoryMeshStore()
     service = MeshService(store, lambda org: MeshOrchestrator(org, adapter, RULES, _policy("org-a")))
     with pytest.raises(AdapterError):
