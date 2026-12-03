@@ -15,7 +15,7 @@ import asyncpg
 import pytest
 
 from art_sim.adapters.postgres_store import PostgresOperationalStore, create_coordinator_pool
-from art_sim.domain.exceptions import ApprovalRequiredError
+from art_sim.domain.exceptions import ApprovalExpiredError, ApprovalRequiredError
 from art_sim.platform.models import SimulationRun, SimulationRunStatus
 from art_sim.platform.ports import OperationalStoreCapability
 from art_sim.platform.sqlite import OperationalStoreError
@@ -134,6 +134,24 @@ async def test_approval_cas_only_from_waiting(store: tuple[PostgresOperationalSt
     # A second decision is rejected (no longer pending/waiting).
     with pytest.raises(ApprovalRequiredError):
         await adapter.decide(run.run_id, ApprovalDecision.APPROVED, "approver", "second decision attempt")
+
+
+async def test_expired_approval_closes_run_as_rejected_but_reject_is_recorded(
+    store: tuple[PostgresOperationalStore, _Clock],
+) -> None:
+    adapter, clock = store
+    adapter._approval_ttl = timedelta(hours=1)
+    late_approve, late_reject = _run(SimulationRunStatus.WAITING_APPROVAL), _run(SimulationRunStatus.WAITING_APPROVAL)
+    await adapter.create_run(late_approve)
+    await adapter.create_run(late_reject)
+    clock.advance(7200)
+    with pytest.raises(ApprovalExpiredError):
+        await adapter.decide(late_approve.run_id, ApprovalDecision.APPROVED, "approver", "late approval attempt")
+    closed = await adapter.get_run(late_approve.run_id)  # the terminal state survived the raise
+    assert closed.status is SimulationRunStatus.REJECTED and closed.error_code == "APPROVAL_EXPIRED"
+    assert "simulation.approval_expired" in [e.event_type for e in await adapter.list_events(late_approve.run_id)]
+    rejected = await adapter.decide(late_reject.run_id, ApprovalDecision.REJECTED, "approver", "late rejection recorded")
+    assert rejected.approval_status is ApprovalStatus.REJECTED and rejected.status is SimulationRunStatus.RESUMING
 
 
 async def test_stale_worker_cannot_complete(store: tuple[PostgresOperationalStore, _Clock]) -> None:

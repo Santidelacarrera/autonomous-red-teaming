@@ -183,6 +183,13 @@ podDisruptionBudget:
 networkPolicy:
   enabled: true
   ingressNamespace: ingress-nginx
+  # Extra egress TCP/UDP ports for the API, worker and Job/CronJob policies, on top of the built-in
+  # DNS (53), 443, 5432, 6379, 4318 (and 13133 for the API). Use it for a non-default port of your
+  # database, Redis, collector or Vault, e.g. Vault on 8200 or a TLS Redis on 6380:
+  #   extraEgressPorts:
+  #     - {port: 8200, protocol: TCP}
+  #     - {port: 6380}              # protocol defaults to TCP
+  extraEgressPorts: []
 
 # Fail-closed security defaults; the container already runs as uid 10001.
 podSecurityContext:
@@ -244,3 +251,29 @@ intel:
     schedule: "43 3 1 * *"
     activeDeadlineSeconds: 900
 
+# Operator console (frontend/), served as static files by Caddy from its own image built from
+# Dockerfile.console. Disabled by default: the console needs an image YOU build with your identity
+# provider's public values (VITE_OIDC_ISSUER, VITE_OIDC_CLIENT_ID, ... are compiled into the bundle),
+# so there is no published default image. It is same-origin with the API: the Ingress routes /api and
+# /health to the API and everything else here, so it REQUIRES ingress.enabled. See docs/deployment.md.
+#   docker build -f Dockerfile.console --build-arg VITE_OIDC_ISSUER=... --build-arg VITE_OIDC_CLIENT_ID=... \
+#     -t <registry>/art-sim-console:<version> .
+#   helm upgrade --install art-sim deploy/helm/art-sim --set console.enabled=true \
+#     --set console.image.repository=<registry>/art-sim-console --set console.image.digest=sha256:...
+console:
+  enabled: false
+  replicas: 2
+  image:
+    repository: ""
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  service:
+    port: 8080
+  resources:
+    requests:
+      cpu: 50m
+      memory: 32Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi

@@ -69,5 +69,15 @@ and `python -m art_sim.worker.serve` is the production consumer (Helm `worker.en
 compose `worker` service). Without a running worker an approved run is accepted but never
 executed. The worker needs the same `ART_*` dependency environment as the API, including
 `ART_BROKER_QUEUE` (which namespaces the Redis stream), `ART_OTLP_ENDPOINT`, and a writable
-`ART_WORKER_CHECKPOINT_DB`; that checkpoint file is node-local and a lost file is rebuilt
-from the decision recorded in the database. See [deployment](deployment.md).
+`ART_WORKER_CHECKPOINT_DB`; that checkpoint file is node-local, its entries for a run are
+dropped as soon as the run is parked in `WAITING_APPROVAL` (or final), and resume rebuilds them
+from the decision recorded in the database.
+
+Each worker also runs a reconciler (every half visibility timeout, at most 50 runs per pass):
+runs left `CREATED` (publish failed after commit) or `RESUMING` (decision committed, dispatch
+failed) for longer than `ART_BROKER_VISIBILITY_SECONDS` are re-published through the normal
+dispatcher. The stable message ID is the broker dedup key and lease fencing rejects any residual
+duplicate, so a still-queued job is never run twice.
+
+An approval decided after the review window (`ART_APPROVAL_TTL_SECONDS`) is refused with 410 and
+the run is closed as `REJECTED` / `APPROVAL_EXPIRED`; a rejection is always recorded. See [deployment](deployment.md).

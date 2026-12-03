@@ -209,3 +209,76 @@ async def test_shutdown_grace_expiry_leaves_the_message_for_redelivery() -> None
     stop.set()
     await asyncio.wait_for(loop_task, 5)
     assert delivery.settled == []
+
+
+# ------------------------------------------------------------------ stuck-run reconciliation
+
+
+class _Transport:
+    """Fails the first publish of a run (outage after commit), dedups by key like the Redis transport."""
+
+    def __init__(self, fail_first: bool = False) -> None:
+        self.fail_first = fail_first
+        self.jobs: list[Any] = []
+        self._keys: set[str] = set()
+
+    async def publish(self, job: Any, deduplication_key: str) -> bool:
+        if self.fail_first:
+            self.fail_first = False
+            raise TransientAdapterError("redis down")
+        if deduplication_key in self._keys:
+            return False
+        self._keys.add(deduplication_key)
+        self.jobs.append(job)
+        return True
+
+
+async def test_reconcile_redispatches_old_created_and_resuming_runs_only(tmp_path: Path) -> None:
+    from art_sim.remediation.models import ApprovalDecision
+    from art_sim.worker.dispatcher import BrokerSimulationDispatcher
+    from art_sim.worker.retry import RetryPolicy
+    from art_sim.worker.serve import reconcile_stuck_runs
+
+    now = [datetime.now(UTC)]  # runs carry real-time updated_at, so the fake clock starts there
+    store = SqliteOperationalStore(tmp_path / "reconcile.sqlite3", clock=lambda: now[0])
+    await store.initialize()
+    stuck, fresh, leased = _run(), _run(), _run()
+    waiting = _run().model_copy(update={"status": SimulationRunStatus.WAITING_APPROVAL})
+    for run in (stuck, waiting, leased):
+        await store.create_run(run)
+    assert await store.acquire_execution(leased.run_id, "live-owner", uuid4(), lease_seconds=3600) is not None
+    await store.decide(waiting.run_id, ApprovalDecision.APPROVED, "approver", "Reviewed evidence.")  # -> RESUMING
+    now[0] += timedelta(seconds=400)
+    await store.create_run(fresh.model_copy(update={"updated_at": now[0]}))  # created just now
+
+    transport = _Transport(fail_first=True)
+    dispatcher = BrokerSimulationDispatcher(store, transport, retry_policy=RetryPolicy(max_attempts=1))  # type: ignore[arg-type]
+    threshold = timedelta(seconds=300)
+
+    # First pass: the failed publish of the first run is logged and skipped, the rest go out.
+    await reconcile_stuck_runs(store, dispatcher, older_than=threshold, now=now[0])
+    await reconcile_stuck_runs(store, dispatcher, older_than=threshold, now=now[0])  # second pass finishes the job
+    published = {job.run_id for job in transport.jobs}
+    assert published == {stuck.run_id, waiting.run_id}
+    assert fresh.run_id not in published and leased.run_id not in published  # fresh and leased are left alone
+
+    # A third pass is a no-op: the stable message id is deduplicated, never double-published.
+    await reconcile_stuck_runs(store, dispatcher, older_than=threshold, now=now[0])
+    assert len(transport.jobs) == 2
+
+
+async def test_reconcile_batch_is_bounded(tmp_path: Path) -> None:
+    from art_sim.worker.dispatcher import BrokerSimulationDispatcher
+    from art_sim.worker.serve import reconcile_stuck_runs
+
+    now = [datetime.now(UTC)]  # runs carry real-time updated_at, so the fake clock starts there
+    store = SqliteOperationalStore(tmp_path / "batch.sqlite3", clock=lambda: now[0])
+    await store.initialize()
+    for _ in range(5):
+        await store.create_run(_run())
+    now[0] += timedelta(hours=1)
+    transport = _Transport()
+    count = await reconcile_stuck_runs(
+        store, BrokerSimulationDispatcher(store, transport), older_than=timedelta(seconds=300), now=now[0], batch=2  # type: ignore[arg-type]
+    )
+    assert count == 2 and len(transport.jobs) == 2

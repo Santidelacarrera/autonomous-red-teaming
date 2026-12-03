@@ -40,6 +40,10 @@ spec:
         # Collector health endpoint (ART_OTLP_HEALTH_URL, used by /readiness).
         - port: 13133
           protocol: TCP
+{{- range .Values.networkPolicy.extraEgressPorts }}
+        - port: {{ .port }}
+          protocol: {{ .protocol | default "TCP" }}
+{{- end }}
 ---
 # Job/CronJob pods no longer match the API policy above (see art-sim.jobLabels); keep them
 # default-deny with the same egress and no ingress, instead of falling out of policy.
@@ -71,6 +75,10 @@ spec:
           protocol: TCP
         - port: 4318
           protocol: TCP
+{{- range .Values.networkPolicy.extraEgressPorts }}
+        - port: {{ .port }}
+          protocol: {{ .protocol | default "TCP" }}
+{{- end }}
 {{- if .Values.worker.enabled }}
 ---
 # Worker pods: no ingress at all, egress like the jobs (DNS, database, broker, collector).
@@ -102,5 +110,9 @@ spec:
           protocol: TCP
         - port: 4318
           protocol: TCP
+{{- range .Values.networkPolicy.extraEgressPorts }}
+        - port: {{ .port }}
+          protocol: {{ .protocol | default "TCP" }}
+{{- end }}
 {{- end }}
 {{- end }}

@@ -24,9 +24,13 @@ import socket
 from collections.abc import Awaitable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
+from uuid import UUID
 
+from art_sim.platform.models import SimulationRunStatus
+from art_sim.platform.ports import OperationalStore
 from art_sim.worker.broker import BrokerSettings
 from art_sim.worker.ports import BrokerJobConsumer, BrokerJobDelivery
 from art_sim.worker.worker import WorkerRunResult
@@ -99,6 +103,72 @@ async def consume_loop(
         await asyncio.gather(job, return_exceptions=True)
 
 
+class _Dispatcher(Protocol):
+    async def dispatch(self, run_id: UUID) -> object: ...
+
+
+_RECONCILE_BATCH = 50
+_RECONCILE_PAGE = 200
+_RECONCILE_MAX_PAGES = 25  # shortcut: list_runs is newest-first, so scan at most 5000 rows per status per pass
+
+
+async def reconcile_stuck_runs(
+    store: OperationalStore,
+    dispatcher: _Dispatcher,
+    *,
+    older_than: timedelta,
+    now: datetime | None = None,
+    batch: int = _RECONCILE_BATCH,
+) -> int:
+    """Re-publish runs stuck CREATED (publish failed after commit) or RESUMING (dispatch failed after the decision).
+
+    A claimed run is RUNNING, so the status filter already excludes anything with a live lease; the job's
+    message id is stable per (run, attempt), so the broker's dedup key swallows a job that is merely still
+    queued, and lease fencing in ``acquire_execution`` makes any residual duplicate a harmless NOT_CLAIMED.
+    """
+    cutoff = (now or datetime.now(UTC)) - older_than
+    redispatched = 0
+    for status in (SimulationRunStatus.CREATED, SimulationRunStatus.RESUMING):
+        for page in range(_RECONCILE_MAX_PAGES):
+            runs = await store.list_runs(limit=_RECONCILE_PAGE, offset=page * _RECONCILE_PAGE, status=status)
+            for run in runs:
+                updated = run.updated_at if run.updated_at.tzinfo else run.updated_at.replace(tzinfo=UTC)
+                if updated > cutoff:
+                    continue
+                if redispatched >= batch:
+                    return redispatched
+                try:
+                    await dispatcher.dispatch(run.run_id)
+                    redispatched += 1
+                except Exception:
+                    _LOGGER.warning("Could not re-dispatch stuck run %s", run.run_id, exc_info=True)
+            if len(runs) < _RECONCILE_PAGE:
+                break
+    return redispatched
+
+
+async def reconcile_loop(
+    store: OperationalStore,
+    dispatcher: _Dispatcher,
+    stop: asyncio.Event,
+    *,
+    older_than: timedelta,
+    interval_seconds: float,
+) -> None:
+    """Run :func:`reconcile_stuck_runs` periodically until ``stop`` is set; a failed pass never ends the loop."""
+    while not stop.is_set():
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), interval_seconds)
+        if stop.is_set():
+            return
+        try:
+            count = await reconcile_stuck_runs(store, dispatcher, older_than=older_than)
+            if count:
+                _LOGGER.info("Re-dispatched %d stuck run(s)", count)
+        except Exception:
+            _LOGGER.exception("Run reconciliation pass failed")
+
+
 async def _handle(item: BrokerJobDelivery, worker: _Runner, settings: LoopSettings) -> None:
     extender = asyncio.create_task(_extend_visibility(item, settings))
     try:
@@ -164,7 +234,10 @@ async def _serve() -> None:
     # Imported here so the consume loop (and its tests) does not pull in the whole API composition.
     from art_sim.adapters.otlp_telemetry import OtlpTelemetrySink
     from art_sim.adapters.postgres_store import PostgresOperationalStore, create_coordinator_pool
-    from art_sim.adapters.redis_streams_broker import RedisStreamsJobConsumer
+    from art_sim.adapters.redis_streams_broker import (
+        RedisStreamsBrokerTransport,
+        RedisStreamsJobConsumer,
+    )
     from art_sim.adapters.secret_provider_factory import secret_provider_from_environment
     from art_sim.api.compose import (
         DEFAULT_PRODUCTION_APPROVAL_TTL_SECONDS,
@@ -179,6 +252,7 @@ async def _serve() -> None:
         approval_ttl_from_environment,
     )
     from art_sim.platform.production_config import ProductionDependencySettings
+    from art_sim.worker.dispatcher import BrokerSimulationDispatcher
     from art_sim.worker.fixtures import shadow_scenario_catalog
     from art_sim.worker.shadow import InMemoryScenarioRepository
     from art_sim.worker.worker import SimulationWorker, WorkerSettings
@@ -244,18 +318,34 @@ async def _serve() -> None:
 
         stop = asyncio.Event()
         _install_signal_handlers(stop)
-        _LOGGER.info("Simulation worker consuming as %s", identity)
-        await consume_loop(
-            consumer,
-            worker,
-            stop,
-            LoopSettings(
-                max_delivery_attempts=broker.max_delivery_attempts,
-                extend_visibility_every_seconds=max(1.0, lease_seconds / 3),
-                visibility_timeout_seconds=broker.visibility_timeout_seconds,
-                shutdown_grace_seconds=broker.shutdown_grace_seconds,
+        publisher = RedisStreamsBrokerTransport.from_url(broker_url, _streams_settings(broker))
+        stack.push_async_callback(publisher.close)
+        reconciler = asyncio.create_task(
+            reconcile_loop(
+                store,
+                BrokerSimulationDispatcher(store, publisher),
+                stop,
+                older_than=timedelta(seconds=broker.visibility_timeout_seconds),
+                interval_seconds=max(10.0, broker.visibility_timeout_seconds / 2),
             ),
+            name="run-reconciler",
         )
+        _LOGGER.info("Simulation worker consuming as %s", identity)
+        try:
+            await consume_loop(
+                consumer,
+                worker,
+                stop,
+                LoopSettings(
+                    max_delivery_attempts=broker.max_delivery_attempts,
+                    extend_visibility_every_seconds=max(1.0, lease_seconds / 3),
+                    visibility_timeout_seconds=broker.visibility_timeout_seconds,
+                    shutdown_grace_seconds=broker.shutdown_grace_seconds,
+                ),
+            )
+        finally:
+            stop.set()
+            await asyncio.gather(reconciler, return_exceptions=True)
         _LOGGER.info("Simulation worker stopped")
 
 

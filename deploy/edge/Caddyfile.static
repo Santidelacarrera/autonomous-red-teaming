@@ -1,0 +1,43 @@
+# Console-only server for Kubernetes (Helm `console.enabled`). TLS is terminated by the Ingress and
+# /api and /health are routed to the API Service by the Ingress, so this serves nothing but the
+# static bundle built by Dockerfile.console. Run:
+#   caddy run --config /etc/caddy/Caddyfile.static --adapter caddyfile
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	encode gzip
+
+	# Same policy as the API edge: /readiness is for the orchestrator only.
+	handle /readiness {
+		respond 404
+	}
+
+	# Hashed bundles are immutable and a missing one is a real 404 (never the SPA page, which would be
+	# cached as JavaScript for a year); index.html must always be revalidated so a release is picked up.
+	handle /assets/* {
+		root * /srv
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+	handle {
+		root * /srv
+		header Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

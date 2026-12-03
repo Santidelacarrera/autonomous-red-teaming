@@ -3,6 +3,13 @@ import { ApiClientError } from "../api/client";
 
 export function LoadingState() { return <p className="state" role="status">Loading simulation data…</p>; }
 export function EmptyState({ children }: { children: ReactNode }) { return <p className="state">{children}</p>; }
+// Fixed wording for the approval/cancellation gate codes so the guidance does not depend on the server's message text.
+const CURATED_MESSAGES: Readonly<Record<string, string>> = {
+  APPROVAL_STATE_CONFLICT: "This approval was already decided or the run changed state. The page was refreshed; review the current state before trying again.",
+  APPROVAL_BLOCKED: "Automated pre-approval blocked this proposal, so it cannot be approved. You can still reject it.",
+  CANCELLATION_NOT_CONFIGURED: "Cancellation is not configured on this deployment.",
+  APPROVAL_EXPIRED: "The approval window expired before the decision was recorded, so the run was rejected automatically. Start a new simulation if it is still needed.",
+};
 const GENERIC_FORBIDDEN = new Set(["FORBIDDEN", "AUTHORIZATION_DENIED"]);
 export function ErrorState({ error }: { error: unknown }) {
   if (error instanceof ApiClientError && error.isPendingResult) return <p className="state pending" role="status">Not available yet. The simulation worker has not persisted this result.</p>;
@@ -15,6 +22,12 @@ export function ErrorState({ error }: { error: unknown }) {
     return <p className="state error" role="alert">You do not have permission to perform this action.{id}</p>;
   }
   if (error instanceof ApiClientError && error.status === 429) return <p className="state pending" role="status">Request rate limit exceeded. Wait before retrying.</p>;
+  if (error instanceof ApiClientError && CURATED_MESSAGES[error.code]) {
+    return <p className="state error" role="alert">{CURATED_MESSAGES[error.code]} ({error.code}){error.requestId ? ` Request ID: ${error.requestId}` : ""}</p>;
+  }
+  if (error instanceof ApiClientError && error.status === 410) {
+    return <p className="state error" role="alert">This request is no longer valid because it expired. The page was refreshed with the current state.{error.code ? ` (${error.code})` : ""}{error.requestId ? ` Request ID: ${error.requestId}` : ""}</p>;
+  }
   if (error instanceof ApiClientError) {
     // The API only emits curated safe messages (402 QUOTA_EXCEEDED, 410 APPROVAL_EXPIRED, 409/422 conflicts), so surface them.
     const detail = error.message.trim() || "A safe API error occurred.";

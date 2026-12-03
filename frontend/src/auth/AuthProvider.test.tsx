@@ -1,8 +1,10 @@
+import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import type { Identity } from "../api/types";
 import { AuthProvider } from "./AuthProvider";
+import { OidcError } from "./oidc";
 import { useAuth } from "./useAuth";
 
 const identity: Identity = { subject: "alice", issuer: "art-sim-development", roles: ["operator"], permissions: ["simulation:read", "simulation:create"], authentication: { method: "development", strength: "standard", authenticated_at: "2026-01-01T00:00:00Z", mfa_satisfied: false }, token_id: null, session_id: null };
@@ -52,5 +54,37 @@ describe("AuthProvider", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Logout" }));
     expect(await screen.findByText(/Sign-out could not be confirmed by the server; the token stays valid until it expires\./)).toBeInTheDocument();
     expect(adapter.endSession).toHaveBeenCalledOnce();
+  });
+});
+
+describe("AuthProvider OIDC redirect handling", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  function Probe({ stepUp = false }: { readonly stepUp?: boolean }) {
+    const auth = useAuth();
+    return <><span data-testid="state">{auth.authenticated ? `in:${auth.identity?.subject}` : `out:${auth.error ?? ""}`}</span><button onClick={() => void auth.loginOidc(stepUp ? { stepUp: true } : undefined)}>Go</button></>;
+  }
+
+  it("completes a pending redirect on load and verifies the token against /api/v1/identity", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(identity), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const adapter = { providerName: "IdP", authorizeWithPkce: vi.fn(), completeRedirect: vi.fn().mockResolvedValue("access-token"), endSession: vi.fn() };
+    render(<React.StrictMode><AuthProvider oidcAdapter={adapter}><Probe /></AuthProvider></React.StrictMode>);
+    await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("in:alice"));
+    expect(adapter.completeRedirect).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer access-token" }) }));
+  });
+
+  it("shows the adapter's safe error when the redirect cannot be completed", async () => {
+    const adapter = { providerName: "IdP", authorizeWithPkce: vi.fn(), completeRedirect: vi.fn().mockRejectedValue(new OidcError("The identity token nonce does not match this sign-in request.")), endSession: vi.fn() };
+    render(<AuthProvider oidcAdapter={adapter}><Probe /></AuthProvider>);
+    await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("nonce does not match"));
+  });
+
+  it("passes the step-up option to the adapter", async () => {
+    const adapter = { providerName: "IdP", authorizeWithPkce: vi.fn(() => new Promise<string>(() => undefined)), completeRedirect: vi.fn().mockResolvedValue(null), endSession: vi.fn() };
+    render(<AuthProvider oidcAdapter={adapter}><Probe stepUp /></AuthProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Go" }));
+    expect(adapter.authorizeWithPkce).toHaveBeenCalledWith({ stepUp: true });
   });
 });

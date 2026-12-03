@@ -2,8 +2,8 @@
 
 Every operation narrows its own transaction to the ``tenant`` scope of one organization (as the
 inventory and ledger stores do). Mutations of one organization are serialized across replicas with a
-session advisory lock held on a dedicated connection for the whole read-modify-write cycle; if the
-process dies the connection closes and the lock is released. Reads that a mutation needs are bounded:
+transaction-scoped advisory lock on one connection for the whole read-modify-write cycle (reads and
+the commit reuse it); if the process dies the connection closes and the lock is released. Reads that a mutation needs are bounded:
 open incidents, recently touched incidents and only the audit envelopes after a verified head.
 """
 
@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from datetime import datetime
 from typing import ClassVar
 from uuid import UUID
@@ -26,6 +27,8 @@ from art_sim.security.audit_chain import GENESIS_HASH
 
 _SCOPE = "SELECT set_config('app.scope','tenant',true), set_config('app.organization_id',$1,true)"
 _LOCK = "hashtextextended($1, 0)"
+# A replica stuck holding the lock must not hold every other writer (and its pooled connection) forever.
+_LOCK_TIMEOUT_MS = 30_000
 # Open incidents plus the recent window; anything beyond this is a runaway, not a workload.
 _LOAD_LIMIT = 2 * MAX_OPEN_INCIDENTS_PER_ORGANIZATION + 1
 
@@ -37,33 +40,72 @@ class PostgresMeshStore:
 
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
+        self._held: ContextVar[tuple[str, asyncpg.Connection] | None] = ContextVar("mesh_lock_connection", default=None)
 
     @asynccontextmanager
     async def lock(self, organization_id: str) -> AsyncIterator[None]:
+        """Hold one connection and one transaction for the whole read-modify-write cycle.
+
+        The transaction-scoped advisory lock is released by COMMIT/ROLLBACK (or by the connection
+        dying), so it is safe behind transaction-mode poolers; ``_read`` and ``commit`` reuse this
+        connection instead of taking more from the pool, which would deadlock a small pool.
+        """
         key = f"mesh:{organization_id}"
         try:
             conn = await self._pool.acquire()
         except DB_ERRORS as exc:
             raise MeshStoreError("mesh lock unavailable") from exc
+        tx = conn.transaction()
         try:
             try:
-                await conn.execute(f"SELECT pg_advisory_lock({_LOCK})", key)
+                await tx.start()
+                await conn.execute(_SCOPE, organization_id)
+                await conn.execute("SELECT set_config('lock_timeout', $1, true)", f"{_LOCK_TIMEOUT_MS}ms")
+                await conn.execute(f"SELECT pg_advisory_xact_lock({_LOCK})", key)
             except DB_ERRORS as exc:
                 raise MeshStoreError("mesh lock unavailable") from exc
+            token = self._held.set((organization_id, conn))
             try:
                 yield
+            except Exception:
+                # An ordinary failure inside the cycle (connector outage) still keeps what the body recorded
+                # about it (interrupted incidents, audit envelopes); a failed write already rolled back its savepoint.
+                with suppress(Exception):
+                    await tx.commit()
+                raise
+            except BaseException:  # cancellation: keep nothing
+                with suppress(Exception):
+                    await tx.rollback()
+                raise
             finally:
-                try:
-                    await conn.execute(f"SELECT pg_advisory_unlock({_LOCK})", key)
-                except Exception:  # noqa: BLE001 - a connection that cannot unlock must not return to the pool
-                    conn.terminate()
+                self._held.reset(token)
+            try:
+                await tx.commit()
+            except DB_ERRORS as exc:
+                raise MeshStoreError("mesh state could not be committed") from exc
         finally:
+            # A connection stuck mid-transaction (failed start/rollback/commit) must not return to the pool.
+            if conn.is_in_transaction():
+                with suppress(Exception):
+                    await tx.rollback()
+            if conn.is_in_transaction():
+                conn.terminate()
             await self._pool.release(conn)
+
+    @asynccontextmanager
+    async def _connection(self, organization_id: str, *, write: bool = False) -> AsyncIterator[asyncpg.Connection]:
+        """The lock-holding connection when this task holds the organization's lock, else a pooled one."""
+        held = self._held.get()
+        if held is not None and held[0] == organization_id:
+            yield held[1]
+            return
+        async with self._pool.acquire() as conn, conn.transaction(readonly=not write):
+            await conn.execute(_SCOPE, organization_id)
+            yield conn
 
     async def _read(self, organization_id: str, query: str, *args: object) -> list[asyncpg.Record]:
         try:
-            async with self._pool.acquire() as conn, conn.transaction(readonly=True):
-                await conn.execute(_SCOPE, organization_id)
+            async with self._connection(organization_id) as conn:
                 rows: list[asyncpg.Record] = list(await conn.fetch(query, organization_id, *args))
                 return rows
         except DB_ERRORS as exc:
@@ -123,8 +165,7 @@ class PostgresMeshStore:
         if any(i.organization_id != organization_id for i in incidents):
             raise MeshStoreError("incident belongs to another organization")
         try:
-            async with self._pool.acquire() as conn, conn.transaction():
-                await conn.execute(_SCOPE, organization_id)
+            async with self._connection(organization_id, write=True) as conn, conn.transaction():
                 if envelopes:  # the new envelopes must continue exactly what is stored (no fork, no gap)
                     last = await conn.fetchrow(
                         "SELECT seq, hash FROM mesh_audit WHERE organization_id = $1 ORDER BY seq DESC LIMIT 1", organization_id

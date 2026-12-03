@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from hashlib import sha256
@@ -177,6 +178,14 @@ class MeshApproveRequest(BaseModel):
 _MFA_REQUIRED = "MFA_REQUIRED"  # HTTPException.detail marker mapped to the MFA_REQUIRED error code
 _READINESS_CACHE_SECONDS = 5.0
 _MAX_AUDITED_DENIALS = 10_000
+_MAX_AUDITED_SUCCESSES = 10_000
+_SUCCESS_AUDIT_WINDOW_SECONDS = 3600.0
+# 409 detail markers mapped by http_error to specific error codes (code -> public message).
+_CONFLICT_CODES = {
+    "APPROVAL_STATE_CONFLICT": "Approval state conflicts with this request",
+    "APPROVAL_BLOCKED": "Automated pre-approval blocked this countermeasure",
+    "CANCELLATION_NOT_CONFIGURED": "Cancellation is not configured",
+}
 
 
 def create_app(
@@ -347,6 +356,8 @@ def create_app(
     async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
         if exc.status_code == 403 and exc.detail == _MFA_REQUIRED:
             return error(request, 403, "MFA_REQUIRED", "Step-up (MFA) authentication is required for this action")
+        if exc.status_code == 409 and isinstance(exc.detail, str) and exc.detail in _CONFLICT_CODES:
+            return error(request, 409, exc.detail, _CONFLICT_CODES[exc.detail])
         code = (
             "AUTHENTICATION_REQUIRED"
             if exc.status_code == 401
@@ -397,6 +408,7 @@ def create_app(
         )
 
     audited_denials: dict[tuple[str, str], int] = {}
+    audited_successes: OrderedDict[str, float] = OrderedDict()
 
     async def deny(request: Request, key: str, policy: RateLimitPolicy, retry_after_seconds: int) -> NoReturn:
         metrics.increment("rate_limit_exceeded_total")  # every denial is counted ...
@@ -471,7 +483,19 @@ def create_app(
             await emit(request, SecurityEventType.AUTHENTICATION_FAILURE, "failed", identity)
             raise HTTPException(status_code=401, detail="Authentication is required")
         metrics.increment("authentication_success_total")
-        await emit(request, SecurityEventType.AUTHENTICATION_SUCCESS, "succeeded", identity)
+        # One fsynced audit line per token per window, not per request: a busy client would
+        # otherwise turn every GET into a durable write. Failures stay audited every time.
+        now = monotonic()
+        token_key = f"{identity.organization_id}:{identity.subject}:" + (
+            identity.token_id or sha256((authorization or "").encode("utf-8")).hexdigest()
+        )
+        seen = audited_successes.get(token_key)
+        if seen is None or now - seen >= _SUCCESS_AUDIT_WINDOW_SECONDS:
+            audited_successes[token_key] = now
+            audited_successes.move_to_end(token_key)
+            while len(audited_successes) > _MAX_AUDITED_SUCCESSES:
+                audited_successes.popitem(last=False)
+            await emit(request, SecurityEventType.AUTHENTICATION_SUCCESS, "succeeded", identity)
         # Per-user budget, keyed by tenant + subject so it is independent of the network address
         # (shared NAT, proxies) and one tenant's user can never spend another tenant's budget.
         await limit(
@@ -616,13 +640,11 @@ def create_app(
 
     @app.get("/api/v1/simulations", tags=["simulations"])
     async def list_simulations(
-        limit: int = 50,
-        offset: int = 0,
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0, le=1_000_000),
         status: SimulationRunStatus | None = None,
         identity: Principal = Depends(require(Permission.SIMULATION_READ)),  # noqa: B008
     ) -> dict[str, object]:
-        if not 1 <= limit <= 200 or offset < 0:
-            raise HTTPException(status_code=422, detail="Pagination is invalid")
         runs = await simulation_service.list(limit, offset, status, identity.organization_id)
         return {"items": [_run_response(run) for run in runs], "limit": limit, "offset": offset}
 
@@ -641,7 +663,7 @@ def create_app(
         identity: Principal = Depends(require(Permission.SIMULATION_CANCEL)),  # noqa: B008
     ) -> dict[str, object]:
         if cancellation_service is None:
-            raise HTTPException(status_code=409, detail="Cancellation is not configured")
+            raise HTTPException(status_code=409, detail="CANCELLATION_NOT_CONFIGURED")
         await own_run(request, identity, run_id)
         await limit(
             request,
@@ -709,9 +731,7 @@ def create_app(
                     review_package.automated_preapproval.status
                     is not PreApprovalStatus.RECOMMENDED
                 ):
-                    raise ApprovalRequiredError(
-                        "Automated pre-approval blocked this countermeasure"
-                    )
+                    raise HTTPException(status_code=409, detail="APPROVAL_BLOCKED")
             approved_run = await approval_service.decide(
                 str(run_id),
                 body.decision,
@@ -726,7 +746,7 @@ def create_app(
             await emit(request, SecurityEventType.APPROVAL_EXPIRED, "denied", identity, run_id)
             raise HTTPException(status_code=410, detail="Approval window has closed") from exc
         except ApprovalRequiredError as exc:
-            raise HTTPException(status_code=409, detail="Approval state conflicts with this request") from exc
+            raise HTTPException(status_code=409, detail="APPROVAL_STATE_CONFLICT") from exc
 
     @app.get("/api/v1/simulations/{run_id}/risk", tags=["analysis"])
     async def risk(

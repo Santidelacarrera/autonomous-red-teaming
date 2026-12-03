@@ -6,6 +6,41 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Round 7 (2026-12-03)
+- **Console sign-in (was impossible in production)**: a browser Authorization Code + PKCE adapter
+  (`frontend/src/auth/oidc.ts`, WebCrypto, no new dependency) configured by `VITE_OIDC_ISSUER` /
+  `VITE_OIDC_CLIENT_ID` (+ optional scope, redirect URI, `VITE_OIDC_STEP_UP_ACR`): exact issuer match, HTTPS
+  endpoints, single-use state/nonce/verifier, access token in memory only. `MFA_REQUIRED` offers a step-up sign-in
+  (`max_age=0`, `acr_values`). The build CSP `connect-src` now includes the issuer and API origins.
+- **Console delivery (nothing deployed it)**: `Dockerfile.console` (Caddy, non-root) and a same-origin edge that
+  serves the bundle and proxies `/api/*` and `/health` (`/readiness` stays 404); optional Helm `console` component
+  routed by the ingress. CI builds the console as a smoke test.
+- **Approvals**: a rejection after the review window is recorded (a human can always reject); a late approval
+  answers 410 and closes the run `REJECTED` / `APPROVAL_EXPIRED` in the same transaction, so it is purged instead
+  of stranded in `waiting_approval`. 409s now carry `APPROVAL_STATE_CONFLICT`, `APPROVAL_BLOCKED` or
+  `CANCELLATION_NOT_CONFIGURED`. The console ignores poll responses that predate a decision.
+- **Worker/broker**: a reconciler in `art_sim.worker.serve` re-dispatches CREATED/RESUMING runs older than the
+  visibility timeout (publish failed after commit), through the deduplicated dispatch path, 50 per pass.
+  Checkpoints are dropped once a run waits for approval. The retention job purges `ART_BROKER_QUEUE`'s
+  dead-letter stream (it purged the default `art-sim` one) and pages until empty; the cancellations stream is
+  capped (`MAXLEN ~ 10000`).
+- **PostgreSQL**: the mesh lock is a transaction-scoped advisory lock on one connection (it held one pooled
+  connection while taking more: pool exhaustion, and unsafe behind poolers), and an action that fails inside it
+  still commits the interrupted incidents and audit envelopes it recorded; a transaction-mode pooler DSN
+  (port 6543 / `pgbouncer=true`) is refused at startup.
+- **Security**: the BAS loopback guard refuses multi-host DSNs (`localhost,db.prod:5432`) and `host`/`hostaddr`/
+  `port` query overrides, which asyncpg would have followed to a remote database. The audit sink recovers its
+  chain head from the end of the file (a large file no longer OOM-loops a restarting pod) and audits
+  `AUTHENTICATION_SUCCESS` once per token per hour instead of on every request.
+- **Inventory**: the summary uses count queries, the import pre-check counts only the bundle's existing ids and
+  the snapshot is parsed off the event loop (a full inventory no longer stalls the replica).
+- **Smaller fixes**: run list `offset`/`limit` bounded (422, not a false 503); an unavailable attack-path factor is
+  listed in `missing_factors` instead of scored 0; billing tier `up_to` must be an integer; a mesh adapter error
+  mid-patch restores the applied keys and is recorded as FAILED.
+- **Deploy/CI**: the migration Job receives `AWS_REGION`/`AWS_DEFAULT_REGION`/`VAULT_ADDR`/`VAULT_KV_MOUNT`;
+  `networkPolicy.extraEgressPorts`; images are pushed only from `main`/tags after `validate`, with an import
+  smoke test; the Supabase and rehearsal overlays cover the worker; Scorecard SARIF upload skipped while private.
+
 ### Round 6 (2026-12-02)
 - **Worker recovery**: an approved run whose pod-local LangGraph checkpoint is gone (pod restart, other replica) is
   rebuilt from the decision already recorded by the store's compare-and-set instead of failing

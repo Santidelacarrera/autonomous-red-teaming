@@ -46,6 +46,12 @@ class InventoryStore(Protocol):
     async def asset_count(self, organization_id: str) -> int:
         """How many assets the organization holds."""
 
+    async def counts(self, organization_id: str) -> tuple[int, int, int]:
+        """``(assets, relationships, findings)`` held, without loading any of them."""
+
+    async def count_existing_assets(self, organization_id: str, asset_ids: tuple[UUID, ...]) -> int:
+        """How many of the (distinct) ``asset_ids`` the organization already holds."""
+
     async def delete_asset(self, organization_id: str, asset_id: UUID) -> bool:
         """Remove an asset with its relationships and findings; ``False`` when it was not held."""
 
@@ -124,6 +130,19 @@ class InMemoryInventoryStore:
     async def asset_count(self, organization_id: str) -> int:
         async with self._lock:
             return len(self._assets.get(organization_id, {}))
+
+    async def counts(self, organization_id: str) -> tuple[int, int, int]:
+        async with self._lock:
+            return (
+                len(self._assets.get(organization_id, {})),
+                len(self._rels.get(organization_id, {})),
+                len(self._findings.get(organization_id, {})),
+            )
+
+    async def count_existing_assets(self, organization_id: str, asset_ids: tuple[UUID, ...]) -> int:
+        async with self._lock:
+            held = self._assets.get(organization_id, {})
+            return sum(1 for asset_id in set(asset_ids) if asset_id in held)
 
     async def delete_asset(self, organization_id: str, asset_id: UUID) -> bool:
         async with self._lock:

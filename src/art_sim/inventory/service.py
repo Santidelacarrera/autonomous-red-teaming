@@ -65,10 +65,12 @@ class InventoryService:
         """Merge a bundle, refusing it first when it would push the organization over its asset cap."""
         if self._entitlements is None:
             return await self._store.merge(organization_id, bundle)
-        current = await self._store.snapshot(organization_id)
-        known = {asset.asset_id for asset in current.assets}
-        prospective = len(known | {asset.asset_id for asset in bundle.assets})
-        cap = self._entitlements.require_asset_count(organization_id, prospective).limit  # fast refusal on a snapshot
+        # Counts only (no snapshot): which of the bundle's ids already exist decides how many are new.
+        bundle_ids = tuple({asset.asset_id for asset in bundle.assets})
+        held = await self._store.asset_count(organization_id)
+        existing = await self._store.count_existing_assets(organization_id, bundle_ids)
+        prospective = held + len(bundle_ids) - existing
+        cap = self._entitlements.require_asset_count(organization_id, prospective).limit  # fast refusal on counts
         try:  # the store re-enforces the cap inside its write, so concurrent imports cannot overshoot it
             return await self._store.merge(organization_id, bundle, max_assets=cap)
         except PlanAssetLimitError as exc:
@@ -79,13 +81,13 @@ class InventoryService:
         return await self._store.delete_asset(organization_id, asset_id)
 
     async def summary(self, organization_id: str) -> dict[str, object]:
-        snap = await self._store.snapshot(organization_id)
+        assets, relationships, findings = await self._store.counts(organization_id)
         return {
             "data_source": DATA_SOURCE,
             "durable": self.durable,
-            "assets": len(snap.assets),
-            "relationships": len(snap.relationships),
-            "findings": len(snap.findings),
+            "assets": assets,
+            "relationships": relationships,
+            "findings": findings,
             "intel": self.intel_status(),
         }
 

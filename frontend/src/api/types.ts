@@ -58,6 +58,7 @@ export interface SimulationRun {
   blast_radius_before: number | null;
   blast_radius_after: number | null;
   approval_status: "pending" | "approved" | "rejected";
+  approval_requested_at?: string | null;
   approval_timestamp: string | null;
   approval_actor: string | null;
   approval_reason: string | null;

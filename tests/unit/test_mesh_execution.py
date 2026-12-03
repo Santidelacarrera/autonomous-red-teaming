@@ -18,6 +18,7 @@ from art_sim.mesh.models import (
     PatchArtifact,
     Policy,
     Risk,
+    Scalar,
     ValidationRun,
     ValidationStatus,
 )
@@ -224,6 +225,52 @@ def test_adapter_error_is_a_block_not_a_crash() -> None:
     out = run(engine, patch(f), f)
     assert out.status is ExecutionStatus.BLOCKED and out.reasons == ("adapter_error:backend down",)
     assert adapter.read(ASSET)["public_access"] is True
+
+
+class FlakyOnSecond(LabConfigAdapter):
+    """Applies the first change, then the backend dies mid-way through the second."""
+
+    fail_restore = False
+
+    def compare_and_set(self, asset_id: str, key: str, expected: Scalar, new: Scalar) -> bool:
+        if key == "tls_min":
+            raise AdapterError("backend died")
+        return super().compare_and_set(asset_id, key, expected, new)
+
+    def restore_key(self, snapshot_id: str, key: str) -> None:
+        if self.fail_restore:
+            raise AdapterError("restore refused")
+        super().restore_key(snapshot_id, key)
+
+
+def _two_changes(f: Finding) -> PatchArtifact:
+    return patch(f, changes=(
+        ConfigChange(key="public_access", expected_old=True, new_value=False),
+        ConfigChange(key="tls_min", expected_old="1.0", new_value="1.2"),
+    ))
+
+
+def test_adapter_error_mid_apply_restores_applied_keys_and_is_recorded() -> None:
+    adapter = FlakyOnSecond(ORG, {ASSET: ("lab", {"public_access": True, "tls_min": "1.0"})})
+    trail = MeshAuditTrail()
+    engine = DefenseExecutionEngine(adapter, PolicyEngine(), trail)
+    f = finding()
+    out = run(engine, _two_changes(f), f)
+    assert out.status is ExecutionStatus.FAILED and out.reasons == ("adapter_error:backend died",)
+    assert out.snapshot_id is not None and out.executed_at == NOW
+    assert adapter.read(ASSET) == {"public_access": True, "tls_min": "1.0"}  # first change undone
+    kinds = [e["event"]["type"] for e in trail.events(ORG)]  # type: ignore[index]
+    assert kinds == ["execution.requested", "execution.failed"]
+
+
+def test_adapter_error_mid_apply_with_failed_restore_needs_a_human() -> None:
+    adapter = FlakyOnSecond(ORG, {ASSET: ("lab", {"public_access": True, "tls_min": "1.0"})})
+    adapter.fail_restore = True
+    engine = DefenseExecutionEngine(adapter, PolicyEngine(), MeshAuditTrail())
+    f = finding()
+    out = run(engine, _two_changes(f), f)
+    assert out.status is ExecutionStatus.MANUAL_INTERVENTION
+    assert out.reasons[0] == "adapter_error:backend died" and out.reasons[1].startswith("restore_failed:")
 
 
 def test_rollback_restores_state_and_is_audited() -> None:

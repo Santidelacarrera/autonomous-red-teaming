@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiClientError } from "../api/client";
 import type { SimulationApi } from "../api/simulations";
 import type { SimulationRun, SimulationStatus } from "../api/types";
 import { SimulationDetailPage } from "./SimulationDetailPage";
@@ -270,5 +271,64 @@ describe("SimulationDetailPage durable lifecycle", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(api.result.mock.calls.length).toBeGreaterThan(before);
     view.unmount();
+  });
+
+  it("ignores a poll GET that was in flight when the decision was sent", async () => {
+    vi.useFakeTimers();
+    try {
+      const initial = run("waiting_approval", { review_ready: true });
+      const api = apiFor(initial);
+      let resolveStale: (value: SimulationRun) => void = () => undefined;
+      const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove onBack={vi.fn()} />);
+      await flush();
+      fireEvent.click(screen.getByRole("tab", { name: "Approval" }));
+      await flush();
+      fireEvent.change(screen.getByRole("textbox", { name: "Cybersecurity review rationale" }), { target: { value: "Reviewed by the cybersecurity owner." } });
+      // The next poll starts before the click and resolves after the decision.
+      api.get.mockImplementationOnce(() => new Promise<SimulationRun>((resolve) => { resolveStale = resolve; }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      fireEvent.click(screen.getByRole("button", { name: "Approve simulated workflow" }));
+      await flush();
+      expect(api.decide).toHaveBeenCalledOnce();
+      await act(async () => { resolveStale(initial); await Promise.resolve(); });
+      expect(screen.getByRole("heading", { name: "approved" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Approve simulated workflow" })).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("shows a curated message and refreshes the run when the approval expired (410)", async () => {
+    const api = apiFor(run("waiting_approval", { review_ready: true }));
+    api.get.mockResolvedValueOnce(run("waiting_approval", { review_ready: true })).mockResolvedValue(run("rejected", { approval_status: "rejected", error_code: "APPROVAL_EXPIRED" }));
+    api.decide.mockRejectedValue(new ApiClientError("expired", 410, "APPROVAL_EXPIRED", "req-410"));
+    render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove onBack={vi.fn()} />);
+    await screen.findByText(baseRun.run_id);
+    fireEvent.click(screen.getByRole("tab", { name: "Approval" }));
+    await screen.findByText("Review-only IAM countermeasure.");
+    fireEvent.change(screen.getByRole("textbox", { name: "Cybersecurity review rationale" }), { target: { value: "Reviewed by the cybersecurity owner." } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve simulated workflow" }));
+    expect((await screen.findAllByText(/approval window expired.*\(APPROVAL_EXPIRED\)/)).length).toBeGreaterThan(0);
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Approve simulated workflow" })).toBeNull());
+  });
+
+  it("offers a step-up button on MFA_REQUIRED and when the session lacks MFA", async () => {
+    const api = apiFor(run("waiting_approval", { review_ready: true }));
+    api.decide.mockRejectedValue(new ApiClientError("mfa", 403, "MFA_REQUIRED", null));
+    const onStepUp = vi.fn();
+    const view = render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove onStepUp={onStepUp} onBack={vi.fn()} />);
+    await screen.findByText(baseRun.run_id);
+    fireEvent.click(screen.getByRole("tab", { name: "Approval" }));
+    await screen.findByText("Review-only IAM countermeasure.");
+    expect(screen.queryByRole("button", { name: "Sign in again with MFA" })).toBeNull();
+    fireEvent.change(screen.getByRole("textbox", { name: "Cybersecurity review rationale" }), { target: { value: "Reviewed by the cybersecurity owner." } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve simulated workflow" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in again with MFA" }));
+    expect(onStepUp).toHaveBeenCalledOnce();
+    view.unmount();
+    render(<SimulationDetailPage api={api as unknown as SimulationApi} runId={baseRun.run_id} canApprove stepUpRequired onStepUp={onStepUp} onBack={vi.fn()} />);
+    await screen.findByText(baseRun.run_id);
+    fireEvent.click(screen.getByRole("tab", { name: "Approval" }));
+    expect(await screen.findByRole("button", { name: "Sign in again with MFA" })).toBeInTheDocument();
   });
 });

@@ -205,6 +205,8 @@ class SimulationWorker:
                     await self._metric("simulation_rejected_total", 1.0, tracer)
                     await self._forget(job.run_id)
                     return WorkerRunResult.CANCELLED
+                # Pod-local checkpoints would leak for runs never decided; resume rebuilds them from the store.
+                await self._forget(job.run_id)
                 await self._metric("simulation_approval_total", 1.0, tracer)
                 return WorkerRunResult.WAITING_APPROVAL
             if outcome.status is WorkflowOutcomeStatus.REJECTED:

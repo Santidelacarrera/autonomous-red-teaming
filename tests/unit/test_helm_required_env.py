@@ -132,3 +132,32 @@ def test_migration_job_requires_the_owner_dsn_secret_name() -> None:
         check=False,
     )
     assert disabled.returncode == 0
+
+
+def test_migration_job_template_copies_the_secret_provider_settings() -> None:
+    """The Job has no envFrom; without these the aws/vault secret providers raise and pre-install aborts."""
+    job = (REPO / "deploy/helm/art-sim/templates/migration-job.yaml").read_text(encoding="utf-8")
+    for name in ("AWS_REGION", "AWS_DEFAULT_REGION", "VAULT_ADDR", "VAULT_KV_MOUNT"):
+        assert f'"{name}"' in job
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not installed")
+def test_migration_job_env_carries_the_secret_provider_settings_only_when_configured() -> None:
+    chart = str(REPO / "deploy/helm/art-sim")
+    base = ["helm", "template", "rel", chart, "--set", "image.tag=test"]
+
+    def job_env(*extra: str) -> dict[str, str]:
+        out = subprocess.run([*base, *extra], capture_output=True, text=True, check=True).stdout
+        job = next(d for d in yaml.safe_load_all(out) if d and d["kind"] == "Job")
+        return {e["name"]: e.get("value") for e in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+
+    configured = job_env(
+        "--set", "config.ART_SECRET_PROVIDER=hashicorp_vault", "--set", "config.AWS_REGION=eu-west-1",
+        "--set", "config.AWS_DEFAULT_REGION=eu-west-1", "--set", "config.VAULT_ADDR=https://vault.example",
+        "--set", "config.VAULT_KV_MOUNT=kv",
+    )
+    assert configured["ART_SECRET_PROVIDER"] == "hashicorp_vault"
+    assert configured["AWS_REGION"] == configured["AWS_DEFAULT_REGION"] == "eu-west-1"
+    assert (configured["VAULT_ADDR"], configured["VAULT_KV_MOUNT"]) == ("https://vault.example", "kv")
+    default = job_env()
+    assert not {"AWS_REGION", "AWS_DEFAULT_REGION", "VAULT_ADDR", "VAULT_KV_MOUNT"} & set(default)

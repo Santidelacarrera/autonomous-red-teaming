@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import asyncpg
 import pytest
@@ -108,6 +109,28 @@ async def test_concurrent_approvals_across_replicas_apply_the_change_once(pools:
     assert all(isinstance(r, InvalidIncidentState) for r in results if isinstance(r, BaseException))
 
 
+async def test_tiny_pool_does_not_deadlock_concurrent_mutations(rls_database: tuple[str, str]) -> None:
+    """The lock, the reads and the commit share one connection, so max_size=2 cannot be exhausted."""
+    pool = await create_coordinator_pool(rls_database[1], min_size=1, max_size=2)
+    try:
+        service = MeshService(PostgresMeshStore(pool), lab_orchestrator)
+        results = await asyncio.wait_for(
+            asyncio.gather(*[service.scan(org, LAB_ASSET, NOW) for org in ("acme", "acme", "globex")]), timeout=30
+        )
+        assert sum(len(r) for r in results) == 6  # the second acme scan is a dedup no-op
+    finally:
+        await pool.close()
+
+
+async def test_lock_is_released_when_the_action_fails(pools: tuple[asyncpg.Pool, asyncpg.Pool]) -> None:
+    store = PostgresMeshStore(pools[0])
+    with pytest.raises(RuntimeError):
+        async with store.lock("acme"):
+            raise RuntimeError("boom")
+    async with asyncio.timeout(5), PostgresMeshStore(pools[1]).lock("acme"):  # would hang if still held
+        pass
+
+
 async def test_circuit_breaker_history_survives_a_restart_and_close_reopens_detection(
     pools: tuple[asyncpg.Pool, asyncpg.Pool],
 ) -> None:
@@ -135,3 +158,20 @@ async def test_listing_pages_and_gets_by_id_across_replicas(pools: tuple[asyncpg
     rest, _ = await b.incidents("acme", limit=2, offset=2)
     assert total == 3 and len(page) == 2 and len(rest) == 1
     assert (await b.incident("acme", rest[0].incident_id)).incident_id == rest[0].incident_id
+
+
+async def test_a_failed_action_still_persists_what_it_recorded(pools: tuple[asyncpg.Pool, asyncpg.Pool]) -> None:
+    service = MeshService(PostgresMeshStore(pools[0]), lab_orchestrator)
+    created = await service.scan("acme", LAB_ASSET, NOW)
+    waiting = next(i for i in created if i.state is IncidentState.AWAITING_APPROVAL)
+
+    def outage(orch: Any) -> None:
+        orch.reject(waiting.incident_id, "user:alice", NOW)
+        raise RuntimeError("connector down")
+
+    with pytest.raises(RuntimeError):
+        await service._mutate("acme", outage, NOW)
+    replica = MeshService(PostgresMeshStore(pools[1]), lab_orchestrator)
+    assert (await replica.incident("acme", waiting.incident_id)).state is IncidentState.CLOSED  # reject closes it
+    assert (await replica.audit("acme", 1000))["intact"] is True
+    await service.scan("acme", LAB_ASSET, NOW)  # the failing replica can still mutate: no forked audit head

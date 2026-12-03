@@ -340,3 +340,11 @@ async def test_an_old_validation_does_not_authorise_a_late_approval() -> None:
 def _policy(org: str, days: int = 2, keys: tuple[str, ...] = ("public_access",)) -> Policy:
     return Policy(organization_id=org, version="p", expires_at=NOW + timedelta(days=days), allowed_assets=frozenset({"lab-1"}),
                   allowed_environments=frozenset({"lab"}), allowed_keys=frozenset(keys))
+
+
+async def test_concurrent_mutations_of_one_organization_are_serialized_and_complete() -> None:
+    import asyncio
+
+    service, _, _ = factory({"org-a": {"public_access": False, "tls_min": "1.0"}})
+    results = await asyncio.wait_for(asyncio.gather(*[service.scan("org-a", "lab-1", NOW) for _ in range(3)]), timeout=10)
+    assert sorted(len(r) for r in results) == [0, 0, 1]  # one scan creates the incident, the others dedup

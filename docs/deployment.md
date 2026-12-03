@@ -102,3 +102,32 @@ read-only root filesystem, `/tmp` tmpfs and only the required data mount. Never 
 `.env` or credentials. The shipped `art_sim.api.main` is development-only and deliberately
 rejects `ART_ENV=production`; production runs `python -m art_sim.api.serve` (API) and
 `python -m art_sim.worker.serve` (worker) from the same image.
+
+### Operator console
+
+The console (`frontend/`) is a static bundle with its own image, `Dockerfile.console` (Node build, then
+Caddy). It is deliberately **not** part of the API image, and it is **same-origin with the API**: one
+host serves the bundle and routes `/api/*` and `/health` to the API (`/readiness` stays a 404 at the
+edge), so the console needs no CORS. CI builds it as a smoke test only; no pipeline here publishes or
+deploys it, so you build it with your own identity provider's values. The `VITE_OIDC_*` build args are
+**public** (compiled into the JavaScript; never pass a secret) and describe the console's public PKCE client:
+
+```bash
+docker build -f Dockerfile.console -t <registry>/art-sim-console:<immutable-version>   --build-arg VITE_OIDC_ISSUER=https://idp.example.com/realms/art   --build-arg VITE_OIDC_CLIENT_ID=art-sim-console   --build-arg VITE_OIDC_REDIRECT_URI=https://art-sim.example.com/ .   # + optional VITE_OIDC_SCOPE, VITE_OIDC_STEP_UP_ACR
+```
+
+* **docker compose:** `deploy/edge/docker-compose.edge.yml` builds that image as the `edge` service
+  (TLS via Caddy, `deploy/edge/Caddyfile`): `ART_PUBLIC_HOSTNAME=... VITE_OIDC_ISSUER=... VITE_OIDC_CLIENT_ID=...
+  docker compose -f docker-compose.prod.yml -f deploy/edge/docker-compose.edge.yml up -d --build`.
+* **Helm:** push the image, then `--set ingress.enabled=true --set console.enabled=true --set
+  console.image.repository=<registry>/art-sim-console --set console.image.digest=sha256:...`
+  (`console.enabled` is off by default and refuses to render without the Ingress or an image). The Ingress
+  sends `/api` and `/health` to the API Service and everything else to the console Deployment, which serves
+  the bundle with `deploy/edge/Caddyfile.static` under a read-only root filesystem and a deny-all-egress
+  NetworkPolicy. `ART_CORS_ALLOWED_ORIGINS` must still be a non-empty HTTPS list (production refuses an
+  empty one); name the console's own origin.
+* Register the console's redirect URI at the identity provider before first use
+  ([go-live checklist](go-live-checklist.md), items 25-26).
+
+Custom egress ports (a non-default database, Redis or Vault port) are allowed with
+`networkPolicy.extraEgressPorts` (`[{port: 8200, protocol: TCP}]`), applied to the API, worker and Job policies.

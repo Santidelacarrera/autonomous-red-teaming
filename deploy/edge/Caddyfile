@@ -3,9 +3,13 @@
 # docs/tls-edge.md) and forwards one hop of plaintext HTTP to the API container on the
 # compose network, matching ART_TLS_TERMINATED_UPSTREAM=true and ART_TRUSTED_PROXY_HOPS=1.
 #
+# The same site also serves the operator console (the static bundle built by Dockerfile.console
+# into /srv), so the browser sees ONE origin: /api/* and /health go to the API, everything else
+# is the single-page app. Same-origin means the console needs no CORS.
+#
 # Set ART_PUBLIC_HOSTNAME before starting the edge service, e.g.:
-#   ART_PUBLIC_HOSTNAME=art-sim.example.com docker compose -f docker-compose.prod.yml \
-#     -f deploy/edge/docker-compose.edge.yml up -d
+#   ART_PUBLIC_HOSTNAME=art-sim.example.com VITE_OIDC_ISSUER=... VITE_OIDC_CLIENT_ID=... \
+#     docker compose -f docker-compose.prod.yml -f deploy/edge/docker-compose.edge.yml up -d --build
 
 {$ART_PUBLIC_HOSTNAME} {
 	encode gzip
@@ -16,12 +20,36 @@
 	}
 
 	# /readiness probes every dependency; only the orchestrator (pod-local) should call it.
-	respond /readiness 404
+	handle /readiness {
+		respond 404
+	}
 
 	# Caddy already sets X-Forwarded-For/Proto/Host for the upstream; the API's
 	# ART_TRUSTED_PROXY_HOPS=1 trusts exactly this one hop and no more.
-	reverse_proxy api:8080 {
-		header_up Host {host}
+	handle /api/* {
+		reverse_proxy api:8080 {
+			header_up Host {host}
+		}
+	}
+	handle /health {
+		reverse_proxy api:8080 {
+			header_up Host {host}
+		}
+	}
+
+	# The console: static files, unknown paths fall back to the SPA entry point.
+	# Hashed bundles are immutable and a missing one is a real 404 (never the SPA page, which would be
+	# cached as JavaScript for a year); index.html must always be revalidated so a release is picked up.
+	handle /assets/* {
+		root * /srv
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+	handle {
+		root * /srv
+		header Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
 	}
 
 	# Defense in depth on top of the application's own HSTS/security headers

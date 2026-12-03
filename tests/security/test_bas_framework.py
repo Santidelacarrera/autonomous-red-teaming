@@ -283,6 +283,12 @@ async def test_the_lab_can_only_talk_to_itself(
         "postgresql://u@10.0.0.5/prod",
         "postgresql://u@203.0.113.9:5432/prod",
         "postgresql://u@/prod",
+        "postgresql://u:p@localhost:5432,db.prod.example:5432/app",
+        "postgresql://localhost:1,10.0.0.5:5432/x",
+        "postgresql://localhost/x?host=evil",
+        "postgresql://localhost/x?HostAddr=10.0.0.5",
+        "postgresql://localhost/x?port=5432",
+        "postgresql://a@evil.example@localhost/x",
     ],
 )
 def test_remote_databases_are_refused(dsn: str) -> None:

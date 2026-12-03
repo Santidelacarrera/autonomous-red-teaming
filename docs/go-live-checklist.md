@@ -66,6 +66,13 @@ build provenance (needs a public repository or Advanced Security; see `docs/supp
 | 23 | **Anchor the mesh audit head** outside the database (SIEM/object-lock) and alert on `GET /api/v1/mesh/audit` -> `intact: false` | needs the operator's SIEM | an induced break pages someone |
 | 24 | Observe the hosted CI (`ci`, `codeql`, `container`, `disaster-recovery-drill`) green on `main` after the GitHub billing block is cleared | GitHub account billing | Actions run URLs in the CHANGELOG |
 
+## Added 2026-12-03: operator console
+
+| # | Item | Why it needs the operator | Evidence |
+|---|---|---|---|
+| 25 | **Build and deploy the console image** (`Dockerfile.console`) with your real `VITE_OIDC_ISSUER`, `VITE_OIDC_CLIENT_ID` and, if needed, `VITE_OIDC_SCOPE`, `VITE_OIDC_REDIRECT_URI`, `VITE_OIDC_STEP_UP_ACR`; push it to your registry and deploy it behind the same host as the API (`deploy/edge/docker-compose.edge.yml`, or Helm `console.enabled` with `ingress.enabled` and `console.image.*`; [docs/deployment.md](deployment.md)). The values are public (compiled into the bundle), never secrets; CI only smoke-builds the image with placeholders | only the operator knows its issuer, client and registry | `https://<host>/` loads the console, `/api/v1/...` answers from the same origin, `/readiness` is 404 at the edge |
+| 26 | **Register the console's redirect URI** (exactly the `VITE_OIDC_REDIRECT_URI` baked into the image, or the console's default) as a valid redirect/post-logout URI of the console's public PKCE client at the identity provider, with the web origin allowed | needs the operator's identity provider | a real sign-in round-trips to the console; an unregistered URI is refused by the IdP; the `step_up` ACR (if used) is issued by the IdP |
+
 ## Recurring
 
 * Renew `authorizations/local-lab.json` before **2027-01-09** and whenever the attack catalogue

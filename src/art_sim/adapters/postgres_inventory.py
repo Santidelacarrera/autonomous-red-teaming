@@ -12,6 +12,7 @@ asset the same organization holds) is enforced by composite foreign keys, not by
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, ClassVar
 from uuid import UUID
 
@@ -39,6 +40,14 @@ from art_sim.platform.sqlite import OperationalStoreError
 _SCOPE = (
     "SELECT set_config('app.scope','tenant',true), set_config('app.organization_id',$1,true)"
 )
+
+
+def _parse_snapshot(assets: list[Any], rels: list[Any], findings: list[Any]) -> InventorySnapshot:
+    return InventorySnapshot(
+        assets=tuple(Asset.model_validate_json(str(r["payload"])) for r in assets),
+        relationships=tuple(AssetRelationship.model_validate_json(str(r["payload"])) for r in rels),
+        findings=tuple(InventoryFinding.model_validate_json(str(r["payload"])) for r in findings),
+    )
 
 
 class PostgresInventoryStore:
@@ -95,17 +104,41 @@ class PostgresInventoryStore:
                 findings = await conn.fetch("SELECT payload FROM inventory_findings ORDER BY finding_id")
         except DB_ERRORS as exc:
             raise DependencyUnavailableError("Inventory store is unavailable") from exc
-        return InventorySnapshot(
-            assets=tuple(Asset.model_validate_json(str(r["payload"])) for r in assets),
-            relationships=tuple(AssetRelationship.model_validate_json(str(r["payload"])) for r in rels),
-            findings=tuple(InventoryFinding.model_validate_json(str(r["payload"])) for r in findings),
-        )
+        # Validating up to 20k assets / 200k findings is CPU-bound: keep it off the event loop.
+        return await asyncio.to_thread(_parse_snapshot, assets, rels, findings)
 
     async def asset_count(self, organization_id: str) -> int:
         try:
             async with self._pool.acquire() as conn, conn.transaction(readonly=True):
                 await conn.execute(_SCOPE, organization_id)
                 return int(await conn.fetchval("SELECT count(*) FROM inventory_assets"))
+        except DB_ERRORS as exc:
+            raise DependencyUnavailableError("Inventory store is unavailable") from exc
+
+    async def counts(self, organization_id: str) -> tuple[int, int, int]:
+        try:
+            async with self._pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+                await conn.execute(_SCOPE, organization_id)
+                row = await conn.fetchrow(
+                    "SELECT (SELECT count(*) FROM inventory_assets) AS a, "
+                    "(SELECT count(*) FROM inventory_relationships) AS r, "
+                    "(SELECT count(*) FROM inventory_findings) AS f"
+                )
+        except DB_ERRORS as exc:
+            raise DependencyUnavailableError("Inventory store is unavailable") from exc
+        return int(row["a"]), int(row["r"]), int(row["f"])
+
+    async def count_existing_assets(self, organization_id: str, asset_ids: tuple[UUID, ...]) -> int:
+        if not asset_ids:
+            return 0
+        try:
+            async with self._pool.acquire() as conn, conn.transaction(readonly=True):
+                await conn.execute(_SCOPE, organization_id)
+                return int(
+                    await conn.fetchval(
+                        "SELECT count(*) FROM inventory_assets WHERE asset_id = ANY($1::uuid[])", list(set(asset_ids))
+                    )
+                )
         except DB_ERRORS as exc:
             raise DependencyUnavailableError("Inventory store is unavailable") from exc
 

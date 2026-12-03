@@ -1,8 +1,8 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiClient, ApiClientError } from "../api/client";
 import type { ApiRole, Identity } from "../api/types";
 import { AuthContext, type AuthContextValue } from "./context";
-import type { BrowserOidcAdapter } from "./oidc";
+import { OidcError, type BrowserOidcAdapter, type OidcSignInOptions } from "./oidc";
 
 const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 
@@ -32,23 +32,38 @@ export function AuthProvider({ children, oidcAdapter }: { readonly children: Rea
     }
   }, [developmentMode]);
 
-  const loginOidc = useCallback(async (): Promise<void> => {
-    if (!oidcAdapter) { setError("The deployment has not configured its OIDC PKCE adapter."); return; }
+  // Shared by the sign-in click (the page leaves for the IdP) and the return from it (token exchange).
+  const completeOidc = useCallback(async (obtain: () => Promise<string | null>): Promise<void> => {
     setLoading(true);
     setError(null);
     try {
-      const candidate = await oidcAdapter.authorizeWithPkce();
+      const candidate = await obtain();
+      if (candidate === null) return;
       const verified = await new ApiClient(apiBaseUrl, () => candidate).request<Identity>("/api/v1/identity");
       setToken(candidate);
       setIdentity(verified);
     } catch (reason: unknown) {
       setToken(null);
       setIdentity(null);
-      setError(reason instanceof ApiClientError ? reason.message : "OIDC authentication could not be completed.");
+      setError(reason instanceof ApiClientError || reason instanceof OidcError ? reason.message : "OIDC authentication could not be completed.");
     } finally {
       setLoading(false);
     }
-  }, [oidcAdapter]);
+  }, []);
+
+  const loginOidc = useCallback(async (options?: OidcSignInOptions): Promise<void> => {
+    if (!oidcAdapter) { setError("The deployment has not configured its OIDC PKCE adapter."); return; }
+    await completeOidc(() => oidcAdapter.authorizeWithPkce(options));
+  }, [oidcAdapter, completeOidc]);
+
+  // A ref (not cleanup) guards StrictMode's double effect: an authorization code can be exchanged only once.
+  const redirectHandled = useRef(false);
+  useEffect(() => {
+    if (!oidcAdapter?.completeRedirect || redirectHandled.current) return;
+    redirectHandled.current = true;
+    const complete = oidcAdapter.completeRedirect.bind(oidcAdapter);
+    void Promise.resolve().then(() => completeOidc(complete));
+  }, [oidcAdapter, completeOidc]);
 
   const expire = useCallback(() => { setToken(null); setIdentity(null); setError("Your authentication is missing or has expired."); }, []);
   const logout = useCallback(async (): Promise<void> => {

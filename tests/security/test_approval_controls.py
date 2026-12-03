@@ -157,7 +157,8 @@ async def test_valid_approval_inside_the_window_succeeds_and_is_audited(tmp_path
 async def test_a_blocked_review_stops_approval_but_never_a_human_rejection(tmp_path: Path) -> None:
     h = await _harness(tmp_path, review=True)
     run_id = await h.waiting_run()
-    assert h.decide(run_id, OPERATOR, APPROVE).status_code == 409  # pre-approval gate still binds approvals
+    blocked = h.decide(run_id, OPERATOR, APPROVE)  # pre-approval gate still binds approvals
+    assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "APPROVAL_BLOCKED"
     assert (await h.store.get_run(run_id)).approval_status is ApprovalStatus.PENDING
 
     rejected = h.decide(run_id, OPERATOR, REJECT)
@@ -181,38 +182,40 @@ async def test_window_boundary_is_inclusive(tmp_path: Path) -> None:
 # --------------------------------------------------------------------- expired approvals
 
 
-@pytest.mark.parametrize("body", [APPROVE, REJECT], ids=["approve", "reject"])
-async def test_expired_decision_is_refused_and_leaves_the_run_untouched(
-    tmp_path: Path, body: dict[str, str]
-) -> None:
+async def test_expired_approval_is_refused_and_closes_the_run_as_rejected(tmp_path: Path) -> None:
     h = await _harness(tmp_path)
     run_id = await h.waiting_run()
     before = await h.store.get_run(run_id)
-    events_before = await h.store.list_events(run_id)
     h.clock.advance(TTL + timedelta(minutes=1))
 
-    response = h.decide(run_id, OPERATOR, body)
+    response = h.decide(run_id, OPERATOR, APPROVE)
 
     assert response.status_code == 410
     assert response.json()["error"]["code"] == "APPROVAL_EXPIRED"
-    assert await h.store.get_run(run_id) == before  # no status, actor, reason or timestamp change
-    assert await h.store.list_events(run_id) == events_before
     assert before.status is SimulationRunStatus.WAITING_APPROVAL
-    assert before.approval_status is ApprovalStatus.PENDING
+    after = await h.store.get_run(run_id)  # terminal, so retention can purge it
+    assert after.status is SimulationRunStatus.REJECTED
+    assert after.error_code == "APPROVAL_EXPIRED"
+    assert after.approval_actor is None
+    assert "simulation.approval_expired" in [e.event_type for e in await h.store.list_events(run_id)]
     types = await _audit_types(h)
     assert SecurityEventType.APPROVAL_EXPIRED in types
     assert SecurityEventType.APPROVAL_APPROVED not in types
-    assert SecurityEventType.APPROVAL_REJECTED not in types
 
 
-async def test_expired_run_can_still_be_cancelled(tmp_path: Path) -> None:
-    """Expiry must not strand a run: the review window closes, cancellation stays available."""
+async def test_expired_rejection_is_still_recorded(tmp_path: Path) -> None:
+    """A human must always be able to reject, even after the review window closed."""
     h = await _harness(tmp_path)
     run_id = await h.waiting_run()
-    h.clock.advance(TTL * 2)
-    assert h.decide(run_id, OPERATOR, APPROVE).status_code == 410
-    cancelled = await h.store.request_cancellation(run_id, "alice")
-    assert cancelled.status is SimulationRunStatus.CANCELLED
+    h.clock.advance(TTL + timedelta(minutes=1))
+
+    response = h.decide(run_id, OPERATOR, REJECT)
+
+    assert response.status_code == 200
+    run = await h.store.get_run(run_id)
+    assert run.approval_status is ApprovalStatus.REJECTED and run.approval_actor is not None
+    assert run.status is SimulationRunStatus.RESUMING
+    assert SecurityEventType.APPROVAL_REJECTED in await _audit_types(h)
 
 
 async def test_store_raises_a_typed_error_that_still_counts_as_approval_failure(
@@ -297,7 +300,8 @@ async def test_replayed_decision_is_rejected_and_first_decision_is_preserved(
     decided = await h.store.get_run(run_id)
 
     # Exact replay, and a conflicting decision from a second operator, both bounce.
-    assert h.decide(run_id, OPERATOR, APPROVE).status_code == 409
+    replay = h.decide(run_id, OPERATOR, APPROVE)
+    assert replay.status_code == 409 and replay.json()["error"]["code"] == "APPROVAL_STATE_CONFLICT"
     second = {"Authorization": "Bearer development:operator:carol"}
     assert h.decide(run_id, second, REJECT).status_code == 409
 

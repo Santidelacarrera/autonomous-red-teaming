@@ -25,7 +25,8 @@ OpenAPI is available at `/openapi.json`; interactive docs are provided by FastAP
 
 | Method | Path | Permission | Behavior |
 | --- | --- | --- | --- |
-| GET | `/health`, `/readiness` | public | Liveness and dependency readiness. |
+| GET | `/health` | public | Liveness. |
+| GET | `/readiness` | internal (probes only) | Dependency readiness. Served by the API process for orchestrator/load-balancer probes; the Caddy edge returns 404 for it, so it is not reachable from the public internet. |
 | GET | `/api/v1/identity` | `simulation:read` | Returns the verified, secret-free identity context. |
 | POST | `/api/v1/logout` | `simulation:read` | Audits local logout; the IdP adapter owns provider logout. |
 | GET | `/api/v1/scenarios` | `simulation:read` | Lists controlled scenario IDs. |

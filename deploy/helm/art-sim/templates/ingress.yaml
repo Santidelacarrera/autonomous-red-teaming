@@ -19,6 +19,30 @@ spec:
     - host: {{ .Values.ingress.host | quote }}
       http:
         paths:
+          {{- if .Values.console.enabled }}
+          # One origin: the API paths go to the API, everything else is the console (no CORS needed).
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "art-sim.fullname" . }}
+                port:
+                  number: {{ .Values.service.port }}
+          - path: /health
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "art-sim.fullname" . }}
+                port:
+                  number: {{ .Values.service.port }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "art-sim.fullname" . }}-console
+                port:
+                  number: {{ .Values.console.service.port }}
+          {{- else }}
           - path: /
             pathType: Prefix
             backend:
@@ -26,4 +50,5 @@ spec:
                 name: {{ include "art-sim.fullname" . }}
                 port:
                   number: {{ .Values.service.port }}
+          {{- end }}
 {{- end }}

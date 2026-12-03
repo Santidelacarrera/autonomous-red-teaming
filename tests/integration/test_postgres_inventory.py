@@ -154,3 +154,13 @@ async def test_service_prioritises_from_the_durable_store(store: PostgresInvento
     assert result["items"][0]["attack_path"] > 0  # type: ignore[index]
     assert (await service.priorities("globex"))["items"] == []
     assert uuid4()  # ids are random per run, so the test never depends on fixed values
+
+
+async def test_counts_and_existing_asset_count_match_the_snapshot_and_stay_scoped(store: PostgresInventoryStore) -> None:
+    net, web, _db, bundle = _chain()
+    await store.merge("acme", bundle)
+    assert await store.counts("acme") == (3, 2, 1)
+    assert await store.counts("other") == (0, 0, 0)
+    assert await store.count_existing_assets("acme", (net.asset_id, web.asset_id, uuid4())) == 2
+    assert await store.count_existing_assets("other", (net.asset_id,)) == 0
+    assert await store.count_existing_assets("acme", ()) == 0

@@ -33,6 +33,8 @@ _CORRELATION_FIELD = b"correlation_id"
 # A hung Redis must surface as RedisError (fail closed), never as an indefinitely stalled coroutine.
 _DEFAULT_TIMEOUT_SECONDS = 5.0
 _HEALTH_CHECK_INTERVAL_SECONDS = 30
+_PURGE_PAGE_SIZE = 1_000
+_CANCELLATIONS_MAXLEN = 10_000
 
 
 class RedisStreamsSettings(BaseModel):
@@ -107,6 +109,8 @@ class RedisStreamsBrokerTransport:
         await self._client.xadd(
             self._settings.cancellations_stream,
             {b"run_id": str(run_id).encode("utf-8"), _CORRELATION_FIELD: correlation_id.encode("utf-8")},
+            maxlen=_CANCELLATIONS_MAXLEN,
+            approximate=True,
         )
         return True
 
@@ -128,16 +132,23 @@ class RedisStreamsBrokerTransport:
         cutoff_ms = int(older_than.timestamp() * 1000)
         if cutoff_ms <= 0:
             return 0
-        entries = await self._client.xrange(
-            self._settings.dlq_stream, min="-", max=str(cutoff_ms - 1), count=10_000
-        )
-        if not entries:
-            return 0
-        if dry_run:
-            return len(entries)
-        entry_ids = [entry_id for entry_id, _fields in entries]
-        await self._client.xdel(self._settings.dlq_stream, *entry_ids)
-        return len(entry_ids)
+        total = 0
+        start = "-"
+        while True:
+            # Page until exhausted. A dry run advances past each page by ID (exclusive "(") since nothing is deleted.
+            entries = await self._client.xrange(
+                self._settings.dlq_stream, min=start, max=str(cutoff_ms - 1), count=_PURGE_PAGE_SIZE
+            )
+            if not entries:
+                return total
+            total += len(entries)
+            ids = [entry_id for entry_id, _fields in entries]
+            if not dry_run:
+                await self._client.xdel(self._settings.dlq_stream, *ids)
+            if len(entries) < _PURGE_PAGE_SIZE:
+                return total
+            last = ids[-1].decode() if isinstance(ids[-1], bytes) else str(ids[-1])
+            start = f"({last}"
 
     async def close(self) -> None:
         await self._client.aclose()

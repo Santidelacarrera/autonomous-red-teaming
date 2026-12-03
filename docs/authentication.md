@@ -43,8 +43,10 @@ When `ART_MFA_REQUIRED_FOR_SENSITIVE_ACTIONS=true`, both MFA settings are mandat
 OIDC. Startup fails closed without that trusted contract. An HTTP header, request body,
 browser state, role claim, or unverified JWT content can never raise assurance.
 
-The browser contract accepts an injected `BrowserOidcAdapter` that performs Authorization
-Code with PKCE and provider logout. No implicit flow, client secret, local password store,
+The console ships a browser OIDC adapter (`frontend/src/auth/oidc.ts`, configured with
+`VITE_OIDC_ISSUER` / `VITE_OIDC_CLIENT_ID`, see [frontend](frontend.md)) that performs
+Authorization Code with PKCE, a step-up re-authentication (`max_age=0`, optional `acr_values`) and
+provider logout. The access token is kept in memory and validated by this backend. No implicit flow, client secret, local password store,
 recovery workflow, or home-grown MFA is implemented. The deployment must supply the IdP
 SDK/configuration and the IdP remains responsible for password, recovery, revocation,
 SSO, and MFA policy.
@@ -55,7 +57,9 @@ SSO, and MFA policy.
   identity, explicit MFA claim interpretation, verified organization claim, and development
   authentication. Verified with locally signed tokens and a mock JWKS only — see
   `docs/integrations.md` for the live-tenant check that is still pending.
-- **READY WITH EXTERNAL DEPENDENCY:** browser OIDC PKCE adapter and an actual IdP tenant,
-  policy, client registration, logout/revocation, and key lifecycle.
+- **IMPLEMENTED (not verified against a live IdP):** browser OIDC PKCE adapter with step-up,
+  covered by unit tests with mocked discovery and token endpoints.
+- **READY WITH EXTERNAL DEPENDENCY:** an actual IdP tenant, policy, client registration,
+  logout/revocation, and key lifecycle.
 - **NOT IMPLEMENTED:** local password database, custom MFA enrollment/recovery, and an
   embedded identity provider.

@@ -530,8 +530,18 @@ class SqliteOperationalStore:
                 raise ApprovalRequiredError("Only a pending waiting run can receive a decision")
             run = SimulationRun.model_validate_json(str(row["payload"]))
             now = self._aware_now()
-            if self._approval_expired(run, now):
-                connection.rollback()
+            if self._approval_expired(run, now) and decision is ApprovalDecision.APPROVED:
+                # A human may always reject, but a late approval is refused: close the run so it is purged, not stranded.
+                SimulationRunStateMachine.require(run.status, SimulationRunStatus.REJECTED)
+                self._write_run(connection, run.model_copy(update={
+                    "approval_status": ApprovalStatus.REJECTED, "status": SimulationRunStatus.REJECTED,
+                    "error_code": "APPROVAL_EXPIRED", "updated_at": now,
+                }))
+                self._append_event(connection, AuditEvent(
+                    run_id=run_id, event_type="simulation.approval_expired", actor="system:approval-expiry",
+                    status="rejected", metadata={"error_code": "APPROVAL_EXPIRED"},
+                ))
+                connection.commit()
                 raise ApprovalExpiredError("The review window for this simulation has closed")
             approval_status = ApprovalStatus.APPROVED if decision is ApprovalDecision.APPROVED else ApprovalStatus.REJECTED
             status = SimulationRunStatus.RESUMING

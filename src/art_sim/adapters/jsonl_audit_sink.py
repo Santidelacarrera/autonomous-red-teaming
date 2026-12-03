@@ -70,21 +70,33 @@ class JsonlDurableSecurityAuditSink:
         evidence); the next append starts on a fresh line and the verifier reports the
         fragment as ``malformed`` without reporting a gap.
         """
-        text = self._path.read_text(encoding="utf-8")
-        next_seq, head = 1, GENESIS_HASH
-        for raw in text.splitlines():
-            try:
-                document = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            if (
-                isinstance(document, dict)
-                and isinstance(document.get("seq"), int)
-                and isinstance(document.get("hash"), str)
-                and isinstance(document.get("event"), dict)
-            ):
-                next_seq, head = int(document["seq"]) + 1, str(document["hash"])
-        return next_seq, head, bool(text) and not text.endswith("\n")
+        # Read backwards in blocks: a multi-GB log must not be loaded into memory at start-up.
+        next_seq, head, needs_newline = 1, GENESIS_HASH, False
+        with self._path.open("rb") as handle:
+            end = handle.seek(0, os.SEEK_END)
+            if end:
+                handle.seek(end - 1)
+                needs_newline = handle.read(1) != b"\n"
+            carry = b""
+            while end > 0:
+                start = max(0, end - _BLOCK_BYTES)
+                handle.seek(start)
+                parts = (handle.read(end - start) + carry).split(b"\n")
+                end = start
+                carry = parts[0] if start > 0 else b""  # a block boundary can cut a line: finish it with the next block
+                for raw in reversed(parts[1:] if start > 0 else parts):
+                    try:
+                        document = json.loads(raw)
+                    except ValueError:  # torn fragment (or invalid UTF-8): evidence, skipped
+                        continue
+                    if (
+                        isinstance(document, dict)
+                        and isinstance(document.get("seq"), int)
+                        and isinstance(document.get("hash"), str)
+                        and isinstance(document.get("event"), dict)
+                    ):
+                        return int(document["seq"]) + 1, str(document["hash"]), needs_newline
+        return next_seq, head, needs_newline
 
     async def append(self, event: SecurityAuditEvent) -> None:
         """Append one chained envelope as a JSON line and fsync so it survives a crash."""

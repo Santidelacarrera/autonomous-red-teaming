@@ -102,9 +102,20 @@ async def _run(dry_run: bool) -> int:
     if os.environ.get("ART_BROKER_CREDENTIAL_SECRET_NAME"):
         broker_url = await _resolve_secret("ART_BROKER_URL", "ART_BROKER_CREDENTIAL_SECRET_NAME")
         if broker_url.startswith(("redis://", "rediss://")):
-            from art_sim.adapters.redis_streams_broker import RedisStreamsBrokerTransport
+            from art_sim.adapters.redis_streams_broker import (
+                RedisStreamsBrokerTransport,
+                RedisStreamsSettings,
+            )
 
-            broker = RedisStreamsBrokerTransport.from_url(broker_url)
+            # Streams are namespaced by ART_BROKER_QUEUE exactly like the API/worker; the default
+            # prefix would purge an empty, wrong DLQ. The settings model validates the name.
+            queue = os.environ.get("ART_BROKER_QUEUE", "")
+            if not queue:
+                print("ART_BROKER_QUEUE is required to locate the dead-letter stream.", file=sys.stderr)
+                return 2
+            broker = RedisStreamsBrokerTransport.from_url(
+                broker_url, RedisStreamsSettings(key_prefix=queue)
+            )
 
     job = RetentionJob(store, settings, broker=broker, audit_sink=audit_sink)
     try:

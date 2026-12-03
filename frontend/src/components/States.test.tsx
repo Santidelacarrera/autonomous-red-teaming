@@ -21,7 +21,7 @@ describe("ErrorState", () => {
     const { rerender } = render(<ErrorState error={new ApiClientError("Monthly quota exhausted.", 402, "QUOTA_EXCEEDED", "request-3")} />);
     expect(screen.getByRole("alert")).toHaveTextContent("Monthly quota exhausted. (QUOTA_EXCEEDED) Request ID: request-3");
     rerender(<ErrorState error={new ApiClientError("Approval window has expired.", 410, "APPROVAL_EXPIRED", null)} />);
-    expect(screen.getByRole("alert")).toHaveTextContent("Approval window has expired. (APPROVAL_EXPIRED)");
+    expect(screen.getByRole("alert")).toHaveTextContent(/approval window expired.*rejected automatically.*\(APPROVAL_EXPIRED\)/);
     rerender(<ErrorState error={new ApiClientError("Invalid scenario.", 422, "VALIDATION_ERROR", null)} />);
     expect(screen.getByRole("alert")).toHaveTextContent("Invalid scenario.");
     rerender(<ErrorState error={new Error("internal stack detail")} />);
@@ -48,5 +48,16 @@ describe("ErrorState", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("The asset is not inside your authorised scope (MESH_OUT_OF_SCOPE)");
     rerender(<ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", null)} />);
     expect(screen.getByRole("alert")).toHaveTextContent(/do not have permission/);
+  });
+
+  it("shows curated messages for the approval and cancellation gate codes and any 410", () => {
+    const { rerender } = render(<ErrorState error={new ApiClientError("raw", 409, "APPROVAL_STATE_CONFLICT", "r1")} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/already decided or the run changed state.*\(APPROVAL_STATE_CONFLICT\) Request ID: r1/);
+    rerender(<ErrorState error={new ApiClientError("raw", 409, "APPROVAL_BLOCKED", null)} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/blocked this proposal.*reject it/);
+    rerender(<ErrorState error={new ApiClientError("raw", 409, "CANCELLATION_NOT_CONFIGURED", null)} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Cancellation is not configured on this deployment. (CANCELLATION_NOT_CONFIGURED)");
+    rerender(<ErrorState error={new ApiClientError("raw", 410, "SOMETHING_GONE", null)} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/no longer valid because it expired.*\(SOMETHING_GONE\)/);
   });
 });

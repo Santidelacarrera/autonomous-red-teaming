@@ -1,0 +1,9 @@
+# Build context for Dockerfile.console: only the frontend sources and the edge configuration.
+# (The repository-wide .dockerignore, used by the API image, excludes frontend/ on purpose.)
+*
+!frontend
+!deploy/edge/Caddyfile
+!deploy/edge/Caddyfile.static
+frontend/node_modules
+frontend/dist
+frontend/.env*

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiClientError } from "../api/client";
 import type { SimulationApi } from "../api/simulations";
 import type { AttackCatalogStatus, MeshAudit, MeshIncident, MeshStatus } from "../api/types";
@@ -6,21 +6,29 @@ import { MetricCard, Panel } from "../components/Panel";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import { STATE_TONE, canClose, canDecide, outcome, riskLabel, scopeNotice } from "../utils/mesh";
 
-interface Loaded { readonly loading: boolean; readonly error: unknown; readonly incidents: MeshIncident[]; readonly total: number; readonly audit: MeshAudit | null; readonly status: MeshStatus | null; }
+interface Loaded { readonly loading: boolean; readonly error: unknown; readonly incidents: MeshIncident[]; readonly total: number; readonly audit: MeshAudit | null; readonly status: MeshStatus | null; readonly partial: boolean; }
 
-export function MeshPage({ api, canOperate, stepUpRequired = false }: { readonly api: SimulationApi; readonly canOperate: boolean; readonly stepUpRequired?: boolean }) {
-  const [state, setState] = useState<Loaded>({ loading: true, error: null, incidents: [], total: 0, audit: null, status: null });
+export function MeshPage({ api, canOperate, stepUpRequired = false, onStepUp }: { readonly api: SimulationApi; readonly canOperate: boolean; readonly stepUpRequired?: boolean; readonly onStepUp?: () => void }) {
+  const [state, setState] = useState<Loaded>({ loading: true, error: null, incidents: [], total: 0, audit: null, status: null, partial: false });
   const [notice, setNotice] = useState<string | null>(null);
   const [asset, setAsset] = useState("");
   const [downloading, setDownloading] = useState(false);
   // undefined = still loading, null = unavailable; a catalog failure must never break the page.
   const [catalog, setCatalog] = useState<AttackCatalogStatus | null | undefined>(undefined);
   useEffect(() => { let active = true; void Promise.resolve().then(() => api.attackCatalog()).then((value) => { if (active) setCatalog(value); }).catch(() => { if (active) setCatalog(null); }); return () => { active = false; }; }, [api]);
+  // Only the latest reload may update the page: an action's reload can overlap the initial one and resolve out of order.
+  const requestSeq = useRef(0);
   const reload = useCallback(async () => {
-    try {
-      const [{ incidents, total }, audit, status] = await Promise.all([api.meshIncidents(), api.meshAudit(50), api.meshStatus()]);
-      setState({ loading: false, error: null, incidents, total, audit, status });
-    } catch (error: unknown) { setState({ loading: false, error, incidents: [], total: 0, audit: null, status: null }); }
+    const mine = ++requestSeq.current;
+    // allSettled: a 429/503 on the audit or status call must not wipe the incident list.
+    const [incidents, audit, status] = await Promise.allSettled([api.meshIncidents(), api.meshAudit(50), api.meshStatus()]);
+    if (mine !== requestSeq.current) return;
+    if (incidents.status === "rejected") { setState({ loading: false, error: incidents.reason, incidents: [], total: 0, audit: null, status: null, partial: false }); return; }
+    setState({
+      loading: false, error: null, incidents: incidents.value.incidents, total: incidents.value.total,
+      audit: audit.status === "fulfilled" ? audit.value : null, status: status.status === "fulfilled" ? status.value : null,
+      partial: audit.status === "rejected" || status.status === "rejected",
+    });
   }, [api]);
   useEffect(() => { void Promise.resolve().then(reload); }, [reload]);
   const act = async (run: () => Promise<unknown>, done: string) => {
@@ -41,9 +49,10 @@ export function MeshPage({ api, canOperate, stepUpRequired = false }: { readonly
   return <>
     <section className="page-hero compact"><div><span className="eyebrow">AUTONOMOUS MESH DEFENSE · CONTROLLED AUTONOMY</span><h2>Detect. Understand. Remediate. Verify.</h2><p>Only validated, reversible, low-risk changes on allow-listed assets run on their own. Everything else waits for a person, and every step is recorded in a tamper-evident audit trail. Findings, patches and results below come from your organization's authorised assets.</p></div></section>
     {state.loading ? <LoadingState /> : state.error ? <Unavailable error={state.error} /> : <>
+      {state.partial ? <p className="state pending" role="status">The audit chain or scope status could not be loaded right now; incidents are shown without it. Reload to retry.</p> : null}
       {state.status ? <ScopeBanner status={state.status} /> : null}
       {catalog === undefined ? null : <p className="state" role="status">{catalogLine(catalog)}</p>}
-      <MeshView incidents={state.incidents} total={state.total} audit={state.audit} canOperate={canOperate} stepUpRequired={stepUpRequired}
+      <MeshView incidents={state.incidents} total={state.total} audit={state.audit} canOperate={canOperate} stepUpRequired={stepUpRequired} onStepUp={onStepUp}
         onApprove={(i) => i.artifact ? act(() => api.meshApprove(i.incident_id, i.artifact!.sha256), "Approved: the change was bound to the exact patch you reviewed.") : Promise.resolve()}
         onReject={(i) => act(() => api.meshReject(i.incident_id), "Rejected: nothing was applied.")}
         onMonitor={(i) => act(() => api.meshMonitor(i.incident_id), "Observation tick recorded.")}
@@ -76,13 +85,13 @@ function Unavailable({ error }: { readonly error: unknown }) {
 }
 
 interface ViewProps {
-  readonly incidents: MeshIncident[]; readonly total?: number; readonly audit: MeshAudit | null; readonly canOperate: boolean; readonly stepUpRequired?: boolean;
+  readonly incidents: MeshIncident[]; readonly total?: number; readonly audit: MeshAudit | null; readonly canOperate: boolean; readonly stepUpRequired?: boolean; readonly onStepUp?: () => void;
   readonly onApprove: (incident: MeshIncident) => Promise<unknown>; readonly onReject: (incident: MeshIncident) => Promise<unknown>;
   readonly onMonitor?: (incident: MeshIncident) => Promise<unknown>;
   readonly onClose?: (incident: MeshIncident) => Promise<unknown>;
 }
 
-export function MeshView({ incidents, total, audit, canOperate, stepUpRequired = false, onApprove, onReject, onMonitor, onClose }: ViewProps) {
+export function MeshView({ incidents, total, audit, canOperate, stepUpRequired = false, onStepUp, onApprove, onReject, onMonitor, onClose }: ViewProps) {
   const count = (state: string) => incidents.filter((i) => i.state === state).length;
   return <>
     <div className="metrics-grid">
@@ -94,12 +103,12 @@ export function MeshView({ incidents, total, audit, canOperate, stepUpRequired =
     {audit ? <p className={audit.intact ? "state" : "state error"} role="status">{audit.intact ? `Audit chain verified (${audit.total} events).` : "Audit chain FAILED verification: the trail was altered or is incomplete. No new change will run until this is investigated."}</p> : null}
     {incidents.length === 0 ? <Panel><EmptyState>No incidents yet. Scan an asset that your policy authorises.</EmptyState></Panel> : <Panel title="Incidents" eyebrow="DETECTION → VERIFICATION">
       <div className="table-wrap"><table><thead><tr><th>Rule</th><th>Asset</th><th>State</th><th>Change risk</th><th>Outcome</th></tr></thead>
-        <tbody>{incidents.map((incident) => <IncidentRow key={incident.incident_id} incident={incident} canOperate={canOperate} stepUpRequired={stepUpRequired} onApprove={onApprove} onReject={onReject} onMonitor={onMonitor} onClose={onClose} />)}</tbody></table></div>
+        <tbody>{incidents.map((incident) => <IncidentRow key={incident.incident_id} incident={incident} canOperate={canOperate} stepUpRequired={stepUpRequired} onStepUp={onStepUp} onApprove={onApprove} onReject={onReject} onMonitor={onMonitor} onClose={onClose} />)}</tbody></table></div>
     </Panel>}
   </>;
 }
 
-function IncidentRow({ incident, canOperate, stepUpRequired, onApprove, onReject, onMonitor, onClose }: { readonly incident: MeshIncident; readonly canOperate: boolean; readonly stepUpRequired: boolean; readonly onApprove: ViewProps["onApprove"]; readonly onReject: ViewProps["onReject"]; readonly onMonitor: ViewProps["onMonitor"]; readonly onClose: ViewProps["onClose"] }) {
+function IncidentRow({ incident, canOperate, stepUpRequired, onStepUp, onApprove, onReject, onMonitor, onClose }: { readonly incident: MeshIncident; readonly canOperate: boolean; readonly stepUpRequired: boolean; readonly onStepUp?: () => void; readonly onApprove: ViewProps["onApprove"]; readonly onReject: ViewProps["onReject"]; readonly onMonitor: ViewProps["onMonitor"]; readonly onClose: ViewProps["onClose"] }) {
   const [open, setOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const art = incident.artifact;
@@ -127,7 +136,7 @@ function IncidentRow({ incident, canOperate, stepUpRequired, onApprove, onReject
       {canDecide(incident, canOperate) ? <p>
         <button className="primary-button" disabled={submitting} onClick={() => void decide(onApprove)}>Approve this exact patch</button>{" "}
         <button className="danger-button" disabled={submitting} onClick={() => void decide(onReject)}>Reject</button>
-        {stepUpRequired ? <><br /><small>Approval requires step-up sign-in (MFA); your current session did not use it.</small></> : null}
+        {stepUpRequired ? <><br /><small>Approval requires step-up sign-in (MFA); your current session did not use it.</small>{onStepUp ? <> <button className="secondary-button" onClick={onStepUp}>Sign in again with MFA</button></> : null}</> : null}
       </p> : null}
     </td></tr> : null}
   </>;
