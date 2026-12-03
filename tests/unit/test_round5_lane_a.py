@@ -71,11 +71,11 @@ async def test_store_enforces_the_plan_cap_on_the_in_transaction_count() -> None
 
 
 async def test_service_maps_a_store_side_plan_violation_to_the_quota_error() -> None:
-    class _RacyStore(InMemoryInventoryStore):  # the snapshot looked fine, but a concurrent import filled the plan first
-        async def snapshot(self, organization_id: str) -> Any:
-            snap = await super().snapshot(organization_id)
+    class _RacyStore(InMemoryInventoryStore):  # the pre-check looked fine, but a concurrent import filled the plan first
+        async def count_existing_assets(self, organization_id: str, asset_ids: Any) -> int:
+            count = await super().count_existing_assets(organization_id, asset_ids)
             await super().merge(organization_id, InventoryBundle(assets=(_asset("rival1"), _asset("rival2"))))
-            return snap
+            return count
 
     plans = (Plan("p", "P", {Metric.ASSETS_MONITORED: 2}, frozenset()),)
     ent = EntitlementService(plans, SubscriptionRegistry(development_default_plan_id="p"), InMemoryUsageLedger())

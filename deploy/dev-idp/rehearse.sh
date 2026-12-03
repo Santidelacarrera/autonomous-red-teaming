@@ -20,12 +20,12 @@ export ART_APP_DB_PASSWORD="$(openssl rand -hex 24)"
 openssl rand -hex 32 > "$DIR/secrets/ART_SIM_APPROVAL_SECRET"
 printf 'postgresql://artsim:artsim@postgres:5432/artsim' > "$DIR/secrets/ART_DATABASE_MIGRATION_DSN"
 printf 'postgresql://artsim_app:%s@postgres:5432/artsim' "$ART_APP_DB_PASSWORD" > "$DIR/secrets/ART_DATABASE_DSN"
-SERVICES=(api keycloak)
+SERVICES=(api worker keycloak)
 if [ -n "${ART_REHEARSAL_EXTERNAL_DSN_FILE:-}" ]; then
   cp "$ART_REHEARSAL_EXTERNAL_DSN_FILE" "$DIR/secrets/ART_DATABASE_DSN"
   rm -f "$DIR/secrets/ART_DATABASE_MIGRATION_DSN"   # the managed database is migrated by its owner
   COMPOSE+=(-f deploy/supabase/docker-compose.supabase.yml)
-  SERVICES=(--no-deps api keycloak redis otel-collector)
+  SERVICES=(--no-deps api worker keycloak redis otel-collector)
 fi
 printf 'redis://redis:6379/1' > "$DIR/secrets/ART_BROKER_CREDENTIAL"
 
@@ -43,7 +43,7 @@ for _ in $(seq 1 100); do
   sleep 3
 done
 echo "readiness: $ready"
-echo "$ready" | grep -q '"identity_provider":"ok"' || { echo "FAIL: not ready" >&2; "${COMPOSE[@]}" logs --tail 40 api keycloak >&2; exit 1; }
+echo "$ready" | grep -q '"identity_provider":"ok"' || { echo "FAIL: not ready" >&2; "${COMPOSE[@]}" logs --tail 40 api worker keycloak >&2; exit 1; }
 echo "$ready" | grep -q '"unavailable"' && { echo "FAIL: a dependency is unavailable" >&2; exit 1; }
 
 token() {  # $1 client (tenant), $2 user, $3 password

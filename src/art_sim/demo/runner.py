@@ -258,12 +258,11 @@ async def run_lab(out: Path, narrate: Narrate = lambda _: None) -> DemoEvidence:
                    "expired decision refused", body=APPROVE_BODY, label="/{run}/approval")
         expired_run = await store.get_run(second_id)
         _require(
-            expired_run.status is SimulationRunStatus.WAITING_APPROVAL,
-            "an expired approval changed the run",
+            expired_run.status is SimulationRunStatus.REJECTED and expired_run.error_code == "APPROVAL_EXPIRED",
+            "an expired approval did not close the run as rejected",
         )
-        await call("Cancel the expired run", OPERATOR, "POST", f"{second_path}/cancel", 200,
-                   "stale review is retired, never auto-approved", label="/{run}/cancel")
-        expired_run = await store.get_run(second_id)
+        await call("Cancel the expired run", OPERATOR, "POST", f"{second_path}/cancel", 409,
+                   "stale review was already retired, never auto-approved", label="/{run}/cancel")
 
         final_run = await store.get_run(run_id)
         result = await store.get_result(run_id)

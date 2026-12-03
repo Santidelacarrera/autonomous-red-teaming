@@ -33,8 +33,11 @@ at a time per process (scale with replicas): terminal, NOT_CLAIMED and INVALID_J
 acknowledged; any failure (store or broker outage, unexpected error) is left pending for
 redelivery and dead-lettered after `ART_BROKER_MAX_DELIVERY_ATTEMPTS`. The lease is shorter
 than the broker visibility timeout, so a redelivered job always finds the dead owner's lease
-expired. LangGraph checkpoints are node-local SQLite (`ART_WORKER_CHECKPOINT_DB`): a run
-resumed on another node restarts from its deterministic beginning.
+expired. LangGraph checkpoints are node-local SQLite (`ART_WORKER_CHECKPOINT_DB`) and are
+discarded once a run waits for approval: a resumed run (on any node) restarts from its
+deterministic beginning. The database must be reached directly or through a *session* pooler
+(port 5432): a transaction-mode pooler (port 6543 / `pgbouncer=true`) is refused at startup.
+The retention job reads the dead-letter stream under the same `ART_BROKER_QUEUE` namespace.
 
 ## Delivery and ownership
 

@@ -128,9 +128,19 @@ def test_priority_is_not_cvss_order() -> None:
 def test_missing_intel_is_excluded_not_assumed() -> None:
     a = _asset("svc", Criticality.HIGH)
     result = prioritize([Finding(_vuln(a, "CVE-2024-0001", 8.0))], {a.asset_id: a})[0]
-    assert set(result.missing_factors) == {"epss", "kev", "mitigation_cost"}
+    assert set(result.missing_factors) == {"epss", "kev", "attack_path", "mitigation_cost"}
     assert {f.name for f in result.factors} == {"cvss", "exploit"}
     assert "Not available" in result.explanation
+
+
+def test_missing_attack_path_is_excluded_and_renormalized_not_scored_zero() -> None:
+    a = _asset("svc", Criticality.HIGH)
+    finding = Finding(_vuln(a, "CVE-2024-0001", 8.0))
+    unknown = prioritize([finding], {a.asset_id: a})[0]
+    zero = prioritize([finding], {a.asset_id: a}, path_share={})[0]  # analysed: this asset carries no route mass
+    assert "attack_path" in unknown.missing_factors and "attack_path" not in zero.missing_factors
+    assert unknown.risk == round(unknown.exploitability * unknown.business_impact / 100.0, 2)
+    assert unknown.risk > zero.risk  # not halved by a factor that was never measured
 
 
 def test_detected_cve_does_not_count_as_exploitable_until_confirmed() -> None:

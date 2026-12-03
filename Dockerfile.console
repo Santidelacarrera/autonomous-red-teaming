@@ -1,0 +1,39 @@
+# Operator console (frontend/): a static React bundle served by Caddy, same-origin with the API.
+#
+# Build (the VITE_OIDC_* values are PUBLIC, baked into the JavaScript bundle -- never pass a secret):
+#   docker build -f Dockerfile.console -t art-sim-console:<immutable-version> \
+#     --build-arg VITE_OIDC_ISSUER=https://idp.example.com/realms/art \
+#     --build-arg VITE_OIDC_CLIENT_ID=art-sim-console \
+#     --build-arg VITE_OIDC_REDIRECT_URI=https://art-sim.example.com/ .
+# An empty/unset arg is left out of the build so the console's own default applies.
+#
+# Two entrypoints ship in the image (the bundle is the same):
+#   /etc/caddy/Caddyfile         TLS edge for docker compose (deploy/edge/docker-compose.edge.yml):
+#                                serves the bundle and reverse-proxies /api/* and /health to api:8080.
+#   /etc/caddy/Caddyfile.static  plain HTTP :8080, bundle only (Helm `console.enabled`): the Ingress
+#                                routes /api and /health to the API Service.
+# The API image (Dockerfile) never contains the frontend; Dockerfile.console.dockerignore keeps
+# this build context to frontend/ and the Caddyfiles.
+FROM node:24.23.0-alpine@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS build
+
+WORKDIR /app/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY frontend ./
+ARG VITE_OIDC_ISSUER=""
+ARG VITE_OIDC_CLIENT_ID=""
+ARG VITE_OIDC_SCOPE=""
+ARG VITE_OIDC_REDIRECT_URI=""
+ARG VITE_OIDC_STEP_UP_ACR=""
+RUN for v in VITE_OIDC_ISSUER VITE_OIDC_CLIENT_ID VITE_OIDC_SCOPE VITE_OIDC_REDIRECT_URI VITE_OIDC_STEP_UP_ACR; do \
+        eval "[ -n \"\${$v}\" ]" || unset "$v"; \
+    done \
+    && npm run build
+
+FROM caddy:2.9-alpine@sha256:b4e3952384eb9524a887633ce65c752dd7c71314d2c2acf98cd5c715aaa534f0 AS runtime
+
+COPY deploy/edge/Caddyfile deploy/edge/Caddyfile.static /etc/caddy/
+COPY --from=build /app/frontend/dist /srv
+
+EXPOSE 80 443 8080

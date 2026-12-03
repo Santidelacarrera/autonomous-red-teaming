@@ -23,6 +23,7 @@ import inspect
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, TypeVar
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
 import asyncpg
@@ -115,6 +116,20 @@ class _BoundedPool(asyncpg.Pool):  # type: ignore[misc]
         return super().acquire(timeout=self.acquire_timeout if timeout is None else timeout)
 
 
+def _refuse_transaction_pooler(dsn: str) -> None:
+    """Fail closed on a transaction-mode pooler: the store relies on session SET and prepared statements."""
+    try:
+        parts = urlsplit(dsn)
+        port, flags = parts.port, parse_qs(parts.query).get("pgbouncer", [])
+    except ValueError:  # not a URL DSN (key=value form) or a malformed port: nothing to inspect here
+        return
+    if port == 6543 or any(v.lower() == "true" for v in flags):
+        raise ConfigurationError(
+            "The database DSN points at a transaction-mode pooler (port 6543 / pgbouncer=true), which breaks "
+            "session settings and prepared statements; use the session pooler (port 5432) or a direct connection."
+        )
+
+
 async def create_coordinator_pool(
     dsn: str,
     *,
@@ -132,6 +147,7 @@ async def create_coordinator_pool(
 
     Timeouts bound every wait: opening a connection, waiting for a free one and each statement.
     """
+    _refuse_transaction_pooler(dsn)
     pool = _BoundedPool(
         dsn, min_size=min_size, max_size=max_size, max_queries=50000, max_inactive_connection_lifetime=300.0,
         loop=None, connection_class=asyncpg.Connection, record_class=asyncpg.Record,
@@ -403,20 +419,33 @@ class PostgresOperationalStore:
                 raise ApprovalRequiredError("Only a pending waiting run can receive a decision")
             run = SimulationRun.model_validate_json(str(row["payload"]))
             now = self._now()
-            if self._approval_ttl is not None and now - (run.approval_requested_at or run.updated_at) > self._approval_ttl:
-                raise ApprovalExpiredError("The review window for this simulation has closed")
-            approval_status = ApprovalStatus.APPROVED if decision is ApprovalDecision.APPROVED else ApprovalStatus.REJECTED
-            SimulationRunStateMachine.require(run.status, SimulationRunStatus.RESUMING)
-            updated = run.model_copy(update={
-                "approval_status": approval_status, "approval_timestamp": now, "approval_actor": actor,
-                "approval_reason": reason, "status": SimulationRunStatus.RESUMING, "updated_at": now,
-            })
-            await self._write_run(conn, updated)
-            await self._append_event(conn, AuditEvent(
-                run_id=run_id, event_type=f"simulation.{decision.value}", actor=actor,
-                status="succeeded" if decision is ApprovalDecision.APPROVED else "rejected",
-            ))
-            return updated
+            expired = self._approval_ttl is not None and now - (run.approval_requested_at or run.updated_at) > self._approval_ttl
+            if expired and decision is ApprovalDecision.APPROVED:
+                # A human may always reject, but a late approval is refused: close the run so it is purged, not stranded.
+                SimulationRunStateMachine.require(run.status, SimulationRunStatus.REJECTED)
+                await self._write_run(conn, run.model_copy(update={
+                    "approval_status": ApprovalStatus.REJECTED, "status": SimulationRunStatus.REJECTED,
+                    "error_code": "APPROVAL_EXPIRED", "updated_at": now,
+                }))
+                await self._append_event(conn, AuditEvent(
+                    run_id=run_id, event_type="simulation.approval_expired", actor="system:approval-expiry",
+                    status="rejected", metadata={"error_code": "APPROVAL_EXPIRED"},
+                ))
+            else:
+                approval_status = ApprovalStatus.APPROVED if decision is ApprovalDecision.APPROVED else ApprovalStatus.REJECTED
+                SimulationRunStateMachine.require(run.status, SimulationRunStatus.RESUMING)
+                updated = run.model_copy(update={
+                    "approval_status": approval_status, "approval_timestamp": now, "approval_actor": actor,
+                    "approval_reason": reason, "status": SimulationRunStatus.RESUMING, "updated_at": now,
+                })
+                await self._write_run(conn, updated)
+                await self._append_event(conn, AuditEvent(
+                    run_id=run_id, event_type=f"simulation.{decision.value}", actor=actor,
+                    status="succeeded" if decision is ApprovalDecision.APPROVED else "rejected",
+                ))
+                return updated
+        # Raised after the transaction committed the terminal REJECTED state.
+        raise ApprovalExpiredError("The review window for this simulation has closed")
 
     # ---- execution ownership / lease / fencing ----------------------------------------
 

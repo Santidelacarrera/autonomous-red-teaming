@@ -238,6 +238,16 @@ class MeshService:
         if orch is None or orch.organization_id != organization_id:
             raise MeshNotConfigured
         self._orchestrators[organization_id] = orch
+        try:
+            return await self._locked_mutate(organization_id, orch, action, now)
+        except BaseException:
+            # The cached head may name envelopes whose transaction never committed: verify afresh next time.
+            self._verified.pop(organization_id, None)
+            raise
+
+    async def _locked_mutate(
+        self, organization_id: str, orch: MeshOrchestrator, action: Callable[[MeshOrchestrator], R], now: datetime | None,
+    ) -> R:
         async with self._store.lock(organization_id):
             head = await self._verified_head(organization_id)
             window = timedelta(minutes=orch.policy.execution_window_minutes) if orch.policy else _DEFAULT_WINDOW

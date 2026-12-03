@@ -71,3 +71,35 @@ async def test_nothing_past_cutoff_purges_nothing(transport: RedisStreamsBrokerT
     cutoff = now - timedelta(days=30)
     purged = await transport.purge_dead_letter(older_than=cutoff, dry_run=False)
     assert purged == 0
+
+
+async def test_purge_pages_until_exhausted(
+    transport: RedisStreamsBrokerTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("art_sim.adapters.redis_streams_broker._PURGE_PAGE_SIZE", 3)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    for day in reversed(range(10)):  # 10 expired entries > 3 per page, plus one recent entry that must survive
+        await _add_dlq_entry(transport, now - timedelta(days=60 + day), f"old-{day}")
+    await _add_dlq_entry(transport, now - timedelta(days=1), "recent")
+    cutoff = now - timedelta(days=30)
+
+    assert await transport.purge_dead_letter(older_than=cutoff, dry_run=True) == 10
+    assert await transport._client.xlen(SETTINGS.dlq_stream) == 11
+    assert await transport.purge_dead_letter(older_than=cutoff, dry_run=False) == 10
+    assert await transport._client.xlen(SETTINGS.dlq_stream) == 1
+
+
+async def test_cancellation_stream_is_capped(transport: RedisStreamsBrokerTransport) -> None:
+    from unittest.mock import patch
+    from uuid import uuid4
+
+    real_xadd = transport._client.xadd
+    seen: dict[str, object] = {}
+
+    async def spy(*args: object, **kwargs: object) -> object:
+        seen.update(kwargs)
+        return await real_xadd(*args, **kwargs)  # type: ignore[arg-type]
+
+    with patch.object(transport._client, "xadd", spy):
+        await transport.publish_cancellation(uuid4(), "corr")
+    assert seen["maxlen"] == 10_000 and seen["approximate"] is True

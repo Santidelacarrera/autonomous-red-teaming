@@ -13,6 +13,11 @@ Image: {{ include "art-sim.image" . }}
 Worker: {{ .Values.worker.replicas }} replica(s) consume the broker queue; without one an approved run never executes.
 {{- end }}
 
+{{- if .Values.console.enabled }}
+Console: {{ .Values.console.replicas }} replica(s) of {{ include "art-sim.consoleImage" . }} at https://{{ .Values.ingress.host }}/ (same origin as the API: /api and /health go to the API).
+The redirect URI baked into that image must be registered at the identity provider.
+{{- end }}
+
 Create the mounted secret first, e.g.:
 
   kubectl create secret generic {{ .Values.secrets.mountedSecretName }} \

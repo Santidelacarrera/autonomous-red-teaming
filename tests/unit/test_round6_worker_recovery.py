@@ -301,7 +301,7 @@ async def test_fencing_token_stays_monotonic_across_the_phase_boundary(tmp_path:
 # ---- 5. checkpoint cleanup -------------------------------------------------------------------
 
 
-async def test_checkpoints_are_kept_while_waiting_and_dropped_when_final(tmp_path: Path) -> None:
+async def test_checkpoints_are_dropped_once_waiting_and_resume_rebuilds_them(tmp_path: Path) -> None:
     store = SqliteOperationalStore(tmp_path / "cleanup.sqlite3")
     await store.initialize()
     scenario = shadow_demo_scenario()
@@ -310,8 +310,9 @@ async def test_checkpoints_are_kept_while_waiting_and_dropped_when_final(tmp_pat
     async with sqlite_langgraph_checkpointer(tmp_path / "cp.sqlite3") as saver:
         worker = _worker(store, scenario, DurableSimulationWorkflow(saver, SECRET), "w")
         assert await worker.run(run.run_id) is WorkerRunResult.WAITING_APPROVAL
-        assert await _has_checkpoint(saver, run.run_id, "attack")
-        assert await _has_checkpoint(saver, run.run_id, "remediation")
+        # Pod-local state must not outlive the wait (runs may never be decided); resume rebuilds it.
+        assert not await _has_checkpoint(saver, run.run_id, "attack")
+        assert not await _has_checkpoint(saver, run.run_id, "remediation")
         await store.decide(run.run_id, ApprovalDecision.APPROVED, "approver")
         assert await worker.run(run.run_id) is WorkerRunResult.SUCCEEDED
         assert not await _has_checkpoint(saver, run.run_id, "attack")

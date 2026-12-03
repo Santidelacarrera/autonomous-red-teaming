@@ -68,7 +68,19 @@ async def test_mesh_store_maps_driver_failures_to_mesh_store_error(exc: BaseExce
 async def test_mesh_lock_wait_timeout_releases_the_connection() -> None:
     released: list[object] = []
 
+    class Tx:
+        async def start(self) -> None: ...
+
+        async def rollback(self) -> None:
+            released.append("rollback")
+
     class Conn:
+        def transaction(self) -> Tx:
+            return Tx()
+
+        def is_in_transaction(self) -> bool:
+            return False
+
         async def execute(self, *_: object) -> None:
             raise TimeoutError("command timed out")
 
@@ -82,7 +94,7 @@ async def test_mesh_lock_wait_timeout_releases_the_connection() -> None:
     with pytest.raises(MeshStoreError, match="lock unavailable"):
         async with PostgresMeshStore(Pool()).lock("acme"):
             pytest.fail("the lock must not be granted")  # pragma: no cover
-    assert len(released) == 1
+    assert len(released) == 1  # the connection went back to the pool
 
 
 @pytest.mark.parametrize("exc", FAILURES)

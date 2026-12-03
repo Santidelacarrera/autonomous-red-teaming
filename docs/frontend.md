@@ -33,34 +33,70 @@ minimum of three seconds.
 
 ## Authentication and authorization
 
-The sign-in boundary supplies the existing development bearer-token format:
-
-```text
-Authorization: Bearer development:<viewer|operator|admin>:<subject>
-```
-
-It is validated through `/api/v1/identity`, remains in React memory only, and is never written to local storage,
-session storage, URLs, logs, or source control. This mechanism is development
-only and the backend rejects it in production composition. `viewer` can inspect;
-`operator` and `admin` can create a configured scenario and submit the existing
-simulation-workflow approval decision.
-
 Every application route is protected by `AuthProvider`. A 401 expires the in-memory
 session; a 403 renders a permission-specific state without revealing backend details.
 The shell displays the verified subject, roles and authentication strength and supports
-audited logout. Production builds default to OIDC mode (`VITE_AUTH_MODE` unset outside `vite dev`),
-but **no OIDC adapter ships or is wired today**: `AuthProvider` accepts an optional
-`oidcAdapter` prop (`BrowserOidcAdapter` in `src/auth/oidc.ts`: `providerName`, `authorizeWithPkce()`
-returning the bearer token, `endSession(identity)`), yet `App.tsx` renders `<AuthProvider>` without
-one. A production build therefore shows "OIDC adapter not configured" with a disabled button, and
-the only working sign-in is the development mode above. Enabling OIDC requires a code change that
-supplies an adapter to `AuthProvider` (nothing is injected at runtime or via env vars); the token
-returned is still validated through `/api/v1/identity`, and no IdP client secret is bundled.
-The admin-only Security view reads non-sensitive posture and typed events from the API.
+audited logout. The admin-only Security view reads non-sensitive posture and typed events from the API.
+
+### OIDC sign-in (production builds)
+
+Builds with `VITE_AUTH_MODE=oidc` (the default outside `vite dev`) use the browser adapter in
+`src/auth/oidc.ts`: Authorization Code + PKCE (S256) with WebCrypto and no extra dependency. It is
+wired in `App.tsx` when `VITE_OIDC_ISSUER` and `VITE_OIDC_CLIENT_ID` are set; otherwise the login page
+shows "OIDC adapter not configured" with a disabled button. Register the console at the IdP as a
+public client (no client secret) and list the redirect URI as both a redirect and a post-logout URI.
+
+| Variable | Purpose |
+| --- | --- |
+| `VITE_OIDC_ISSUER` | Issuer URL. Discovery is fetched from `<issuer>/.well-known/openid-configuration` and its `issuer` must equal this value exactly; endpoints must be HTTPS (plain HTTP only for loopback). |
+| `VITE_OIDC_CLIENT_ID` | Public client id. |
+| `VITE_OIDC_SCOPE` | Optional, default `openid profile email`. |
+| `VITE_OIDC_REDIRECT_URI` | Optional, default `<origin>/`. |
+| `VITE_OIDC_STEP_UP_ACR` | Optional `acr_values` sent with step-up sign-in; the value is IdP-specific. |
+
+Flow: `state`, `nonce` and the PKCE verifier come from `crypto.getRandomValues`; only the
+verifier, nonce and current route are kept in `sessionStorage` under the `state`, and that entry is
+removed as soon as the redirect returns. The returned `state` must match a stored request, `?code&state`
+are stripped from the URL with `history.replaceState` before the code is exchanged, and the token
+endpoint is called with `application/x-www-form-urlencoded`. The `nonce` claim of the `id_token` is
+checked (decoded only). The access token lives in React memory, never in `localStorage`, and is still
+validated by the backend through `/api/v1/identity` (signature, issuer, audience, expiry, MFA claims);
+a page reload therefore signs in again, silently when the IdP session is alive. Logout calls
+`/api/v1/logout` and then the IdP `end_session_endpoint` (with an in-memory `id_token_hint`) when it
+is advertised.
+
+Step-up: when an approval needs MFA (`MFA_REQUIRED`, or the session has `mfa_satisfied=false`), the
+approval UI shows **Sign in again with MFA**, which restarts the flow with `max_age=0` (and
+`acr_values` when `VITE_OIDC_STEP_UP_ACR` is set). The new token replaces the old one only after the
+backend verifies it.
+
+The production Content-Security-Policy meta tag (`frontend/csp.ts`, injected by `vite build`) sets
+`connect-src` to `'self'` plus the origins of `VITE_OIDC_ISSUER` and `VITE_API_BASE_URL` when set. The
+IdP token and end-session endpoints must live on the issuer origin (or the API must be same-origin);
+serve an adjusted CSP header if your IdP uses a different origin. `frontend/.env.example` lists every
+variable. All `VITE_*` values are public.
+
+### Development sign-in
+
+`VITE_AUTH_MODE=development` (the default under `vite dev`; it works in any build that sets it)
+shows the local dev login, which supplies the development bearer-token format:
+
+```text
+Authorization: Bearer development:<viewer|operator|admin|platform_admin>:<subject>
+```
+
+It is validated through `/api/v1/identity`, remains in React memory only, and is never written to
+local storage, session storage, URLs, logs, or source control. The backend rejects this token
+format outside its development profile, so such a build cannot sign in against production.
+
+`viewer` can inspect; `operator` and `admin` can create a configured scenario and submit the existing
+simulation-workflow approval decision.
 
 ## Governance page
 
-Admin-only view (`compliance:read` / `billing:read`) at `#/governance`: control-evidence status per
+View at `#/governance`. The compliance section needs `compliance:read`, which only `platform_admin`
+holds (not `admin`); the billing section needs `billing:read` (`admin`). A role with neither sees a
+permission state. It shows control-evidence status per
 framework with the report disclaimers and the "tests exist, not proven run" notice, plus plan, usage and
 a non-binding invoice preview (an unpriced plan reads "not configured", never 0; the in-memory ledger is
 flagged as volatile). A `409` from either endpoint renders "not configured on this deployment".

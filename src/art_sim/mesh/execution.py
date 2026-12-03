@@ -76,6 +76,9 @@ class DefenseExecutionEngine:
         decision = self._policy_engine.decide(policy, finding, artifact, validation, approval, when)
         if not decision.executable or policy is None:
             return blocked(*decision.reasons, policy_result=decision)
+        snapshot: str | None = None
+        applied: list[str] = []
+        in_flight: str | None = None
         try:
             if self._adapter.environment_of(artifact.asset_id) != artifact.environment:
                 return blocked("environment_mismatch", policy_result=decision)
@@ -85,9 +88,10 @@ class DefenseExecutionEngine:
                 return blocked("circuit_breaker_open", policy_result=decision)
             self._runs[artifact.asset_id] = [*recent, when]
             snapshot = self._adapter.snapshot(artifact.asset_id)
-            applied: list[str] = []
             for change in artifact.changes:
+                in_flight = change.key
                 if not self._adapter.compare_and_set(artifact.asset_id, change.key, change.expected_old, change.new_value):
+                    in_flight = None  # the CAS refused: that key holds a concurrent writer's value, never restore it
                     for key in applied:
                         self._adapter.restore_key(snapshot, key)
                     result = ExecutionResult(
@@ -101,8 +105,28 @@ class DefenseExecutionEngine:
                     self._record(artifact, result, when)
                     return result
                 applied.append(change.key)
+                in_flight = None
         except AdapterError as exc:
-            return blocked(f"adapter_error:{exc}", policy_result=decision)
+            if snapshot is None:  # failed before touching the asset: nothing to undo
+                return blocked(f"adapter_error:{exc}", policy_result=decision)
+            # A change may be half-applied: undo it (and the in-flight key) and record the failure.
+            status = ExecutionStatus.FAILED
+            reasons: tuple[str, ...] = (f"adapter_error:{exc}",)
+            try:
+                for key in [*applied, *([in_flight] if in_flight else [])]:
+                    self._adapter.restore_key(snapshot, key)
+            except AdapterError as restore_exc:  # cannot guarantee the asset is back as it was: a human must look
+                status, reasons = ExecutionStatus.MANUAL_INTERVENTION, (*reasons, f"restore_failed:{restore_exc}")
+            result = ExecutionResult(
+                artifact_sha256=artifact.sha256,
+                status=status,
+                reasons=reasons,
+                snapshot_id=snapshot,
+                policy=decision,
+                executed_at=when,
+            )
+            self._record(artifact, result, when)
+            return result
         result = ExecutionResult(
             artifact_sha256=artifact.sha256,
             status=ExecutionStatus.EXECUTED,

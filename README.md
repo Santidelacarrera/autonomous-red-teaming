@@ -332,13 +332,15 @@ data is limited to the controlled scenario catalog and persisted run identifiers
 
 ## 11. Frontend
 
-The React/Vite command center authenticates through an injected OIDC client boundary,
-protects routes, hides actions that the role cannot perform, polls only active runs with
+The React/Vite command center signs in with a built-in browser OIDC Authorization Code + PKCE
+adapter (configured at build time with `VITE_OIDC_ISSUER` and `VITE_OIDC_CLIENT_ID`; the access token
+stays in memory), protects routes, hides actions that the role cannot perform, polls only active runs with
 bounded backoff, supports cancellation, and stops polling terminal states. HITL approval
 requires an immutable review package, a passing automated recommendation and a reviewer
 rationale. Batch creation supports 1–10 runs while decisions remain individual. It talks
-only to the API and cannot invoke infrastructure tooling. Development bearer identity is
-available only in development builds. See [frontend](docs/frontend.md).
+only to the API and cannot invoke infrastructure tooling. The development bearer identity is
+available in any build with `VITE_AUTH_MODE=development` (the default under `vite dev`); the backend
+rejects those tokens outside the development profile. See [frontend](docs/frontend.md).
 
 ## 12. Configuration
 
@@ -357,7 +359,8 @@ Key groups are:
   `ART_TRUSTED_PROXY_HOPS`, `ART_MAX_REQUEST_BYTES`;
 - local Shadow E2E only: `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD`;
 - frontend: `VITE_API_BASE_URL`, `VITE_BACKEND_URL`, `VITE_AUTH_MODE`,
-  `VITE_POLL_INTERVAL_MS`.
+  `VITE_POLL_INTERVAL_MS`, `VITE_OIDC_ISSUER`, `VITE_OIDC_CLIENT_ID`, `VITE_OIDC_SCOPE`,
+  `VITE_OIDC_REDIRECT_URI`, `VITE_OIDC_STEP_UP_ACR`.
 
 See [configuration](docs/configuration.md) for validation and trust boundaries.
 

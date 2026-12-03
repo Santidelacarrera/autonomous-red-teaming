@@ -66,6 +66,13 @@ def _decimal(value: object, field: str) -> Decimal:
     return parsed
 
 
+def _tier_bound(value: object) -> int | None:
+    # int() would silently turn 99.9, true or "500" into a different price boundary.
+    if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
+        raise ConfigurationError("asset tier up_to must be an integer or null (no upper bound)")
+    return value
+
+
 def _plan(item: dict[str, Any]) -> Plan:
     unknown = set(item) - _PLAN_KEYS
     if unknown:
@@ -85,7 +92,7 @@ def _plan(item: dict[str, Any]) -> Plan:
         price = item.get("monthly_price")
         tiers = tuple(
             AssetPriceTier(
-                up_to=None if tier["up_to"] is None else int(tier["up_to"]),
+                up_to=_tier_bound(tier["up_to"]),
                 unit_price=_decimal(tier["unit_price"], "asset tier unit_price"),
             )
             for tier in item.get("asset_price_tiers", [])

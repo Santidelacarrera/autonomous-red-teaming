@@ -25,7 +25,8 @@ jobs:
         with:
           results_file: results.sarif
           results_format: sarif
-          publish_results: true
+          # Publishing to the OpenSSF API needs a public repository (the action errors on a private one).
+          publish_results: ${{ github.event.repository.private == false }}
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -33,6 +34,10 @@ jobs:
           path: results.sarif
           retention-days: 5
       - name: Upload to code-scanning
+        # Code scanning needs a public repository or GitHub Advanced Security; on a private one the
+        # upload fails with "Code scanning is not enabled" (same guard as codeql.yml). The SARIF is
+        # still kept by the artifact step above.
+        if: github.event.repository.private == false
         uses: github/codeql-action/upload-sarif@416ff0dea110f80f0f56f0046500dbf7420e4bb0 # codeql-bundle-v2.27.1
         with:
           sarif_file: results.sarif

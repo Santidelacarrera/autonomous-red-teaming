@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -64,6 +65,7 @@ def test_broker_url_is_resolved_from_the_credential_secret_not_the_endpoint(
         "ART_SECRETS_DIR": str(tmp_path),
         "ART_BROKER_CREDENTIAL_SECRET_NAME": "ART_BROKER_CREDENTIAL",
         "ART_BROKER_ENDPOINT": "rediss://must-not-be-used:6379",
+        "ART_BROKER_QUEUE": "art-prod",
         "ART_SIMULATION_RETENTION_DAYS": "90",
         "ART_RESULT_RETENTION_DAYS": "90",
         "ART_CHECKPOINT_RETENTION_DAYS": "30",
@@ -72,10 +74,12 @@ def test_broker_url_is_resolved_from_the_credential_secret_not_the_endpoint(
     }.items():
         monkeypatch.setenv(name, value)
     seen: list[str] = []
+    prefixes: list[str] = []
     broker = _FakeBroker()
 
-    def _from_url(url: str, *args: object, **kwargs: object) -> _FakeBroker:
+    def _from_url(url: str, settings: Any = None, **kwargs: object) -> _FakeBroker:
         seen.append(url)
+        prefixes.append(settings.key_prefix)
         return broker
 
     async def _pool(*args: object, **kwargs: object) -> object:
@@ -88,4 +92,8 @@ def test_broker_url_is_resolved_from_the_credential_secret_not_the_endpoint(
 
     assert script.main(["--dry-run"]) == 0
     assert seen == ["redis://:pw@x:6379/1"]
+    assert prefixes == ["art-prod"]  # the DLQ is namespaced by ART_BROKER_QUEUE like the API and worker
     assert broker.closed
+
+    monkeypatch.delenv("ART_BROKER_QUEUE")
+    assert script.main(["--dry-run"]) == 2  # no queue, no way to find the right dead-letter stream

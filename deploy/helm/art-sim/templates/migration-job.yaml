@@ -43,6 +43,13 @@ spec:
               value: {{ .Values.config.ART_SECRET_PROVIDER | quote }}
             - name: ART_SECRETS_DIR
               value: {{ .Values.secrets.mountPath | quote }}
+            {{- /* The Job has no envFrom: copy what the aws_secrets_manager / hashicorp_vault providers read, or they raise before migrating. */}}
+            {{- range $name := list "AWS_REGION" "AWS_DEFAULT_REGION" "VAULT_ADDR" "VAULT_KV_MOUNT" }}
+            {{- with index $.Values.config $name }}
+            - name: {{ $name }}
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

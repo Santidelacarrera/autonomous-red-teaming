@@ -1,15 +1,33 @@
 # Overlay adding a TLS-terminating edge in front of the api service from
-# docker-compose.prod.yml. Usage:
+# docker-compose.prod.yml. The edge also serves the operator console (built from
+# Dockerfile.console), so the console and the API share one origin (no CORS involved):
+# /api/* and /health are reverse-proxied to the api service, everything else is the console.
+# Usage:
 #
 #   ART_PUBLIC_HOSTNAME=art-sim.example.com \
-#   docker compose -f docker-compose.prod.yml -f deploy/edge/docker-compose.edge.yml up -d
+#   VITE_OIDC_ISSUER=https://idp.example.com/realms/art VITE_OIDC_CLIENT_ID=art-sim-console \
+#   docker compose -f docker-compose.prod.yml -f deploy/edge/docker-compose.edge.yml up -d --build
+#
+# The VITE_OIDC_* values are PUBLIC (compiled into the JavaScript bundle): issuer and client id of
+# the console's public (PKCE) client, never a secret. VITE_OIDC_SCOPE, VITE_OIDC_REDIRECT_URI and
+# VITE_OIDC_STEP_UP_ACR are optional; unset means the console's own default. The redirect URI must
+# be registered at the identity provider.
 #
 # The api service's own port publication (127.0.0.1:8080) stays loopback-only; only the
 # edge is reachable from outside the host. See docs/tls-edge.md for the Kubernetes
-# (cert-manager + Ingress) equivalent.
+# (cert-manager + Ingress) equivalent and docs/deployment.md for the console in Helm.
 services:
   edge:
-    image: caddy:2.9-alpine@sha256:b4e3952384eb9524a887633ce65c752dd7c71314d2c2acf98cd5c715aaa534f0
+    build:
+      context: .
+      dockerfile: Dockerfile.console
+      args:
+        VITE_OIDC_ISSUER: ${VITE_OIDC_ISSUER:?set VITE_OIDC_ISSUER to the OIDC issuer the console signs in against}
+        VITE_OIDC_CLIENT_ID: ${VITE_OIDC_CLIENT_ID:?set VITE_OIDC_CLIENT_ID to the console's public OIDC client id}
+        VITE_OIDC_SCOPE: ${VITE_OIDC_SCOPE:-}
+        VITE_OIDC_REDIRECT_URI: ${VITE_OIDC_REDIRECT_URI:-}
+        VITE_OIDC_STEP_UP_ACR: ${VITE_OIDC_STEP_UP_ACR:-}
+    image: art-sim-console:local
     depends_on:
       api:
         condition: service_started
@@ -24,7 +42,7 @@ services:
     tmpfs:
       - /config:rw,noexec,nosuid,nodev,size=16m
     volumes:
-      - ./deploy/edge/Caddyfile:/etc/caddy/Caddyfile:ro
+      # The Caddyfile and the console bundle are baked into the image (Dockerfile.console).
       - caddy-data:/data
     restart: unless-stopped
 

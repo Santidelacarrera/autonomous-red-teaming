@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
 import httpx
@@ -45,8 +45,14 @@ class UnsafeTargetError(RuntimeError):
 
 
 def require_loopback_dsn(dsn: str) -> None:
-    """Refuse any PostgreSQL host that is not the local machine."""
-    host = urlparse(dsn).hostname or ""
+    """Refuse any PostgreSQL host that is not the local machine (exactly one host, loopback)."""
+    parts = urlsplit(dsn)
+    # asyncpg tries every comma-separated host and honours host/hostaddr/port query overrides, so
+    # urlsplit().hostname alone can say "localhost" while the driver connects somewhere else.
+    query_keys = {key.lower() for key in parse_qs(parts.query, keep_blank_values=True)}
+    if "," in parts.netloc or parts.netloc.count("@") > 1 or query_keys & {"host", "hostaddr", "port"}:
+        raise UnsafeTargetError("BAS only attacks a single loopback database; refusing multi-host DSN")
+    host = parts.hostname or ""
     if host == "localhost":
         return
     try:

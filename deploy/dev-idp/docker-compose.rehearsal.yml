@@ -29,6 +29,11 @@ services:
       - ./deploy/dev-idp/.rehearsal/secrets:/run/secrets:ro
       - ./deploy/dev-idp/.rehearsal/certs/cert.pem:/run/idp-ca/cert.pem:ro
 
+  worker:
+    # Same DSN/broker/approval secrets as the API (throw-away ones), so the queue consumer starts too.
+    volumes:
+      - ./deploy/dev-idp/.rehearsal/secrets:/run/secrets:ro
+
   migrate:
     volumes:
       - ./deploy/dev-idp/.rehearsal/secrets:/run/secrets:ro

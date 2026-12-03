@@ -61,6 +61,15 @@ def test_per_asset_tiers_are_validated(tmp_path: Path) -> None:
         load_plans(_write(tmp_path / "p2.json", {"plans": [bad]}))
 
 
+@pytest.mark.parametrize("bound", [99.9, 100.0, True, "500", [1]])
+def test_tier_bound_is_never_coerced(tmp_path: Path, bound: object) -> None:
+    plan = {k: v for k, v in PLAN.items() if k != "monthly_price"} | {
+        "asset_price_tiers": [{"up_to": bound, "unit_price": "10"}, {"up_to": None, "unit_price": "8"}]
+    }
+    with pytest.raises(ConfigurationError):
+        load_plans(_write(tmp_path / "p.json", {"plans": [plan]}))
+
+
 @pytest.mark.parametrize(
     "mutation",
     [

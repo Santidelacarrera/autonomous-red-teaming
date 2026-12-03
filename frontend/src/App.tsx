@@ -3,6 +3,7 @@ import { ApiClient, ApiClientError } from "./api/client";
 import { SimulationApi } from "./api/simulations";
 import type { Page, SimulationRun, SimulationStatus } from "./api/types";
 import { AuthProvider } from "./auth/AuthProvider";
+import { createBrowserOidcAdapter, readOidcConfig } from "./auth/oidc";
 import { useAuth } from "./auth/useAuth";
 import { AppShell, type AppView } from "./components/AppShell";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -20,8 +21,13 @@ import { SimulationListPage } from "./pages/SimulationListPage";
 interface Route { readonly view: AppView; readonly runId?: string; }
 const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 
+// Development builds sign in with the local dev identity; every other build needs the OIDC issuer/client id baked in at build time.
+const developmentAuth = (import.meta.env.VITE_AUTH_MODE ?? (import.meta.env.DEV ? "development" : "oidc")) === "development";
+const oidcConfig = developmentAuth ? null : readOidcConfig(import.meta.env, window.location.origin);
+const oidcAdapter = oidcConfig ? createBrowserOidcAdapter(oidcConfig) : undefined;
+
 export default function App() {
-  return <AuthProvider><ProtectedApplication /></AuthProvider>;
+  return <AuthProvider oidcAdapter={oidcAdapter}><ProtectedApplication /></AuthProvider>;
 }
 
 function ProtectedApplication() {
@@ -62,6 +68,8 @@ function CommandCenter() {
   useEffect(() => { const updateRoute = () => setRoute(readRoute()); window.addEventListener("hashchange", updateRoute); return () => window.removeEventListener("hashchange", updateRoute); }, []);
   useEffect(() => { void fetch(`${apiBaseUrl}/health`).then((response) => setApiStatus(response.ok ? "online" : "offline")).catch(() => setApiStatus("offline")); }, []);
   useEffect(() => { if (route.view === "dashboard" || route.view === "simulations") void Promise.resolve().then(() => loadRuns(0, route.view === "dashboard" ? "" : statusRef.current)); }, [route.view, loadRuns]);
+  // Only offered when an OIDC adapter can actually re-authenticate with MFA.
+  const onStepUp = auth.oidcProviderName ? () => void auth.loginOidc({ stepUp: true }) : undefined;
   const canCreate = auth.hasPermission("simulation:create");
   const canApprove = auth.hasPermission("simulation:approve") && auth.hasPermission("simulation:reject");
   const canCancel = auth.hasPermission("simulation:cancel");
@@ -74,10 +82,10 @@ function CommandCenter() {
   else if (route.view === "simulations") content = <SimulationListPage page={page} status={status} loading={loading} error={error} onStatus={selectStatus} onRefresh={() => void loadRuns(page?.offset ?? 0)} onSelect={openRun} onPageChange={(offset) => void loadRuns(offset)} onCreate={() => navigate("new-simulation")} canCreate={canCreate} />;
   else if (route.view === "new-simulation") content = canCreate ? <NewSimulationPage api={api} canCreate onCreated={openRun} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else if (route.view === "priorities") content = auth.hasPermission("inventory:read") ? <PrioritiesPage api={api} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
-  else if (route.view === "mesh") content = auth.hasPermission("mesh:read") ? <MeshPage api={api} canOperate={auth.hasPermission("mesh:operate")} stepUpRequired={!identity.authentication.mfa_satisfied} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
+  else if (route.view === "mesh") content = auth.hasPermission("mesh:read") ? <MeshPage api={api} canOperate={auth.hasPermission("mesh:operate")} stepUpRequired={!identity.authentication.mfa_satisfied} onStepUp={onStepUp} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else if (route.view === "security") content = canAdmin ? <SecurityPage api={api} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else if (route.view === "governance") content = auth.hasPermission("compliance:read") || auth.hasPermission("billing:read") ? <GovernancePage api={api} canCompliance={auth.hasPermission("compliance:read")} canBilling={auth.hasPermission("billing:read")} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
-  else content = <SimulationDetailPage key={route.runId} api={api} runId={route.runId ?? ""} canApprove={canApprove} stepUpRequired={!identity.authentication.mfa_satisfied} canCancel={canCancel} canReadAudit={canReadAudit} canReadRisk={canReadRisk} onBack={() => navigate("simulations")} />;
+  else content = <SimulationDetailPage key={route.runId} api={api} runId={route.runId ?? ""} canApprove={canApprove} stepUpRequired={!identity.authentication.mfa_satisfied} onStepUp={onStepUp} canCancel={canCancel} canReadAudit={canReadAudit} canReadRisk={canReadRisk} onBack={() => navigate("simulations")} />;
   return <AppShell view={route.view} apiStatus={apiStatus} lastRequestId={lastRequestId} onNavigate={navigate} identity={identity} onLogout={() => void auth.logout()}><ErrorBoundary key={route.view + (route.runId ?? "")}>{content}</ErrorBoundary></AppShell>;
 }
 

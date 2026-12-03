@@ -60,3 +60,19 @@ app.kubernetes.io/name: {{ include "art-sim.name" . }}-worker
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: worker
 {{- end -}}
+
+{{/* Console pods: their own name label so they never match the API selector (Service, PDB, HPA). */}}
+{{- define "art-sim.consoleSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "art-sim.name" . }}-console
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: console
+{{- end -}}
+
+{{/* Console image (Dockerfile.console, built by the operator with its own VITE_OIDC_* values). Digest wins over tag. */}}
+{{- define "art-sim.consoleImage" -}}
+{{- if .Values.console.image.digest -}}
+{{- printf "%s@%s" .Values.console.image.repository .Values.console.image.digest -}}
+{{- else -}}
+{{- printf "%s:%s" .Values.console.image.repository (required "console.image.tag or console.image.digest is required when console.enabled: build Dockerfile.console with your VITE_OIDC_* values and push it (docs/deployment.md)" .Values.console.image.tag) -}}
+{{- end -}}
+{{- end -}}

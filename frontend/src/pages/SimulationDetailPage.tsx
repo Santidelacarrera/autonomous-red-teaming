@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { ApiClientError } from "../api/client";
 import type { SimulationApi } from "../api/simulations";
 import type {
   SimulationLifecycleEvent,
@@ -38,6 +39,7 @@ interface SimulationDetailProps {
   readonly runId: string;
   readonly canApprove: boolean;
   readonly stepUpRequired?: boolean;
+  readonly onStepUp?: () => void;
   readonly canCancel?: boolean;
   readonly canReadAudit?: boolean;
   readonly canReadRisk?: boolean;
@@ -49,6 +51,7 @@ export function SimulationDetailPage({
   runId,
   canApprove,
   stepUpRequired = false,
+  onStepUp,
   canCancel = false,
   canReadAudit = false,
   canReadRisk = true,
@@ -64,22 +67,27 @@ export function SimulationDetailPage({
   const [error, setError] = useState<unknown>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const [tab, setTab] = useState<DetailTab>("overview");
+  // Bumped around every decision/cancel: a poll GET that started before it may resolve after it and must not restore the old state.
+  const mutationVersion = useRef(0);
+  const [reloadTick, setReloadTick] = useState(0);
 
   // `isActive` is false once the effect that started the refresh was cleaned up (runId changed or unmount): late responses must not touch state.
   const refresh = useCallback(async (isActive: () => boolean): Promise<SimulationRun> => {
+    const ticket = mutationVersion.current;
+    const isCurrent = () => isActive() && mutationVersion.current === ticket;
     try {
       const runValue = await api.get(runId);
-      if (isActive()) setRun(runValue);
+      if (isCurrent()) setRun(runValue);
       const riskValue = canReadRisk && isSuccessfulSimulation(runValue.status) ? await api.risk(runId) : null;
-      if (isActive()) setRisk(riskValue);
+      if (isCurrent()) setRisk(riskValue);
       const eventItems = canReadAudit ? (await api.events(runId)).items : null;
-      if (isActive()) {
+      if (isCurrent()) {
         if (eventItems) setEvents(eventItems);
         setError(null);
       }
       return runValue;
     } catch (reason: unknown) {
-      if (isActive()) setError(reason);
+      if (isCurrent()) setError(reason);
       throw reason;
     }
   }, [api, canReadAudit, canReadRisk, runId]);
@@ -107,24 +115,39 @@ export function SimulationDetailPage({
       active = false;
       if (timer !== undefined) globalThis.clearTimeout(timer);
     };
-  }, [refresh]);
+  }, [refresh, reloadTick]);
+
+  // A 409/410 means the server state moved on (decided elsewhere, expired): drop the stale view and poll again now.
+  const resync = (reason: unknown): void => {
+    if (reason instanceof ApiClientError && (reason.status === 409 || reason.status === 410)) setReloadTick((tick) => tick + 1);
+  };
 
   const decide = async (decision: "approved" | "rejected", reason: string): Promise<void> => {
     setActionError(null);
+    mutationVersion.current += 1;
     try {
-      setRun(await api.decide(runId, decision, reason));
+      const decided = await api.decide(runId, decision, reason);
+      mutationVersion.current += 1;
+      setRun(decided);
     } catch (reason: unknown) {
+      mutationVersion.current += 1;
       setActionError(reason);
+      resync(reason);
     }
   };
 
   const cancel = async (): Promise<void> => {
     if (!globalThis.confirm("Cancel this simulation cooperatively?")) return;
     setActionError(null);
+    mutationVersion.current += 1;
     try {
-      setRun(await api.cancel(runId));
+      const cancelled = await api.cancel(runId);
+      mutationVersion.current += 1;
+      setRun(cancelled);
     } catch (reason: unknown) {
+      mutationVersion.current += 1;
       setActionError(reason);
+      resync(reason);
     }
   };
 
@@ -172,7 +195,7 @@ export function SimulationDetailPage({
           : tab === "exposure"
             ? <ExposurePanel key={run.status} api={api} runId={runId} />
           : tab === "approval"
-            ? <Approval api={api} run={run} canApprove={canApprove} stepUpRequired={stepUpRequired} error={actionError} onDecision={decide} />
+            ? <Approval api={api} run={run} canApprove={canApprove} stepUpRequired={stepUpRequired} onStepUp={onStepUp} error={actionError} onDecision={decide} />
             : <ResultPanel key={run.status} api={api} runId={runId} section={tab} />}
     </Panel></div>
   </>;
@@ -218,6 +241,7 @@ function Approval({
   run,
   canApprove,
   stepUpRequired,
+  onStepUp,
   error,
   onDecision,
 }: {
@@ -225,6 +249,7 @@ function Approval({
   readonly run: SimulationRun;
   readonly canApprove: boolean;
   readonly stepUpRequired: boolean;
+  readonly onStepUp?: () => void;
   readonly error: unknown;
   readonly onDecision: (decision: "approved" | "rejected", reason: string) => Promise<void>;
 }) {
@@ -286,6 +311,9 @@ function Approval({
           <textarea value={reason} minLength={10} maxLength={512} onChange={(event) => setReason(event.target.value)} placeholder="Explain why this countermeasure should be approved or rejected." />
         </label>
         {stepUpRequired ? <p className="permission-note">Approval requires step-up sign-in (MFA); your current session did not use it.</p> : null}
+        {onStepUp && (stepUpRequired || (error instanceof ApiClientError && error.code === "MFA_REQUIRED"))
+          ? <p><button className="secondary-button" onClick={onStepUp}>Sign in again with MFA</button></p>
+          : null}
         <div className="decision-actions">
           <button className="primary-button" disabled={!approveReady} onClick={() => void submit("approved")}>Approve simulated workflow</button>
           <button className="danger-button" disabled={!rejectReady} onClick={() => void submit("rejected")}>Reject proposal</button>

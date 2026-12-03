@@ -14,6 +14,8 @@ assumed 0 or 1 (so "no EPSS loaded" is never mistaken for "EPSS says safe").
 ``business_impact`` = asset value / max asset value (criticality x crown-jewel multiplier).
 ``attack_path``    = share of attack-route mass that traverses the asset (Choke Point engine).
 ``risk = exploitability * (w_impact * business_impact + w_path * attack_path) / 100``.
+When no route analysis is available (``path_share is None``) ``attack_path`` is listed in
+``missing_factors`` and the risk is renormalized over the remaining weight (impact only).
 ``remediation_priority`` = risk, divided by ``1 + cost_weight * cost_usd/1000`` ONLY when the
 mitigation cost is known; unknown cost leaves the ranking on risk alone and is flagged.
 
@@ -133,7 +135,11 @@ def prioritize(
         value = CRITICALITY_VALUE[asset.criticality] * (2.0 if asset.is_crown_jewel else 1.0)
         impact = 100.0 * value / _MAX_ASSET_VALUE
         path = 100.0 * min(1.0, max(0.0, shares.get(asset.asset_id, 0.0)))
-        risk = exploitability * (w.impact * impact + w.path * path) / 100.0
+        if path_share is None:  # no route analysis at all: drop the factor and renormalize, never score it as 0
+            risk = exploitability * impact / 100.0
+            missing = (*missing, "attack_path")
+        else:
+            risk = exploitability * (w.impact * impact + w.path * path) / 100.0
         cost = costs.get(asset.asset_id)
         priority = risk if cost is None else risk / (1.0 + w.cost_weight * float(cost) / 1000.0)
         if cost is None:
