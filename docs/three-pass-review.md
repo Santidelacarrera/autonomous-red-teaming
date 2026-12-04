@@ -55,6 +55,8 @@ Estado: IMPLEMENTED / TESTED local; aceptación remota en la PR enlazada abajo.
   Publicación externa de Scorecard sigue reservada a ejecuciones apropiadas de repos públicos.
 - CI y CodeQL cancelan ejecuciones obsoletas de la misma referencia, conservando la
   ejecución del commit vigente; no se cancelan checks del commit final para aprobarlo.
+  Los mismos workflows admiten disparo manual de una referencia, sin omitir sus gates;
+  esto permite revalidar una entrega si no se generan ejecuciones automáticas.
 - Un error inesperado del callback de auditoría posterior a un commit tampoco transforma
   un resultado persistido en un falso fracaso. Solo esa frontera captura errores generales,
   con métrica y diagnóstico; los errores anteriores a la escritura continúan rechazándola.
