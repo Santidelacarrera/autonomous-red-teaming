@@ -3,17 +3,30 @@
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import Protocol
+from typing import Protocol, TypeVar
 from uuid import UUID
 
-from art_sim.detection.models import Detection, DetectionSnapshot, SecurityIncident, StoredEvent
+from pydantic import BaseModel
+
+from art_sim.detection.models import (
+    Detection,
+    DetectionSnapshot,
+    IncidentStatus,
+    SecurityIncident,
+    StoredEvent,
+)
 
 MAX_EVENTS_PER_ORGANIZATION = 20_000
 MAX_DETECTIONS_PER_ORGANIZATION = 5_000
 MAX_INCIDENTS_PER_ORGANIZATION = 5_000
+T = TypeVar("T", bound=BaseModel)
+
+
+async def _copies(rows: Sequence[T]) -> list[T]:
+    return await asyncio.to_thread(lambda: [type(row).model_validate_json(row.model_dump_json()) for row in rows])
 
 
 class DetectionStoreError(Exception):
@@ -36,6 +49,18 @@ class DetectionStore(Protocol):
         """Serialize one tenant across snapshot and atomic commit, across all replicas."""
 
     async def snapshot(self, organization_id: str) -> DetectionSnapshot: ...
+
+    async def events_page(self, organization_id: str, limit: int, offset: int) -> tuple[list[StoredEvent], int]: ...
+
+    async def detections_page(self, organization_id: str, limit: int, offset: int) -> tuple[list[Detection], int]: ...
+
+    async def incidents_page(self, organization_id: str, limit: int, offset: int, status: IncidentStatus | None) -> tuple[list[SecurityIncident], int]: ...
+
+    async def get_incident(self, organization_id: str, incident_id: UUID) -> SecurityIncident | None: ...
+
+    async def incident_snapshot(self, organization_id: str, incident_id: UUID) -> DetectionSnapshot: ...
+
+    async def counts(self, organization_id: str) -> tuple[int, int, dict[IncidentStatus, int]]: ...
 
     async def commit(
         self, organization_id: str, events: Sequence[StoredEvent],
@@ -71,6 +96,39 @@ class InMemoryDetectionStore:
             incidents=tuple(self._incidents.get(organization_id, {}).values()),
         )
         return await asyncio.to_thread(lambda: DetectionSnapshot.model_validate_json(captured.model_dump_json()))
+
+    async def events_page(self, organization_id: str, limit: int, offset: int) -> tuple[list[StoredEvent], int]:
+        rows = sorted(self._events.get(organization_id, {}).values(), key=lambda row: (row.event.occurred_at, str(row.event.event_id)), reverse=True)
+        return await _copies(rows[offset:offset + limit]), len(rows)
+
+    async def detections_page(self, organization_id: str, limit: int, offset: int) -> tuple[list[Detection], int]:
+        rows = sorted(self._detections.get(organization_id, {}).values(), key=lambda row: (row.observed_at, str(row.detection_id)), reverse=True)
+        return await _copies(rows[offset:offset + limit]), len(rows)
+
+    async def incidents_page(self, organization_id: str, limit: int, offset: int, status: IncidentStatus | None) -> tuple[list[SecurityIncident], int]:
+        rows = sorted((row for row in self._incidents.get(organization_id, {}).values() if status is None or row.status is status),
+                      key=lambda row: (row.updated_at, str(row.incident_id)), reverse=True)
+        return await _copies(rows[offset:offset + limit]), len(rows)
+
+    async def get_incident(self, organization_id: str, incident_id: UUID) -> SecurityIncident | None:
+        row = self._incidents.get(organization_id, {}).get(incident_id)
+        return (await _copies((row,)))[0] if row is not None else None
+
+    async def incident_snapshot(self, organization_id: str, incident_id: UUID) -> DetectionSnapshot:
+        incident = self._incidents.get(organization_id, {}).get(incident_id)
+        if incident is None:
+            return DetectionSnapshot()
+        event_ids = {*incident.event_ids, incident.verification_event_id}
+        snapshot = DetectionSnapshot(
+            incidents=(incident,),
+            events=tuple(row for row in self._events.get(organization_id, {}).values() if row.event.event_id in event_ids),
+            detections=tuple(row for row in self._detections.get(organization_id, {}).values() if row.detection_id in incident.detection_ids),
+        )
+        return await asyncio.to_thread(lambda: DetectionSnapshot.model_validate_json(snapshot.model_dump_json()))
+
+    async def counts(self, organization_id: str) -> tuple[int, int, dict[IncidentStatus, int]]:
+        counts = Counter(row.status for row in self._incidents.get(organization_id, {}).values())
+        return len(self._events.get(organization_id, {})), len(self._detections.get(organization_id, {})), dict(counts)
 
     async def commit(
         self, organization_id: str, events: Sequence[StoredEvent],

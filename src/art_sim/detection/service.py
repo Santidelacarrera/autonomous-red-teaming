@@ -8,7 +8,8 @@ compromise. Resolution records a later collector-attested verification event.
 from __future__ import annotations
 
 import hashlib
-from collections import Counter, defaultdict
+import json
+from collections import defaultdict
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -37,6 +38,7 @@ from art_sim.detection.store import (
     DetectionConflictError,
     DetectionLimitError,
     DetectionStore,
+    DetectionStoreError,
 )
 from art_sim.domain.models import Criticality
 from art_sim.inventory.store import InventoryStore
@@ -272,26 +274,17 @@ class DetectionService:
 
     async def list_events(self, organization_id: str, limit: int = 50, offset: int = 0) -> tuple[list[StoredEvent], int]:
         self._page(limit, offset)
-        snapshot = await self._store.snapshot(organization_id)
-        rows = sorted(snapshot.events, key=lambda record: (record.event.occurred_at, str(record.event.event_id)), reverse=True)
-        return list(rows[offset:offset + limit]), len(rows)
+        return await self._store.events_page(organization_id, limit, offset)
 
     async def list_detections(self, organization_id: str, limit: int = 50, offset: int = 0) -> tuple[list[Detection], int]:
         self._page(limit, offset)
-        snapshot = await self._store.snapshot(organization_id)
-        rows = sorted(snapshot.detections, key=lambda detection: (detection.observed_at, str(detection.detection_id)), reverse=True)
-        return list(rows[offset:offset + limit]), len(rows)
+        return await self._store.detections_page(organization_id, limit, offset)
 
     async def list_incidents(
         self, organization_id: str, limit: int = 50, offset: int = 0, status: IncidentStatus | None = None,
     ) -> tuple[list[SecurityIncident], int]:
         self._page(limit, offset)
-        snapshot = await self._store.snapshot(organization_id)
-        rows = sorted(
-            (incident for incident in snapshot.incidents if status is None or incident.status is status),
-            key=lambda incident: (incident.updated_at, str(incident.incident_id)), reverse=True,
-        )
-        return list(rows[offset:offset + limit]), len(rows)
+        return await self._store.incidents_page(organization_id, limit, offset, status)
 
     @staticmethod
     def _page(limit: int, offset: int) -> None:
@@ -299,11 +292,13 @@ class DetectionService:
             raise ValueError("pagination requires integer limit 1..200 and nonnegative offset")
 
     async def get_incident(self, organization_id: str, incident_id: UUID) -> SecurityIncident:
-        snapshot = await self._store.snapshot(organization_id)
-        return self._incident(snapshot, incident_id)
+        incident = await self._store.get_incident(organization_id, incident_id)
+        if incident is None:
+            raise IncidentNotFoundError("Incident does not exist in this organization")
+        return incident
 
     async def evidence(self, organization_id: str, incident_id: UUID) -> tuple[list[StoredEvent], list[Detection]]:
-        snapshot = await self._store.snapshot(organization_id)
+        snapshot = await self._store.incident_snapshot(organization_id, incident_id)
         incident = self._incident(snapshot, incident_id)
         ids = set(incident.event_ids)
         if incident.verification_event_id is not None:
@@ -312,6 +307,38 @@ class DetectionService:
             sorted((row for row in snapshot.events if row.event.event_id in ids), key=lambda row: row.event.occurred_at),
             [row for row in snapshot.detections if row.detection_id in incident.detection_ids],
         )
+
+    async def export_incident(self, organization_id: str, incident_id: UUID) -> dict[str, str]:
+        """Export one consistent case and its complete retained supporting evidence.
+
+        Hash the exact UTF-8 content string, avoiding cross-language float/JSON
+        canonicalization differences. A digest is integrity evidence, not a signature.
+        """
+        snapshot = await self._store.incident_snapshot(organization_id, incident_id)
+        incident = self._incident(snapshot, incident_id)
+        required_events = set(incident.event_ids)
+        if incident.verification_event_id is not None:
+            required_events.add(incident.verification_event_id)
+        if required_events != {row.event.event_id for row in snapshot.events} or set(incident.detection_ids) != {row.detection_id for row in snapshot.detections}:
+            raise DetectionStoreError("The incident export is missing referenced evidence")
+        if any(not set(row.event_ids) <= required_events for row in snapshot.detections):
+            raise DetectionStoreError("Detection evidence is inconsistent with the incident")
+        if (
+            any(row.event.asset_id != incident.asset_id or row.event.source != incident.source or row.collector_id != incident.collector_id for row in snapshot.events)
+            or any(row.asset_id != incident.asset_id or row.source != incident.source or row.collector_id != incident.collector_id or row.correlation_key != incident.correlation_key for row in snapshot.detections)
+        ):
+            raise DetectionStoreError("Incident export evidence bindings are inconsistent")
+        content = json.dumps({
+            "schema_version": "1.0", "organization_id": organization_id, "generated_at": self._now().isoformat(),
+            "qualification": "Collector-attested observations and deterministic rules; no proof of compromise or independent production remediation.",
+            "incident": incident.model_dump(mode="json"),
+            "events": [row.model_dump(mode="json") for row in sorted(snapshot.events, key=lambda row: str(row.event.event_id))],
+            "detections": [row.model_dump(mode="json") for row in sorted(snapshot.detections, key=lambda row: str(row.detection_id))],
+        }, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        encoded = content.encode("utf-8")
+        if len(encoded) > 8 * 1024 * 1024:
+            raise DetectionLimitError("Incident export exceeds its byte budget")
+        return {"format": "art-security-incident-v1", "encoding": "utf-8", "sha256": hashlib.sha256(encoded).hexdigest(), "content": content}
 
     async def verification_candidates(self, organization_id: str, incident_id: UUID) -> list[StoredEvent]:
         """At most 20 recent, fully bound verification observations for operator review."""
@@ -464,13 +491,12 @@ class DetectionService:
             yield
 
     async def summary(self, organization_id: str) -> dict[str, object]:
-        snapshot = await self._store.snapshot(organization_id)
-        counts = Counter(incident.status.value for incident in snapshot.incidents)
+        events, detections, counts = await self._store.counts(organization_id)
         return {
             "data_source": "tenant-security-observations", "durable": self.durable,
-            "events": len(snapshot.events), "detections": len(snapshot.detections), "incidents": len(snapshot.incidents),
-            "incident_status_counts": {status.value: counts[status.value] for status in IncidentStatus},
-            "active_incidents": sum(incident.status in (IncidentStatus.OPEN, IncidentStatus.INVESTIGATING) for incident in snapshot.incidents),
+            "events": events, "detections": detections, "incidents": sum(counts.values()),
+            "incident_status_counts": {status.value: counts.get(status, 0) for status in IncidentStatus},
+            "active_incidents": sum(counts.get(status, 0) for status in (IncidentStatus.OPEN, IncidentStatus.INVESTIGATING)),
             "rules_version": RULES_VERSION, "rule_ids": list(RULE_IDS),
             "retention_capacity": {
                 "events": MAX_EVENTS_PER_ORGANIZATION, "detections": MAX_DETECTIONS_PER_ORGANIZATION,

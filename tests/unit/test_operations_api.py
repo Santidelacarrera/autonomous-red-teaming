@@ -1,6 +1,8 @@
 """Real API flow: scoped observations -> immutable detection -> investigation -> evidence-bound closure."""
 
+import json
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
@@ -150,3 +152,23 @@ async def test_cooldown_does_not_hide_evidence_contradicting_a_verification(lab,
     new = {**old, "event_id": str(uuid4()), "occurred_at": (now-timedelta(seconds=10)).isoformat()}
     await client.post("/api/v1/telemetry/events", headers=headers(), json={"events": [new]})
     assert (await client.post(f"/api/v1/incidents/{incident}/update", headers=headers("operator"), json={**update, "verification_event_id": new["event_id"]})).status_code == 200
+
+
+async def test_case_archive_is_complete_integrity_bound_and_tenant_scoped(lab):  # type: ignore[no-untyped-def]
+    client, asset, now = lab
+    event = observation(asset, now)
+    initial = await client.post("/api/v1/telemetry/events", headers=headers(), json={"events": [event]})
+    incident = initial.json()["incident_ids"][0]
+    url = f"/api/v1/incidents/{incident}/export"
+    result = await client.get(url, headers=headers("viewer"))
+    assert result.status_code == 200 and result.headers["Cache-Control"] == "no-store"
+    assert result.headers["Content-Disposition"] == f'attachment; filename="incident-{incident}.json"'
+    archive = result.json()
+    assert sha256(archive["content"].encode("utf-8")).hexdigest() == archive["sha256"]
+    payload = json.loads(archive["content"])
+    assert payload["organization_id"] == "acme" and payload["incident"]["incident_id"] == incident
+    assert payload["events"][0]["event"]["event_id"] == event["event_id"]
+    assert payload["detections"][0]["event_ids"] == [event["event_id"]]
+    assert len(payload["events"]) == len(payload["detections"]) == 1
+    assert (await client.get(url, headers=headers("collector"))).status_code == 403
+    assert (await client.get(url, headers=headers(tenant="foreign"))).status_code == 404

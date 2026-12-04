@@ -292,3 +292,35 @@ async def test_borrowed_inventory_connection_refuses_another_tenant_or_task(rls_
             assert await inventory.asset_count("acme") == 0
     finally:
         await pool.close()
+
+
+async def test_sql_pages_totals_and_case_evidence_are_scoped_without_full_snapshot(
+    lab: tuple[PostgresDetectionStore, asyncpg.Pool, UUID, UUID], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, _, asset, foreign = lab
+    cases = []
+    for _ in range(3):
+        event = _event(asset)
+        detection, incident = _derived(event)
+        async with store.lock("acme"):
+            await store.commit("acme", (event,), (detection,), (incident,))
+        cases.append(incident)
+    async with store.lock("foreign"):
+        await store.commit("foreign", (_event(foreign),), (), ())
+
+    async def forbidden(*args: object) -> None:
+        raise AssertionError("Pages must not load the entire tenant")
+
+    monkeypatch.setattr(store, "snapshot", forbidden)
+    rows, total = await store.events_page("acme", 1, 1)
+    assert len(rows) == 1 and total == 3
+    assert await store.events_page("acme", 1, 99) == ([], 3)
+    assert (await store.detections_page("acme", 2, 0))[1] == 3
+    assert len((await store.incidents_page("acme", 2, 0, IncidentStatus.OPEN))[0]) == 2
+    assert await store.incidents_page("acme", 2, 0, IncidentStatus.CLOSED) == ([], 0)
+    assert await store.counts("acme") == (3, 3, {IncidentStatus.OPEN: 3})
+    assert await store.counts("foreign") == (1, 0, {})
+    assert await store.get_incident("foreign", cases[0].incident_id) is None
+    assert await store.get_incident("acme", cases[0].incident_id) == cases[0]
+    snapshot = await store.incident_snapshot("acme", cases[0].incident_id)
+    assert len(snapshot.events) == len(snapshot.detections) == len(snapshot.incidents) == 1

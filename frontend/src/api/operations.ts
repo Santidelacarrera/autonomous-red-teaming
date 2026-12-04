@@ -20,6 +20,7 @@ export interface OperationsSummary { events: number; detections: number; inciden
 export interface IncidentChange { expected_version: number; status?: IncidentStatus; assignee?: string | null; reason: string; verification_event_id?: string; }
 export interface OperationsPageData<T> { items: T[]; total: number; limit: number; offset: number; }
 export interface IncidentEvidence { events: StoredObservation[]; detections: Detection[]; verification_candidates: StoredObservation[]; }
+export interface IncidentArchive { format: "art-security-incident-v1"; encoding: "utf-8"; sha256: string; content: string; }
 
 export class OperationsApi {
   constructor(private readonly client: ApiClient) {}
@@ -31,6 +32,7 @@ export class OperationsApi {
   }
   incident(id: string): Promise<SecurityIncident> { return this.client.request(`/api/v1/incidents/${encodeURIComponent(id)}`); }
   evidence(id: string): Promise<IncidentEvidence> { return this.client.request(`/api/v1/incidents/${encodeURIComponent(id)}/evidence`); }
+  exportIncident(id: string): Promise<IncidentArchive> { return this.client.request(`/api/v1/incidents/${encodeURIComponent(id)}/export`, {}, "json", 25_000); }
   update(id: string, change: IncidentChange): Promise<SecurityIncident> {
     return this.client.request(`/api/v1/incidents/${encodeURIComponent(id)}/update`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) });
   }

@@ -84,7 +84,7 @@ def install_operations_routes(
 
     @app.exception_handler(DetectionLimitError)
     async def capacity(request: Request, _: DetectionLimitError) -> JSONResponse:
-        return error(request, 409, "EVIDENCE_CAPACITY", "Retained security evidence reached its configured capacity; no evidence was discarded")
+        return error(request, 409, "EVIDENCE_CAPACITY", "Security evidence capacity or export budget was reached; no retained evidence was discarded")
 
     @app.exception_handler(DetectionStoreError)
     async def unavailable(request: Request, _: DetectionStoreError) -> JSONResponse:
@@ -168,6 +168,17 @@ def install_operations_routes(
         updated = await bounded(identity, lambda: configured().update_incident(identity.organization_id, incident_id, change, identity.subject))
         await committed(request, SecurityEventType.INCIDENT_CHANGED, "succeeded", identity)
         return updated.model_dump(mode="json")
+
+    @app.get("/api/v1/incidents/{incident_id}/export", tags=["operations"])
+    async def export_incident(
+        request: Request, incident_id: UUID,
+        identity: Principal = Depends(require(Permission.INCIDENT_READ)),  # noqa: B008
+    ) -> JSONResponse:
+        await throttle(request, identity.organization_id, RateLimitPolicy("evidence_export", 5))
+        result = await bounded(identity, lambda: configured().export_incident(identity.organization_id, incident_id))
+        # An export is read-only: fail before releasing data if audit append fails.
+        await record(request, SecurityEventType.SECURITY_EVIDENCE_EXPORTED, "succeeded", identity)
+        return JSONResponse(result, headers={"Content-Disposition": f'attachment; filename="incident-{incident_id}.json"', "Cache-Control": "no-store"})
 
     @app.get("/api/v1/playbooks", tags=["playbooks"])
     async def catalog(identity: Principal = Depends(require(Permission.PLAYBOOK_READ))) -> dict[str, object]:  # noqa: B008

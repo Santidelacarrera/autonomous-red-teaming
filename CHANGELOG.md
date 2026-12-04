@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format is based on
 - Incident resolution rejects stale verification when a later matching negative observation
   exists, including observations that did not emit a new detection during the cooldown.
 - Integrated upstream PR #54 without discarding its authorization and audit protections.
+- PostgreSQL security-operation pages, totals and case reads now use tenant-scoped SQL
+  instead of loading the entire tenant snapshot. Page totals and rows share one snapshot.
+- Added complete per-incident evidence archives with exact-content SHA-256, explicit source
+  qualifications, audited/rate-limited downloads and an offline context/integrity verifier.
+  The console checks integrity and case identity before download and discards late responses.
 
 ### Round 10 (2026-12-03)
 One high-severity finding (CI) and four medium ones fixed, plus low-severity fixes.

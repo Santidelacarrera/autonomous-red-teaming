@@ -12,14 +12,20 @@ import asyncio
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TypeVar
 from uuid import UUID
 
 import asyncpg
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from art_sim.adapters.postgres_store import COORDINATOR_SERVER_SETTINGS, DB_ERRORS
-from art_sim.detection.models import Detection, DetectionSnapshot, SecurityIncident, StoredEvent
+from art_sim.detection.models import (
+    Detection,
+    DetectionSnapshot,
+    IncidentStatus,
+    SecurityIncident,
+    StoredEvent,
+)
 from art_sim.detection.store import (
     MAX_DETECTIONS_PER_ORGANIZATION,
     MAX_EVENTS_PER_ORGANIZATION,
@@ -31,6 +37,7 @@ from art_sim.detection.store import (
 
 _SCOPE = "SELECT set_config('app.scope','tenant',true), set_config('app.organization_id',$1,true)"
 _TABLES = ("security_events", "security_detections", "security_incidents")
+T = TypeVar("T", bound=BaseModel)
 
 
 class PostgresDetectionStore:
@@ -114,6 +121,88 @@ class PostgresDetectionStore:
             raise DetectionStoreError("Detection state contains invalid evidence") from exc
         except DB_ERRORS as exc:
             raise DetectionStoreError("Detection state could not be read") from exc
+
+    async def _page(
+        self, organization_id: str, query: str, count_query: str, model: type[T],
+        values: tuple[object, ...], count_values: tuple[object, ...],
+    ) -> tuple[list[T], int]:
+        """The page and its total share one tenant repeatable-read snapshot."""
+        try:
+            async with self._read_connection(organization_id) as conn:
+                total = int(await conn.fetchval(count_query, *count_values))
+                rows = await conn.fetch(query, *values)
+            parsed = await asyncio.to_thread(lambda: [model.model_validate_json(row["body"]) for row in rows])
+            return parsed, total
+        except ValidationError as exc:
+            raise DetectionStoreError("Detection page contains invalid evidence") from exc
+        except DB_ERRORS as exc:
+            raise DetectionStoreError("Detection page could not be read") from exc
+
+    async def events_page(self, organization_id: str, limit: int, offset: int) -> tuple[list[StoredEvent], int]:
+        return await self._page(
+            organization_id,
+            "SELECT body::text AS body FROM security_events WHERE organization_id=$1 ORDER BY occurred_at DESC,event_id DESC LIMIT $2 OFFSET $3",
+            "SELECT count(*) FROM security_events WHERE organization_id=$1", StoredEvent,
+            (organization_id, limit, offset), (organization_id,),
+        )
+
+    async def detections_page(self, organization_id: str, limit: int, offset: int) -> tuple[list[Detection], int]:
+        return await self._page(
+            organization_id,
+            "SELECT body::text AS body FROM security_detections WHERE organization_id=$1 ORDER BY observed_at DESC,detection_id DESC LIMIT $2 OFFSET $3",
+            "SELECT count(*) FROM security_detections WHERE organization_id=$1", Detection,
+            (organization_id, limit, offset), (organization_id,),
+        )
+
+    async def incidents_page(self, organization_id: str, limit: int, offset: int, status: IncidentStatus | None) -> tuple[list[SecurityIncident], int]:
+        selected = status.value if status is not None else None
+        return await self._page(
+            organization_id,
+            "SELECT body::text AS body FROM security_incidents WHERE organization_id=$1 AND ($4::text IS NULL OR status=$4) ORDER BY updated_at DESC,incident_id DESC LIMIT $2 OFFSET $3",
+            "SELECT count(*) FROM security_incidents WHERE organization_id=$1 AND ($2::text IS NULL OR status=$2)", SecurityIncident,
+            (organization_id, limit, offset, selected), (organization_id, selected),
+        )
+
+    async def get_incident(self, organization_id: str, incident_id: UUID) -> SecurityIncident | None:
+        try:
+            async with self._read_connection(organization_id) as conn:
+                body = await conn.fetchval("SELECT body::text FROM security_incidents WHERE organization_id=$1 AND incident_id=$2", organization_id, incident_id)
+            return await asyncio.to_thread(SecurityIncident.model_validate_json, body) if body is not None else None
+        except ValidationError as exc:
+            raise DetectionStoreError("Incident contains invalid evidence") from exc
+        except DB_ERRORS as exc:
+            raise DetectionStoreError("Incident could not be read") from exc
+
+    async def counts(self, organization_id: str) -> tuple[int, int, dict[IncidentStatus, int]]:
+        try:
+            async with self._read_connection(organization_id) as conn:
+                totals = await conn.fetchrow(
+                    "SELECT (SELECT count(*) FROM security_events WHERE organization_id=$1) AS events, "
+                    "(SELECT count(*) FROM security_detections WHERE organization_id=$1) AS detections", organization_id,
+                )
+                statuses = await conn.fetch("SELECT status,count(*) AS total FROM security_incidents WHERE organization_id=$1 GROUP BY status", organization_id)
+            return int(totals["events"]), int(totals["detections"]), {IncidentStatus(row["status"]): int(row["total"]) for row in statuses}
+        except DB_ERRORS as exc:
+            raise DetectionStoreError("Detection counts could not be read") from exc
+
+    async def incident_snapshot(self, organization_id: str, incident_id: UUID) -> DetectionSnapshot:
+        """Load only this case's supporting rows under a single tenant snapshot."""
+        try:
+            async with self._read_connection(organization_id) as conn:
+                body = await conn.fetchval("SELECT body::text FROM security_incidents WHERE organization_id=$1 AND incident_id=$2", organization_id, incident_id)
+                if body is None:
+                    return DetectionSnapshot()
+                incident = SecurityIncident.model_validate_json(body)
+                event_ids = list(incident.event_ids)
+                if incident.verification_event_id is not None:
+                    event_ids.append(incident.verification_event_id)
+                events = await conn.fetch("SELECT body::text AS body FROM security_events WHERE organization_id=$1 AND event_id=ANY($2::uuid[])", organization_id, event_ids)
+                detections = await conn.fetch("SELECT body::text AS body FROM security_detections WHERE organization_id=$1 AND detection_id=ANY($2::uuid[])", organization_id, list(incident.detection_ids))
+            return await asyncio.to_thread(_snapshot, events, detections, ({"body": body},))
+        except ValidationError as exc:
+            raise DetectionStoreError("Incident evidence contains invalid state") from exc
+        except DB_ERRORS as exc:
+            raise DetectionStoreError("Incident evidence could not be read") from exc
 
     async def commit(
         self, organization_id: str, events: Sequence[StoredEvent],

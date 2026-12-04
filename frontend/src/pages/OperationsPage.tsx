@@ -4,6 +4,7 @@ import type { IncidentEvidence, IncidentStatus, OperationsApi, OperationsPageDat
 import { MetricCard, Panel } from "../components/Panel";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import { formatTimestamp } from "../utils/format";
+import { IncidentExport } from "../components/IncidentExport";
 
 function OperationsError({ error }: { error: unknown }) {
   if (error instanceof ApiClientError && error.code === "OPERATIONS_NOT_CONFIGURED") return <p className="state pending" role="status">Security operations is not configured on this deployment.</p>;
@@ -75,6 +76,7 @@ function IncidentInspector({ api, id, canManage, canRun, onChanged, onStepUp }: 
   };
   return <Panel title="Incident investigation" eyebrow="EVIDENCE · TIMELINE · CONTROLLED RESPONSE"><div className="inventory-import">{busy ? <LoadingState /> : null}{error ? <OperationsError error={error} /> : null}{error instanceof ApiClientError && error.code === "MFA_REQUIRED" && onStepUp ? <button className="secondary-button" onClick={onStepUp}>Sign in again with MFA</button> : null}{incident ? <>
     <h3>{incident.title}</h3><p>Status: {incident.status} · version {incident.version} · {incident.severity}. Last observation {formatTimestamp(incident.last_observed_at)}.</p><p>Asset <code>{incident.asset_id}</code> · source {incident.source} · collector <code>{incident.collector_id}</code>.</p>
+    <IncidentExport api={api} incidentId={incident.incident_id} />
     <details><summary>Source evidence ({evidence?.events.length ?? 0} linked observations)</summary>{evidence?.detections.map((item) => <p key={item.detection_id}><strong>{item.rule_id}</strong>: {item.evidence_basis}</p>)}{evidence?.events.map((item) => <p key={item.event.event_id}><code>{item.event.event_id}</code> {item.event.category}/{item.event.outcome} at {formatTimestamp(item.event.occurred_at)} · digest <code>{item.content_sha256}</code></p>)}</details>
     {evidence?.verification_candidates.length ? <div><strong>Eligible collector-attested verification observations</strong>{evidence.verification_candidates.map((item) => <p key={item.event.event_id}><code>{item.event.event_id}</code> {formatTimestamp(item.event.occurred_at)}</p>)}</div> : null}
     <ol aria-label="Incident timeline">{incident.timeline.map((item, index) => <li key={`${item.at}:${index}`}>{formatTimestamp(item.at)} · {item.action} · {item.actor}: {item.reason}</li>)}</ol>

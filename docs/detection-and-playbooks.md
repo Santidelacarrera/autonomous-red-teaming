@@ -3,7 +3,7 @@
 Entrega local del 2026-12-03. Reutiliza identidad, permisos, activos, inventario,
 priorización, análisis de exposición y auditoría existentes. No requiere un proveedor
 LLM ni ejecuta cambios sobre infraestructura. La consola ofrece **Security operations**
-en `#operations`, con métricas del tenant, filtros, paginación, evidencias, timeline,
+en `#/operations`, con métricas del tenant, filtros, paginación, evidencias, timeline,
 asignación, investigación y resolución gobernada.
 
 ## Empezar a usarlo
@@ -66,6 +66,7 @@ portal propio de emisión de API keys o provisión de colectores.
 | `GET /incidents` | `incident:read` | Filtro de estado, limit/offset y total real |
 | `GET /incidents/{id}` | `incident:read` | Estado, versión, timeline y playbooks |
 | `GET /incidents/{id}/evidence` | `incident:read` | Eventos, detecciones y candidatos de verificación |
+| `GET /incidents/{id}/export` | `incident:read` | Archivo JSON del caso con evidencia completa y digest SHA-256 |
 | `POST /incidents/{id}/update` | `incident:manage` | CAS, motivo obligatorio, asignación y transición válida |
 | `GET /playbooks` | `playbook:read` | Catálogo fijo y modo de ejecución |
 | `POST /incidents/{id}/playbooks` | `playbook:run` | Incidente actualizado con investigación ligada a su versión |
@@ -80,6 +81,31 @@ y opcionalmente `include_attack_paths`. No admiten código, URLs, herramientas o
 arbitrarias como entrada.
 
 ## Detección y verificación
+
+### Exportar y comprobar un caso
+
+Desde la investigación, **Export verified evidence** descarga el incidente y toda su
+evidencia soporte retenida; no reutiliza el informe global truncado a 200 incidentes.
+También está disponible por `GET /api/v1/incidents/{id}/export`, con autorización de
+lectura, cinco solicitudes/minuto por tenant, registro auditado y `Cache-Control: no-store`.
+Si faltan referencias o sus vínculos no concuerdan, la descarga se rechaza.
+
+El sobre `art-security-incident-v1` tiene `encoding: "utf-8"`, `content` (la cadena JSON
+exacta) y su `sha256`. El hash cubre los bytes UTF-8 de esa cadena, sin reconstruirla
+desde un objeto JSON; así no depende de cómo otro lenguaje serialice números decimales.
+Incluye fecha, tenant, versión del incidente, eventos, detecciones y las limitaciones de
+interpretación. El contenido tiene un presupuesto máximo de 8 MiB. La consola verifica
+el hash y el ID esperado antes de descargar. Desde un checkout del repositorio:
+
+```powershell
+python scripts/verify_incident_archive.py incident-UUID.json --organization acme --incident UUID
+```
+
+Una verificación correcta comprueba integridad de bytes y contexto esperado. El hash no
+es una firma digital, no autentica al emisor y no acredita que el colector dijo la verdad.
+Conservar el archivo mediante los controles de acceso y retención de la organización.
+
+### Reglas y resolución
 
 Tres reglas deterministas conservan evidencia y versión:
 
@@ -103,6 +129,9 @@ La verificación debe ser una observación exitosa almacenada, posterior al últ
 detector, no futura, del mismo activo, fuente y colector, y con control, hallazgo o sujeto
 de autenticación concordantes. Los candidatos mostrados son como máximo veinte observaciones
 recientes sometidas a esas comprobaciones. Un operador autorizado toma la decisión final.
+También se rechaza una verificación contradicha por una observación negativa posterior,
+aunque el cooldown haya suprimido una detección nueva. Con fechas iguales no se presume
+que la verificación ocurrió después de la observación negativa.
 
 ## Playbooks integrados
 
@@ -165,7 +194,9 @@ aislamiento de red y protección de secretos.
   reemplaza el audit log durable.
 
 Es un flujo acotado apto para evaluar un piloto. Las lecturas materializan snapshots
-acotadas; faltan benchmarks de EPS/latencia y almacenamiento/retención particionados para
+acotadas durante correlación y revisión de candidatos; listados, contadores, detalle y
+evidencia/exportación de un caso usan lecturas específicas, con paginación SQL en producción.
+Faltan benchmarks de EPS/latencia y almacenamiento/retención particionados para
 volúmenes SIEM. No existe aún purga/exportación operada de estas tres tablas: la política
 de retención histórica del producto no las elimina. Dimensionar y acordar su lifecycle
 antes de una ingesta sostenida; no borrar evidencia para ocultar límites de capacidad.

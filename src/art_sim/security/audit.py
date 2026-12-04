@@ -53,6 +53,7 @@ class SecurityEventType(StrEnum):
     TELEMETRY_INGESTED = "telemetry.ingested"
     INCIDENT_CHANGED = "incident.changed"
     PLAYBOOK_COMPLETED = "playbook.completed"
+    SECURITY_EVIDENCE_EXPORTED = "security.evidence_exported"
     MESH_SCANNED = "mesh.scanned"
     MESH_APPROVED = "mesh.approved"
     MESH_REJECTED = "mesh.rejected"
