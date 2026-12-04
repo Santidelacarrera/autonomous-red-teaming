@@ -1,5 +1,10 @@
 # Tracker de implementación
 
+Actualización 2026-12-04: [veinte ciclos del MVP](docs/mvp-20-cycle-review.md), con
+guía de inicio, observaciones explícitas, colector reanudable, preflight y mantenimiento
+de evidencia bajo rol separado. El registro nuevo identifica su propia validación;
+las cifras del ciclo enterprise que siguen se conservan como evidencia histórica.
+
 Ciclo: **master prompt enterprise**, iniciado 2026-12-03. Entrega acotada: **IMPLEMENTED**,
 con validación **TESTED** y verificaciones locales nombradas. El producto completo sigue
 **IN PROGRESS**. Se preserva el trabajo local anterior; los resultados y límites están

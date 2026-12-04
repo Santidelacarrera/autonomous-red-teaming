@@ -1,16 +1,26 @@
 # Autonomous Red Teaming & Attack Graph Simulator
 
-**Estado integrado (2026-12-03):** [matriz de capacidades y brechas](PROJECT_STATUS.md),
+**Estado integrado (2026-12-04):** [veinte ciclos del MVP](docs/mvp-20-cycle-review.md),
+[matriz de capacidades y brechas](PROJECT_STATUS.md),
 [arquitectura](ARCHITECTURE.md) y [tracker de entrega](IMPLEMENTATION_TRACKER.md).
 La consola incorpora [operaciones de seguridad](docs/detection-and-playbooks.md): observaciones
 autenticadas, tres reglas explicables, incidentes, playbooks sobre el inventario compartido
-y resolución con evidencia posterior. Producción usa PostgreSQL y la migración 0010;
+y resolución con evidencia posterior. Producción usa PostgreSQL y la migración 0011;
 desarrollo declara su persistencia en memoria. [Validación de este ciclo](docs/enterprise-cycle-2026-12-03.md).
 
 Actualización: [tres ciclos de revisión y entrega](docs/three-pass-review.md), incluyendo
 consultas paginadas y exportación de evidencias con SHA-256 comprobado en consola y
 mediante `scripts/verify_incident_archive.py`. La aceptación remota está vinculada a los
 checks del commit final en la PR.
+
+El flujo de inicio incorpora guía de inventario, formulario de observaciones con revisión
+antes del envío y selección de evidencia retenida. El [colector de exports](docs/mvp-collector-cycles.md)
+valida sin red por defecto y permite reanudar envíos con IDs estables. El
+[preflight operativo](docs/mvp-operations-cycles.md) comprueba configuración sin revelar
+secretos. El [archivo de seguridad](docs/security-retention.md) separa la conservación y
+recuperación de evidencias del rol ordinario de la API. Para actualizar instalaciones,
+ejecutar migraciones y volver a provisionar el rol con `deploy/postgres/app-role.sql`;
+el rol de mantenimiento es opcional, separado y nunca debe usarse en la API.
 
 **Current commercial assessment (2026-12-03):** see [professional and commercial readiness](docs/commercial-readiness.md)
 and [current validation evidence](docs/launch-validation.md). The console now supports inventory import with an advisory

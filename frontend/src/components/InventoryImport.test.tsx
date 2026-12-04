@@ -68,4 +68,21 @@ describe("Inventory import", () => {
     await waitFor(() => expect(importInventory).toHaveBeenCalledTimes(2));
     expect(importInventory.mock.calls.map(([body]) => body)).toEqual([normalized, normalized]);
   });
+
+  it("ignores a late validation after credentials change without leaving the replacement API busy", async () => {
+    let finish!: (value: typeof preview) => void;
+    const first = { validateInventory: vi.fn().mockReturnValue(new Promise((resolve) => { finish = resolve; })), importInventory: vi.fn() };
+    const second = { validateInventory: vi.fn().mockResolvedValue(preview), importInventory: vi.fn() };
+    const onImported = vi.fn();
+    const { rerender } = render(<InventoryImport api={first as unknown as SimulationApi} onImported={onImported} />);
+    fireEvent.click(screen.getByRole("button", { name: "Use fictional example" }));
+    fireEvent.click(screen.getByRole("button", { name: "Validate and preview" }));
+    rerender(<InventoryImport api={second as unknown as SimulationApi} onImported={onImported} />);
+    finish(preview);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Validate and preview" })).toBeEnabled());
+    expect(screen.queryByRole("region", { name: "Import preview" })).not.toBeInTheDocument(); expect(onImported).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Validate and preview" }));
+    expect(await screen.findByRole("region", { name: "Import preview" })).toBeInTheDocument();
+    expect(second.validateInventory).toHaveBeenCalledOnce();
+  });
 });

@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### MVP operational workflow (2026-12-04)
+
+- Guided first use, structured observation preparation and explicit submission, retained
+  evidence selection and session-bound async state in the console.
+- Export collector with validate-only default, verified collector identity, HTTPS,
+  bounded retries and atomic checkpoints that preserve event IDs after lost acknowledgements.
+- Conservative tenant evidence archives, separate operator maintenance role, immutable
+  replay bindings, append-only receipts and bounded live storage (migration 0011).
+- Offline configuration preflight, compatible Kubernetes projected-secret rotation,
+  isolated recovery drill cleanup and dynamic schema/RLS verification.
+- Twenty scoped review cycles and deployment limitations recorded in
+  `docs/mvp-20-cycle-review.md`; no claims of production acceptance or profitability.
+
 ### Three-pass operational hardening
 
 - Security intake, incident updates and playbooks now apply the shared audit availability

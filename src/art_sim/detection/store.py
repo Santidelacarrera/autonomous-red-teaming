@@ -15,6 +15,7 @@ from art_sim.detection.models import (
     Detection,
     DetectionSnapshot,
     IncidentStatus,
+    ReplayRecord,
     SecurityIncident,
     StoredEvent,
 )
@@ -22,11 +23,17 @@ from art_sim.detection.models import (
 MAX_EVENTS_PER_ORGANIZATION = 20_000
 MAX_DETECTIONS_PER_ORGANIZATION = 5_000
 MAX_INCIDENTS_PER_ORGANIZATION = 5_000
+MAX_RETAINED_BYTES = 32 * 1024 * 1024
+MAX_REPLAY_RECORDS = 500_000
 T = TypeVar("T", bound=BaseModel)
 
 
 async def _copies(rows: Sequence[T]) -> list[T]:
     return await asyncio.to_thread(lambda: [type(row).model_validate_json(row.model_dump_json()) for row in rows])
+
+
+def retained_bytes(events: Sequence[StoredEvent], detections: Sequence[Detection], incidents: Sequence[SecurityIncident]) -> int:
+    return sum(len(row.model_dump_json().encode("utf-8")) for rows in (events, detections, incidents) for row in rows)
 
 
 class DetectionStoreError(Exception):
@@ -62,6 +69,10 @@ class DetectionStore(Protocol):
 
     async def counts(self, organization_id: str) -> tuple[int, int, dict[IncidentStatus, int]]: ...
 
+    async def replay_records(self, organization_id: str, event_ids: tuple[UUID, ...]) -> dict[UUID, ReplayRecord]: ...
+
+    async def retention_usage(self, organization_id: str) -> dict[str, int]: ...
+
     async def commit(
         self, organization_id: str, events: Sequence[StoredEvent],
         detections: Sequence[Detection], incidents: Sequence[SecurityIncident],
@@ -83,6 +94,7 @@ class InMemoryDetectionStore:
         self._events: dict[str, dict[UUID, StoredEvent]] = defaultdict(dict)
         self._detections: dict[str, dict[UUID, Detection]] = defaultdict(dict)
         self._incidents: dict[str, dict[UUID, SecurityIncident]] = defaultdict(dict)
+        self._replays: dict[str, dict[UUID, ReplayRecord]] = defaultdict(dict)
 
     @asynccontextmanager
     async def lock(self, organization_id: str) -> AsyncIterator[None]:
@@ -130,6 +142,17 @@ class InMemoryDetectionStore:
         counts = Counter(row.status for row in self._incidents.get(organization_id, {}).values())
         return len(self._events.get(organization_id, {})), len(self._detections.get(organization_id, {})), dict(counts)
 
+    async def replay_records(self, organization_id: str, event_ids: tuple[UUID, ...]) -> dict[UUID, ReplayRecord]:
+        if len(event_ids) > 100:
+            raise ValueError("Replay lookups are bounded to one event batch")
+        records = self._replays.get(organization_id, {})
+        return {identifier: records[identifier] for identifier in event_ids if identifier in records}
+
+    async def retention_usage(self, organization_id: str) -> dict[str, int]:
+        captured = (tuple(self._events.get(organization_id, {}).values()), tuple(self._detections.get(organization_id, {}).values()), tuple(self._incidents.get(organization_id, {}).values()))
+        replay_ids = len(self._replays.get(organization_id, {}))
+        return {"retained_bytes": await asyncio.to_thread(retained_bytes, *captured), "replay_ids": replay_ids}
+
     async def commit(
         self, organization_id: str, events: Sequence[StoredEvent],
         detections: Sequence[Detection], incidents: Sequence[SecurityIncident],
@@ -138,6 +161,8 @@ class InMemoryDetectionStore:
         staged_detections = dict(self._detections.get(organization_id, {}))
         staged_incidents = dict(self._incidents.get(organization_id, {}))
         for event in events:
+            if event.event.event_id in self._replays.get(organization_id, {}):
+                raise DetectionConflictError("Archived event IDs require the governed restore operation")
             prior = staged_events.get(event.event.event_id)
             if prior is not None and (
                 prior.content_sha256 != event.content_sha256 or prior.collector_id != event.collector_id
@@ -162,6 +187,9 @@ class InMemoryDetectionStore:
             or len(staged_incidents) > MAX_INCIDENTS_PER_ORGANIZATION
         ):
             raise DetectionLimitError("Detection retention capacity reached")
+        size = await asyncio.to_thread(retained_bytes, tuple(staged_events.values()), tuple(staged_detections.values()), tuple(staged_incidents.values()))
+        if size > MAX_RETAINED_BYTES:
+            raise DetectionLimitError("Security evidence byte capacity reached")
         self._events[organization_id] = staged_events
         self._detections[organization_id] = staged_detections
         self._incidents[organization_id] = staged_incidents

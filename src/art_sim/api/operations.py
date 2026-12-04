@@ -115,6 +115,14 @@ def install_operations_routes(
         await committed(request, SecurityEventType.TELEMETRY_INGESTED, "succeeded", identity)
         return result.model_dump(mode="json")
 
+    @app.get("/api/v1/telemetry/identity", tags=["operations"])
+    async def collector_identity(
+        identity: Principal = Depends(require(Permission.TELEMETRY_INGEST)),  # noqa: B008
+    ) -> dict[str, str]:
+        """Expose only the verified caller's own intake identity for resumable collectors."""
+        return {"organization_id": identity.organization_id,
+                "collector_id": sha256(f"{identity.issuer}\x00{identity.subject}".encode()).hexdigest()}
+
     @app.get("/api/v1/telemetry/events", tags=["operations"])
     async def events(
         limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0, le=1_000_000),

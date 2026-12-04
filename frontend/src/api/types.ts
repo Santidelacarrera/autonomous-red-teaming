@@ -10,6 +10,7 @@ export interface AuthenticationContext {
 export interface Identity {
   subject: string;
   issuer: string;
+  organization_id?: string;
   roles: ApiRole[];
   permissions: string[];
   authentication: AuthenticationContext;

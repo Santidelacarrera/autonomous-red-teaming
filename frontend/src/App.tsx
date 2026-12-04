@@ -35,8 +35,10 @@ export default function App() {
 
 function ProtectedApplication() {
   const auth = useAuth();
+  const [credential, setCredential] = useState({ token: auth.token, generation: 0 });
+  if (credential.token !== auth.token) setCredential({ token: auth.token, generation: credential.generation + 1 });
   if (!auth.authenticated || !auth.identity) return <LoginPage />;
-  return <CommandCenter />;
+  return <CommandCenter key={JSON.stringify([credential.generation, auth.identity.issuer, auth.identity.organization_id, auth.identity.subject])} />;
 }
 
 function CommandCenter() {

@@ -24,11 +24,12 @@ export function InventoryImport({ api, onImported }: { readonly api: SimulationA
   const [text, setText] = useState("");
   const [preview, setPreview] = useState<InventoryImportPreview | null>(null);
   const [receipt, setReceipt] = useState<InventoryImportReceipt | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [pendingApi, setPendingApi] = useState<SimulationApi | null>(null);
+  const busy = pendingApi === api;
   const [localError, setLocalError] = useState<string | null>(null);
   const [apiError, setApiError] = useState<unknown>(null);
   const generation = useRef(0);
-  useEffect(() => () => { generation.current++; }, []);
+  useEffect(() => () => { generation.current++; }, [api]);
 
   const edit = (next: string) => {
     generation.current++;
@@ -39,13 +40,13 @@ export function InventoryImport({ api, onImported }: { readonly api: SimulationA
     edit("");
     if (file.size > MAX_BYTES) { setLocalError("The file exceeds 64 KiB. Split large inventories into smaller imports."); return; }
     const mine = generation.current;
-    setBusy(true);
+    setPendingApi(api);
     const reader = new FileReader();
     reader.onload = () => {
-      if (generation.current === mine) { setText(String(reader.result ?? "").replace(/^\uFEFF/, "")); setBusy(false); }
+      if (generation.current === mine) { setText(String(reader.result ?? "").replace(/^\uFEFF/, "")); setPendingApi(null); }
     };
     reader.onerror = () => {
-      if (generation.current === mine) { setLocalError("The file could not be read."); setBusy(false); }
+      if (generation.current === mine) { setLocalError("The file could not be read."); setPendingApi(null); }
     };
     reader.readAsText(file, "utf-8");
   };
@@ -61,7 +62,7 @@ export function InventoryImport({ api, onImported }: { readonly api: SimulationA
       }
     } catch { setLocalError("Enter a JSON object containing assets, relationships or findings."); return; }
     const mine = ++generation.current;
-    setBusy(true);
+    setPendingApi(api);
     try {
       const result = await api.validateInventory(bundle);
       if (generation.current !== mine) return;
@@ -71,18 +72,18 @@ export function InventoryImport({ api, onImported }: { readonly api: SimulationA
       setPreview(result);
       setText(JSON.stringify(result.normalized_bundle, null, 2));
     } catch (reason: unknown) { if (generation.current === mine) setApiError(reason); }
-    finally { if (generation.current === mine) setBusy(false); }
+    finally { if (generation.current === mine) setPendingApi(null); }
   };
   const commit = async () => {
     if (!preview || busy) return;
     const mine = ++generation.current;
-    setBusy(true); setApiError(null);
+    setPendingApi(api); setApiError(null);
     try {
       const result = await api.importInventory(preview.normalized_bundle);
       if (generation.current !== mine) return;
       setReceipt(result); setPreview(null); onImported();
     } catch (reason: unknown) { if (generation.current === mine) setApiError(reason); }
-    finally { if (generation.current === mine) setBusy(false); }
+    finally { if (generation.current === mine) setPendingApi(null); }
   };
   return <Panel title="Import your inventory" eyebrow="PREVIEW BEFORE SAVING · YOUR ORGANIZATION ONLY">
     <div className="inventory-import">
@@ -103,7 +104,7 @@ export function InventoryImport({ api, onImported }: { readonly api: SimulationA
         <p>{preview.note}</p>
         <button className="primary-button" disabled={busy} onClick={() => void commit()}>Confirm inventory import</button>
       </div> : null}
-      {receipt ? <p className="state" role="status">Import saved. {receipt.assets_added} assets, {receipt.relationships_added} relationships and {receipt.findings_added} findings added. Your inventory now has {receipt.assets_total} assets. Receipt: {receipt.receipt_id}.</p> : null}
+      {receipt ? <div><p className="state" role="status">Import saved. {receipt.assets_added} assets, {receipt.relationships_added} relationships and {receipt.findings_added} findings added. Your inventory now has {receipt.assets_total} assets. Receipt: {receipt.receipt_id}.</p><p><a href="#/operations">Continue to security operations</a> to submit source observations for those same assets and investigate their evidence.</p></div> : null}
     </div>
   </Panel>;
 }

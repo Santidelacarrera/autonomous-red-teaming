@@ -7,6 +7,8 @@ import { OperationsOverview, OperationsPage } from "./OperationsPage";
 const id = "00000000-0000-4000-8000-000000000001";
 const summary: OperationsSummary = { events: 7, detections: 1, incidents: 1, active_incidents: 1, durable: true, evidence_basis: "Collector-attested observations, not confirmed compromise.", incident_status_counts: { open: 1, investigating: 0, resolved: 0, closed: 0 }, inventory: { assets: 3, findings: 1, relationships: 2 } };
 const incident: SecurityIncident = { incident_id: id, asset_id: id, source: "edr-export", collector_id: "collector-opaque", severity: "high", title: "Insecure configuration observed", status: "open", assignee: null, version: 3, last_observed_at: "2026-12-03T12:00:00Z", detection_ids: [id], event_ids: [id], verification_event_id: null, timeline: [{ action: "rule_matched", actor: "collector-opaque", at: "2026-12-03T12:00:00Z", reason: "Source observed insecure public access.", evidence_event_id: id }], playbook_runs: [] };
+const verificationId = "00000000-0000-4000-8000-000000000002";
+const proof = { event: { event_id: verificationId, asset_id: id, source: "edr-export", occurred_at: "2026-12-03T13:00:00Z", category: "verification", outcome: "success", severity: "high", subject: null, control: "public_access", configuration_state: null, vulnerability_id: null, evidence_refs: ["audit://verification/42"] }, collector_id: "collector-opaque", received_at: "2026-12-03T13:01:00Z", content_sha256: "a".repeat(64) };
 function setup(overrides: Record<string, unknown> = {}) {
   const methods = {
     summary: vi.fn().mockResolvedValue(summary), incidents: vi.fn().mockResolvedValue({ items: [incident], limit: 25, offset: 0, total: 1 }),
@@ -28,6 +30,27 @@ describe("Security operations", () => {
     expect(screen.getByText(summary.evidence_basis)).toBeInTheDocument();
   });
 
+  it.each(["bytes", "replay IDs"])("warns at 80 percent of the %s limit using reported usage and operator guidance", async (limit) => {
+    const storage = { retained_bytes: (limit === "bytes" ? 16 : 2) * 1_048_576, retained_byte_limit: 20 * 1_048_576, replay_ids: limit === "replay IDs" ? 400_000 : 7, replay_id_limit: 500_000 };
+    const { api } = setup({ summary: vi.fn().mockResolvedValue({ ...summary, storage }) });
+    render(<OperationsOverview api={api} />);
+    const usage = await screen.findByRole("region", { name: "Security evidence storage" });
+    expect(usage).toHaveTextContent(`${limit === "bytes" ? "16.00" : "2.00"} / 20.00 MiB`);
+    expect(usage).toHaveTextContent(`${storage.replay_ids.toLocaleString("en-US")} / 500,000`);
+    expect(screen.getByRole("status")).toHaveTextContent("at or above 80%");
+    expect(usage).toHaveTextContent("separate operator maintenance task");
+    expect(screen.queryByRole("button", { name: /archive|delete|prune/i })).not.toBeInTheDocument();
+  });
+
+  it("keeps older summaries usable without inventing zero storage usage", async () => {
+    const { api } = setup(); render(<OperationsOverview api={api} />);
+    expect(await screen.findByText("Observed events")).toBeInTheDocument();
+    expect(screen.getByText("Security evidence storage usage is unavailable from this deployment.")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Security evidence storage" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/0\.00.*MiB/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
   it("lets a viewer inspect attributable evidence without mutation controls", async () => {
     const { api } = setup(); render(<OperationsPage api={api} canIngest={false} canManage={false} canRun={false} />);
     fireEvent.click(await screen.findByRole("button", { name: incident.title }));
@@ -47,6 +70,7 @@ describe("Security operations", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save incident update" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("EVIDENCE_CONFLICT");
     await waitFor(() => expect(methods.incident).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(methods.evidence).toHaveBeenCalledTimes(2));
     expect(methods.update).toHaveBeenCalledOnce();
     expect(methods.update).toHaveBeenCalledWith(id, expect.objectContaining({ expected_version: 3, status: "investigating" }));
   });
@@ -65,6 +89,7 @@ describe("Security operations", () => {
   it("validates ingestion locally and never submits source text automatically", async () => {
     const { api, methods } = setup(); render(<OperationsPage api={api} canIngest canManage canRun />);
     await screen.findByRole("button", { name: incident.title });
+    fireEvent.click(screen.getByRole("button", { name: "Advanced JSON batch" }));
     fireEvent.change(screen.getByLabelText("Telemetry event batch"), { target: { value: "[1,2]" } });
     fireEvent.click(screen.getByRole("button", { name: "Ingest observations" }));
     expect(await screen.findByText(/Enter a JSON event-batch/)).toBeInTheDocument();
@@ -99,5 +124,54 @@ describe("Security operations", () => {
     render(<OperationsPage api={api} canIngest={false} canManage={false} canRun={false} />);
     expect(await screen.findByText(/Security operations is not configured/)).toBeInTheDocument();
     expect(screen.queryByText("Observed events")).not.toBeInTheDocument();
+  });
+
+  it("guides an empty viewer through first use without offering administrative intake", async () => {
+    const { api } = setup({ summary: vi.fn().mockResolvedValue({ ...summary, events: 0, inventory: { assets: 0, findings: 0, relationships: 0 } }), incidents: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 25, offset: 0 }) });
+    render(<OperationsPage api={api} canIngest={false} canManage={false} canRun={false} />);
+    expect(await screen.findByRole("list", { name: "First investigation steps" })).toHaveTextContent("Ask an administrator or an authorized collector");
+    expect(screen.getByRole("link", { name: "Open inventory and priorities" })).toHaveAttribute("href", "#/priorities");
+    expect(screen.getByText(/No observations is a data gap/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Prepare observation preview" })).not.toBeInTheDocument();
+  });
+
+  it("lets an operator review linked references and choose verification without submitting a resolution automatically", async () => {
+    const { api, methods } = setup({ evidence: vi.fn().mockResolvedValue({ events: [proof], detections: [], verification_candidates: [proof] }), update: vi.fn().mockResolvedValue({ ...incident, status: "resolved", version: 4 }) });
+    render(<OperationsPage api={api} canIngest={false} canManage canRun />);
+    fireEvent.click(await screen.findByRole("button", { name: incident.title }));
+    const selector = await screen.findByLabelText("Retained verification observation");
+    expect(screen.getByRole("list", { name: `Evidence references for ${verificationId}`, hidden: true })).toHaveTextContent("audit://verification/42");
+    fireEvent.change(selector, { target: { value: verificationId } });
+    expect(methods.update).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Next incident status"), { target: { value: "resolved" } });
+    fireEvent.change(screen.getByLabelText("Incident update reason"), { target: { value: "The same source reported successful later verification." } });
+    expect(screen.getByLabelText("Verification event UUID")).toHaveValue(verificationId);
+    fireEvent.click(screen.getByRole("button", { name: "Save incident update" }));
+    await waitFor(() => expect(methods.update).toHaveBeenCalledExactlyOnceWith(id, expect.objectContaining({ verification_event_id: verificationId, expected_version: 3, status: "resolved" })));
+    await waitFor(() => expect(methods.evidence).toHaveBeenCalledTimes(2));
+  });
+
+  it("retains a successful update but blocks further actions if the latest evidence refresh fails", async () => {
+    const evidence = vi.fn().mockResolvedValueOnce({ events: [], detections: [], verification_candidates: [] }).mockRejectedValueOnce(new Error("Evidence unavailable"));
+    const { api, methods } = setup({ evidence }); render(<OperationsPage api={api} canIngest={false} canManage canRun />);
+    fireEvent.click(await screen.findByRole("button", { name: incident.title }));
+    fireEvent.change(await screen.findByLabelText("Incident update reason"), { target: { value: "Assigned for review by the response team." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save incident update" }));
+    expect(await screen.findByText(/The incident update was recorded/)).toBeInTheDocument();
+    expect(screen.getByText(/Status: investigating/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save incident update" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Run evidence triage" })).toBeDisabled();
+    expect(methods.update).toHaveBeenCalledOnce();
+  });
+
+  it("blocks stale decisions when both the update conflicts and current evidence cannot be reloaded", async () => {
+    const { api, methods } = setup({ update: vi.fn().mockRejectedValue(new ApiClientError("Reload incident", 409, "EVIDENCE_CONFLICT", "r")), incident: vi.fn().mockResolvedValueOnce(incident).mockRejectedValueOnce(new Error("Current incident unavailable")) });
+    render(<OperationsPage api={api} canIngest={false} canManage canRun />);
+    fireEvent.click(await screen.findByRole("button", { name: incident.title }));
+    fireEvent.change(await screen.findByLabelText("Incident update reason"), { target: { value: "Assigned for review by the response team." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save incident update" }));
+    expect(await screen.findByText(/The incident changed elsewhere/)).toBeInTheDocument();
+    expect(screen.queryByText(/The incident update was recorded/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run evidence triage" })).toBeDisabled(); expect(methods.update).toHaveBeenCalledOnce();
   });
 });

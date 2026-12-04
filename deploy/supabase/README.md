@@ -8,6 +8,12 @@ end to end (`deploy/dev-idp/rehearse.sh` in external-database mode).
 
 ## What is provisioned
 
+The table below records the **2026-11-29 deployment**, through migration 0007. It does
+not describe the current repository head. Updating to migration 0011 requires an
+owner-run migration followed by rerunning `provision.sql`; ordinary application roles
+must have read-only access to replay tombstones/retention receipts and no DELETE on
+security evidence. No update to that external deployment was performed in the MVP cycle.
+
 | Piece | How |
 |---|---|
 | Schema 0001..0007 | `alembic upgrade head --sql` rendered and applied as the owner (`alembic_version` = `0007`) |
