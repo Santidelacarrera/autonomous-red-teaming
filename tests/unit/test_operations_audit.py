@@ -29,6 +29,7 @@ EVENTS = {
 class Audit(InMemorySecurityAuditSink):
     down = False
     failing: SecurityEventType | None = None
+    unexpected = False
 
     async def health_check(self) -> None:
         if self.down:
@@ -36,12 +37,14 @@ class Audit(InMemorySecurityAuditSink):
 
     async def append(self, event: SecurityAuditEvent) -> None:
         if event.event_type is self.failing:
+            if self.unexpected:
+                raise RuntimeError("Unexpected completion audit error")
             raise DependencyUnavailableError("Audit append failed")
         await super().append(event)
 
 
 @pytest.mark.parametrize("action", EVENTS)
-@pytest.mark.parametrize("outage", ["before", "after"])
+@pytest.mark.parametrize("outage", ["before", "after", "unexpected-after"])
 async def test_audit_failure_never_creates_an_ambiguous_mutation(tmp_path: Path, action: str, outage: str) -> None:
     inventory = InMemoryInventoryStore()
     asset = Asset(name="audit-lab", asset_type=AssetType.COMPUTE, environment=Environment.SHADOW, provider="example")
@@ -67,11 +70,13 @@ async def test_audit_failure_never_creates_an_ambiguous_mutation(tmp_path: Path,
         else:
             path, body = f"/api/v1/incidents/{incident}/playbooks", {"expected_version": 1, "playbook_id": "incident-triage"}
         audit.down = outage == "before"
-        audit.failing = EVENTS[action] if outage == "after" else None
+        completed = outage != "before"
+        audit.failing = EVENTS[action] if completed else None
+        audit.unexpected = outage == "unexpected-after"
         response = await client.post(path, json=body)
         assert response.status_code == (503 if outage == "before" else 202 if action == "ingest" else 200)
         state = await detection.summary("acme")
         case = await detection.get_incident("acme", UUID(incident))
-        assert state["events"] == (2 if action == "ingest" and outage == "after" else 1)
-        assert case.version == (2 if action != "ingest" and outage == "after" else 1)
-        assert metrics.snapshot().get("audit_append_failed_total", 0) == int(outage == "after")
+        assert state["events"] == (2 if action == "ingest" and completed else 1)
+        assert case.version == (2 if action != "ingest" and completed else 1)
+        assert metrics.snapshot().get("audit_append_failed_total", 0) == int(completed)

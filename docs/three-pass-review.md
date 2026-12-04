@@ -40,13 +40,45 @@ Estado: IMPLEMENTED; validación local y CI en curso.
 - `scripts/verify_incident_archive.py` permite verificar el digest y el contexto esperado
   fuera del navegador. La comprobación de integridad no es firma ni autenticación del origen.
 
-Pruebas locales: 25 casos de motor/API/lectura/auditoría aprobados antes de añadir el
-verificador CLI; 178 frontend aprobados, incluyendo descarga válida, manipulación, caso
-ajeno y respuesta tardía. La prueba PostgreSQL nueva debe pasar en el CI con servicio real;
+Pruebas locales: 30 casos de motor/API/lectura/auditoría/verificador CLI aprobados;
+178 frontend aprobados, incluyendo descarga válida, manipulación, caso ajeno y respuesta
+tardía. La prueba PostgreSQL nueva debe pasar en el CI con servicio real;
 el daemon Docker local no está disponible y no se cuenta un skip como verificación real.
 
 ## Ciclo 3 — Revisión de entrega y CI
 
-Estado: NOT STARTED. Se revisarán errores, permisos, regresiones, documentación y controles
-de publicación del resultado integrado. No se sustituyen checks fallidos por excepciones
-para permitir una fusión ni se usa el resultado de un commit anterior para aprobar el final.
+Estado: IMPLEMENTED / TESTED local; aceptación remota en la PR enlazada abajo.
+
+- La revisión final detectó que Scorecard declaraba permisos propios sin `contents: read`.
+  El job perdía el permiso del workflow y fallaba durante checkout del repositorio privado
+  con 404. Se concede únicamente esa lectura necesaria y se prueba también en pull requests.
+  Publicación externa de Scorecard sigue reservada a ejecuciones apropiadas de repos públicos.
+- CI y CodeQL cancelan ejecuciones obsoletas de la misma referencia, conservando la
+  ejecución del commit vigente; no se cancelan checks del commit final para aprobarlo.
+- Un error inesperado del callback de auditoría posterior a un commit tampoco transforma
+  un resultado persistido en un falso fracaso. Solo esa frontera captura errores generales,
+  con métrica y diagnóstico; los errores anteriores a la escritura continúan rechazándola.
+- Se corrigió la compilación del test WebCrypto sin añadir dependencias runtime.
+  El verificador se prueba con SHA-256 real del entorno Node, sin sustituir el algoritmo.
+- Regresión local completa de unitarios: **718 passed**. Consola: **178 passed**,
+  build/typecheck/lint correctos. Ruff, mypy strict (339 archivos) y Bandit correctos.
+  `npm audit` no informa vulnerabilidades y `pip-audit -r requirements.lock` no encuentra
+  vulnerabilidades conocidas en el lock al ejecutar esta revisión.
+
+La prueba local no reemplaza PostgreSQL/Redis/OIDC ni los escaneos de imagen en CI.
+El gate exige que terminen correctamente los checks aplicables del SHA final, incluidos
+validación, Python 3.13, secretos, imágenes, CodeQL y Scorecard. No se sustituyen checks
+fallidos por excepciones para permitir una fusión ni se usa un commit anterior para aprobarla.
+
+## Entrega y evidencia remota
+
+PR: [#55 — operaciones de seguridad y preparación operativa](https://github.com/Santidelacarrera/autonomous-red-teaming/pull/55).
+Los resultados canónicos de CI están en sus checks, ligados al commit evaluado. Su
+descripción registra la validación final y el SHA que se autoriza a fusionar.
+Los logs locales `var/three-pass-*` están ignorados por Git y no se anuncian como CI hospedado.
+
+Permanecen abiertas las capacidades generales del roadmap: retención y archivo de la
+evidencia por tenant, conectores operados, benchmarks de volumen y aceptación del despliegue.
+Los avisos de imagen sin corrección en las ramas utilizadas no se ocultan ni convierten
+en una garantía de seguridad absoluta; la política Grype no añade excepciones por advisory.
+Rentabilidad y certificación siguen requiriendo evidencia externa.

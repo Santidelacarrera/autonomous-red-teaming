@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 # A named bash shell runs with -eo pipefail, so a failing command piped into `tee` fails its step.
 defaults:
   run:

@@ -4,6 +4,10 @@ Fecha de corte: **2026-12-03**, America/Santiago. Documento rector de estado; lo
 históricos conservan sus fechas. Arquitectura: [ARCHITECTURE.md](ARCHITECTURE.md).
 Ejecución y aceptación: [IMPLEMENTATION_TRACKER.md](IMPLEMENTATION_TRACKER.md).
 
+Actualización: [revisión en tres ciclos](docs/three-pass-review.md), con protección ante
+auditoría fallida/verificación obsoleta, lecturas SQL paginadas, exportación de casos con
+integridad comprobable y gate de entrega en [PR #55](https://github.com/Santidelacarrera/autonomous-red-teaming/pull/55).
+
 ## Dictamen y método
 
 Existe una plataforma defensiva BAS/CTEM con API FastAPI, consola React, inventario multi-tenant,
@@ -125,8 +129,9 @@ o liderazgo cuantificado a proveedores cuya evidencia financiera no se ha verifi
 ## Próximo trabajo y evidencia requerida
 
 El flujo integrado tiene pruebas propias y de regresión con alcance registrado en el informe.
-Antes de una ingesta sostenida faltan lifecycle de retención/exportación de las nuevas tablas,
-benchmarks y consultas paginadas sin materializar snapshots completas. También quedan controles
+Antes de una ingesta sostenida faltan lifecycle de retención/archivo por tenant y benchmarks.
+La exportación completa de un caso y los listados/contadores SQL ya están implementados;
+correlación y revisión de candidatos aún usan snapshots acotadas. También quedan controles
 de administración de organizaciones/proyectos y credenciales restringidas, conectores reales,
 un scheduler y validación del despliegue final. La rentabilidad exige pilotos y costes medidos.
 Las fases completas conservan sus brechas en [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md).

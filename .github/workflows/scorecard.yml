@@ -6,14 +6,23 @@ on:
     - cron: "41 4 * * 1"
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
 
 permissions: read-all
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   analysis:
     name: OpenSSF Scorecard
     runs-on: ubuntu-latest
     permissions:
+      # Job-level permissions replace the workflow defaults. Checkout needs this
+      # read scope for a private repository; without it GitHub answers 404.
+      contents: read
       security-events: write
       id-token: write
     steps:
@@ -26,7 +35,7 @@ jobs:
           results_file: results.sarif
           results_format: sarif
           # Publishing to the OpenSSF API needs a public repository (the action errors on a private one).
-          publish_results: ${{ github.event.repository.private == false }}
+          publish_results: ${{ github.event_name != 'pull_request' && github.event.repository.private == false }}
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

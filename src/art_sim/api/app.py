@@ -480,7 +480,7 @@ def create_app(
         """Audit a change that is already committed: a sink failure must not turn the real result into an error."""
         try:
             await emit(request, event_type, result, identity, run_id, trace_id)
-        except ExternalDependencyError:
+        except Exception:  # noqa: BLE001 - committed state cannot be rolled back; record failure below.
             metrics.increment("audit_append_failed_total")
             _LOGGER.error(
                 "security audit append failed after commit: event=%s request_id=%s run_id=%s",

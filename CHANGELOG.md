@@ -18,6 +18,10 @@ All notable changes to this project are documented here. The format is based on
 - Added complete per-incident evidence archives with exact-content SHA-256, explicit source
   qualifications, audited/rate-limited downloads and an offline context/integrity verifier.
   The console checks integrity and case identity before download and discards late responses.
+- Fixed Scorecard's private-repository checkout permission and added pull-request validation.
+  CI/CodeQL/Scorecard cancel obsolete runs on the same reference; final-head checks still gate merge.
+- Unexpected completion-audit errors preserve committed outcomes while emitting the failure
+  metric and diagnostic; pre-mutation audit outages remain fail-closed.
 
 ### Round 10 (2026-12-03)
 One high-severity finding (CI) and four medium ones fixed, plus low-severity fixes.

@@ -1,9 +1,9 @@
-import { webcrypto } from "node:crypto";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IncidentArchive, OperationsApi } from "../api/operations";
 import { IncidentExport } from "./IncidentExport";
 
+const { webcrypto } = await vi.importActual<{ webcrypto: Crypto }>("node:crypto");
 const id = "00000000-0000-4000-8000-000000000001";
 async function archive(incidentId = id): Promise<IncidentArchive> {
   const content = JSON.stringify({ schema_version: "1.0", incident: { incident_id: incidentId }, events: [] });

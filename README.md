@@ -7,6 +7,11 @@ autenticadas, tres reglas explicables, incidentes, playbooks sobre el inventario
 y resolución con evidencia posterior. Producción usa PostgreSQL y la migración 0010;
 desarrollo declara su persistencia en memoria. [Validación de este ciclo](docs/enterprise-cycle-2026-12-03.md).
 
+Actualización: [tres ciclos de revisión y entrega](docs/three-pass-review.md), incluyendo
+consultas paginadas y exportación de evidencias con SHA-256 comprobado en consola y
+mediante `scripts/verify_incident_archive.py`. La aceptación remota está vinculada a los
+checks del commit final en la PR.
+
 **Current commercial assessment (2026-12-03):** see [professional and commercial readiness](docs/commercial-readiness.md)
 and [current validation evidence](docs/launch-validation.md). The console now supports inventory import with an advisory
 preview, tenant-wide simulation metrics and explicit unit-economics scenarios. Production operation, customer demand and
