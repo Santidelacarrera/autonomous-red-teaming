@@ -213,7 +213,7 @@ async def test_database_rls_hides_foreign_rows_and_makes_evidence_append_only(
             for statement in ("DELETE FROM security_events", "UPDATE security_detections SET observed_at=now()"):
                     with pytest.raises(asyncpg.InsufficientPrivilegeError):
                         async with conn.transaction():
-                        await conn.execute(statement)
+                            await conn.execute(statement)
             assert await conn.fetchval("SELECT count(*) FROM security_detections") == 1
     finally:
         await conn.close()
