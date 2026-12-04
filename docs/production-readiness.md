@@ -2,11 +2,17 @@
 
 ## Objective status
 
+**Current qualification (2026-12-03):** the historical phrase “pending external infrastructure only” described
+application adapter coverage, not overall commercial readiness. Paid-customer validation, actual operating costs,
+deployment-specific security/recovery evidence and payment processing are also outstanding. See
+[commercial-readiness.md](commercial-readiness.md) and [launch-validation.md](launch-validation.md).
+
 The platform remains `SIMULATION-ONLY`. The application contracts and fail-closed
 composition are implemented, while mandatory production services are deployment-owned
 and are not represented as connected. Overall status:
 
-`NOT READY — pending external infrastructure only` (validated end-to-end: the production composition starts in a hardened container with PostgreSQL, Redis broker, rate limiter, mounted secrets, durable audit and OTLP telemetry all reporting ready; only a live OIDC tenant is required for full readiness)
+`NOT READY for an unconditional production/commercial release`. Earlier rehearsals verified production
+composition with local services; this does not establish deployment-specific readiness or commercial viability.
 
 Reason: every application-side adapter now has a concrete implementation (Redis limiter,
 Redis Streams broker, PostgreSQL store, OTLP telemetry, durable audit, mounted secrets),

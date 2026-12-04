@@ -10,7 +10,9 @@ describe("ApiClient", () => {
     let correlated: string | null = null;
     const client = new ApiClient("", () => "development:viewer:alice", (requestId) => { correlated = requestId; });
     await expect(client.request<{ items: unknown[] }>("/api/v1/scenarios")).resolves.toEqual({ items: [] });
-    expect(fetchMock).toHaveBeenCalledWith("/api/v1/scenarios", expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer development:viewer:alice" }) }));
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/scenarios", expect.objectContaining({ headers: expect.any(Headers), credentials: "omit", redirect: "error", cache: "no-store" }));
+    expect((fetchMock.mock.calls[0]?.[1] as RequestInit).headers).toBeInstanceOf(Headers);
+    expect(new Headers((fetchMock.mock.calls[0]?.[1] as RequestInit).headers).get("Authorization")).toBe("Bearer development:viewer:alice");
     expect(correlated).toBe("server-request");
   });
 
@@ -32,8 +34,8 @@ describe("ApiClient", () => {
   it("uses a per-call timeout override instead of the 10 s default", async () => {
     vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("{}", { status: 200 }))));
     const spy = vi.spyOn(globalThis, "setTimeout");
-    await new ApiClient("", () => null).request("/a");
-    await new ApiClient("", () => null).request("/b", {}, "json", 30_000);
+    await new ApiClient("", () => null).request("/api/v1/a");
+    await new ApiClient("", () => null).request("/api/v1/b", {}, "json", 30_000);
     const delays = spy.mock.calls.map((call) => call[1]);
     expect(delays).toContain(10_000);
     expect(delays).toContain(30_000);
@@ -42,6 +44,39 @@ describe("ApiClient", () => {
 
   it("maps a response body that fails to parse to a typed API error", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("<html>gateway</html>", { status: 200 })));
-    await expect(new ApiClient("", () => null).request("/a")).rejects.toMatchObject({ name: "Error", status: 0, code: "NETWORK_UNAVAILABLE" });
+    await expect(new ApiClient("", () => null).request("/api/v1/a")).rejects.toMatchObject({ name: "Error", status: 0, code: "NETWORK_UNAVAILABLE" });
+  });
+
+  it("preserves Headers instances and blocks session credential overrides", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}"));
+    vi.stubGlobal("fetch", fetchMock);
+    await new ApiClient("", () => "current-session").request("/api/v1/report", { headers: new Headers({ Accept: "application/pdf", Authorization: "Bearer other-session" }) });
+    const headers = new Headers((fetchMock.mock.calls[0]?.[1] as RequestInit).headers);
+    expect(headers.get("Accept")).toBe("application/pdf");
+    expect(headers.get("Authorization")).toBe("Bearer current-session");
+  });
+
+  it("never sends a credential to an absolute or protocol-relative request path", async () => {
+    const fetchMock = vi.fn(); vi.stubGlobal("fetch", fetchMock);
+    for (const path of ["//evil.example/api/v1/x", "https://evil.example/", "/api/v1/\\evil.example"]) {
+      await expect(new ApiClient("", () => "secret").request(path)).rejects.toMatchObject({ code: "INVALID_API_PATH" });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("retains bounded Retry-After guidance from overload responses", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: "ANALYSIS_BUSY", message: "busy", request_id: "r" } }), { status: 503, headers: { "Retry-After": "2" } })));
+    await expect(new ApiClient("", () => null).request("/api/v1/inventory/exposure")).rejects.toMatchObject({ code: "ANALYSIS_BUSY", retryAfterSeconds: 2 });
+  });
+
+  it("propagates caller cancellation to fetch", async () => {
+    const caller = new AbortController();
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const request = new ApiClient("", () => null).request("/api/v1/scenarios", { signal: caller.signal });
+    caller.abort();
+    await expect(request).rejects.toMatchObject({ code: "REQUEST_CANCELLED" });
   });
 });

@@ -44,6 +44,7 @@ from art_sim.platform.models import (
 )
 from art_sim.platform.ports import OperationalStoreCapability
 from art_sim.platform.sqlite import CheckpointCorruptionError, LeaseLostError, OperationalStoreError
+from art_sim.platform.summary import POSTGRES_SUMMARY, SimulationSummary, summarize
 from art_sim.remediation.models import ApprovalDecision, ApprovalStatus
 from art_sim.worker.models import SimulationArtifacts, SimulationReview
 
@@ -391,6 +392,16 @@ class PostgresOperationalStore:
                 )
             rows = await conn.fetch(query, *parameters)
         return tuple(SimulationRun.model_validate_json(str(row["payload"])) for row in rows)
+
+    async def simulation_summary(self, organization_id: str) -> SimulationSummary:
+        """One tenant-scoped snapshot; RLS also mediates the aggregate query."""
+        async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "SELECT set_config('app.scope','tenant',true), "
+                "set_config('app.organization_id',$1,true)", organization_id,
+            )
+            rows = await conn.fetch(POSTGRES_SUMMARY, organization_id)
+        return summarize(dict(row) for row in rows)
 
     async def update_status(self, run_id: UUID, status: SimulationRunStatus) -> SimulationRun:
         async with self._pool.acquire() as conn, conn.transaction():

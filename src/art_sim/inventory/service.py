@@ -25,10 +25,16 @@ from art_sim.inventory.intel_source import FileIntelSource
 from art_sim.inventory.models import (
     ImportReceipt,
     InventoryBundle,
+    InventoryIntegrityError,
+    InventoryLimitError,
     InventorySnapshot,
     PlanAssetLimitError,
 )
-from art_sim.inventory.store import InventoryStore
+from art_sim.inventory.store import (
+    MAX_ASSETS_PER_ORGANIZATION,
+    InventoryStore,
+)
+from art_sim.inventory.workload import AnalysisBusyError, AnalysisWorkload
 
 if TYPE_CHECKING:
     from art_sim.billing.service import EntitlementService
@@ -54,6 +60,7 @@ class InventoryService:
         self._store = store
         self._intel = intel
         self._entitlements = entitlements
+        self._workload = AnalysisWorkload()
         if entitlements is not None:  # billing reads the count from the shared store, never a per-replica copy
             entitlements.bind_asset_counter(store.asset_count)
 
@@ -76,6 +83,45 @@ class InventoryService:
         except PlanAssetLimitError as exc:
             self._entitlements.require_asset_count(organization_id, exc.count)  # raises the same quota error
             raise
+
+    async def preview_import(self, organization_id: str, bundle: InventoryBundle) -> dict[str, object]:
+        """Validate references and asset entitlement without writes or quota consumption.
+
+        This is advisory: the atomic merge rechecks integrity and limits at commit time.
+        Return normalized IDs so previewing and retrying a file with omitted UUIDs does
+        not generate a different set of assets on each request.
+        """
+        submitted = {a.asset_id for a in bundle.assets}
+        referenced = {r.source_asset_id for r in bundle.relationships}
+        referenced.update(r.target_asset_id for r in bundle.relationships)
+        referenced.update(f.vulnerability.affected_asset_id for f in bundle.findings)
+        external = tuple(referenced - submitted)
+        if external and await self._store.count_existing_assets(organization_id, external) != len(external):
+            raise InventoryIntegrityError("Import references an asset outside the organization's inventory")
+        held = await self._store.asset_count(organization_id)
+        existing = await self._store.count_existing_assets(organization_id, tuple(submitted))
+        prospective = held + len(submitted) - existing
+        if prospective > MAX_ASSETS_PER_ORGANIZATION:
+            raise InventoryLimitError("Import exceeds inventory size limit")
+        if self._entitlements is not None:
+            self._entitlements.require_asset_count(organization_id, prospective)
+        warnings: list[str] = []
+        if not any(a.asset_type.value == "internet" for a in bundle.assets):
+            warnings.append("No internet entry point in this file; attack-route analysis needs one in the inventory.")
+        if not any(a.is_crown_jewel for a in bundle.assets):
+            warnings.append("No crown jewel in this file; mark a protected target to analyse attack routes.")
+        if not bundle.relationships:
+            warnings.append("No relationships in this file; asset counts alone cannot establish attack routes.")
+        return {
+            "normalized_bundle": bundle.model_dump(mode="json"),
+            "assets_added": len(submitted) - existing,
+            "assets_updated": existing,
+            "assets_total_if_unchanged": prospective,
+            "relationships_submitted": len(bundle.relationships),
+            "findings_submitted": len(bundle.findings),
+            "warnings": warnings,
+            "note": "Preview only. No data was written. Limits and references are rechecked when importing.",
+        }
 
     async def delete_asset(self, organization_id: str, asset_id: UUID) -> bool:
         return await self._store.delete_asset(organization_id, asset_id)
@@ -118,6 +164,51 @@ class InventoryService:
             ],
         }
 
+    async def investigation_context(
+        self, organization_id: str, asset_id: UUID, *, include_attack_paths: bool = False,
+    ) -> dict[str, object]:
+        """Analyze one immutable inventory snapshot for an incident investigation.
+
+        The fingerprint, finding ranking and optional graph share the same snapshot;
+        a concurrent import cannot silently mix two different inventory versions.
+        """
+        async def analyse() -> tuple[dict[str, object], str]:
+            snap = await self._store.snapshot(organization_id)
+            asset = next((item for item in snap.assets if item.asset_id == asset_id), None)
+            if asset is None:
+                raise InventoryIntegrityError("Incident asset is no longer inventoried")
+            digest = await asyncio.to_thread(_digest, snap)
+            event_id = ""
+            if include_attack_paths and self._entitlements is not None:
+                self._entitlements.require_feature(organization_id, "choke_points")
+                decision = await self._entitlements.check(organization_id, Metric.EXPOSURE_ANALYSIS)
+                period = decision.period_start.date().isoformat() if decision.period_start else "none"
+                event_id = f"inventory-exposure:{period}:{digest}"
+                if not decision.allowed and not await self._entitlements._ledger.contains(organization_id, event_id):
+                    raise QuotaExceededError(decision)
+            ranked = await asyncio.to_thread(
+                self._rank, snap, self._snapshot_intel(), MAX_PRIORITY_ITEMS, None, True, asset_id,
+            )
+            exposure = await asyncio.to_thread(self._analyse, snap, digest) if include_attack_paths else None
+            return {
+                "inventory_digest": digest,
+                "asset": {"asset_id": str(asset.asset_id), "name": asset.name,
+                          "criticality": asset.criticality.value, "environment": asset.environment.value,
+                          "crown_jewel": asset.is_crown_jewel},
+                "priorities": ranked, "exposure": exposure,
+            }, event_id
+
+        try:
+            result, event_id = await self._workload.run_async(
+                organization_id, analyse, ANALYSIS_TIMEOUT_SECONDS * (2 if include_attack_paths else 1),
+            )
+        except TimeoutError:
+            raise AnalysisBusyError("Investigation analysis exceeded its time budget") from None
+        exposure = result["exposure"]
+        if isinstance(exposure, dict) and exposure.get("available") is True and self._entitlements is not None:
+            await self._entitlements.consume(organization_id, Metric.EXPOSURE_ANALYSIS, event_id)
+        return result
+
     def intel_status(self) -> dict[str, object]:
         if isinstance(self._intel, FileIntelSource):
             return self._intel.status()
@@ -140,14 +231,25 @@ class InventoryService:
         """Rank the organization's findings. CPU-bound analysis runs off the event loop."""
         if not 1 <= limit <= MAX_PRIORITY_ITEMS:
             raise ValueError(f"limit must be between 1 and {MAX_PRIORITY_ITEMS}")
-        snap = await self._store.snapshot(organization_id)
-        intel = self._snapshot_intel()
+        snap: InventorySnapshot | None = None
+        intel: IntelSnapshot | None = None
+
+        async def analyse() -> dict[str, object]:
+            nonlocal snap, intel
+            snap = await self._store.snapshot(organization_id)
+            intel = self._snapshot_intel()
+            return await asyncio.to_thread(self._rank, snap, intel, limit, weights)
+
         try:
-            return await asyncio.wait_for(
-                asyncio.to_thread(self._rank, snap, intel, limit, weights), ANALYSIS_TIMEOUT_SECONDS
+            return await self._workload.run_async(
+                organization_id, analyse, ANALYSIS_TIMEOUT_SECONDS,
             )
-        except TimeoutError:  # rank without the attack-path factor (cheap) instead of failing
-            return await asyncio.to_thread(self._rank, snap, intel, limit, weights, False)
+        except TimeoutError:
+            # The original job still owns its slot. Only a small, bounded ranking may
+            # run inline; a large fallback must not block the API or spawn more work.
+            if snap is None or len(snap.findings) > 2_000:
+                raise AnalysisBusyError("Analysis did not complete within its budget") from None
+            return self._rank(snap, intel, limit, weights, False)
 
     async def exposure(self, organization_id: str) -> dict[str, object]:
         """Choke Points, minimum cut and single points of failure over the organization's OWN topology.
@@ -158,20 +260,26 @@ class InventoryService:
         ``choke_points`` feature is required and the analysis is counted once per distinct inventory
         (re-opening the page on unchanged data is not charged again).
         """
-        snap = await self._store.snapshot(organization_id)
-        digest = _digest(snap)
-        event_id = ""
         if self._entitlements is not None:
             self._entitlements.require_feature(organization_id, "choke_points")
-            # Entitlement first: an over-quota organization must not spend CPU on an analysis it cannot be charged for.
-            decision = await self._entitlements.check(organization_id, Metric.EXPOSURE_ANALYSIS)
-            period = decision.period_start.date().isoformat() if decision.period_start else "none"
-            event_id = f"inventory-exposure:{period}:{digest}"  # per billing period: each period meters once
-            # A replay of an already-charged analysis stays free even when the quota is now exhausted.
-            if not decision.allowed and not await self._entitlements._ledger.contains(organization_id, event_id):
-                raise QuotaExceededError(decision)
+
+        async def analyse() -> tuple[dict[str, object], str]:
+            snap = await self._store.snapshot(organization_id)
+            digest = await asyncio.to_thread(_digest, snap)
+            event_id = ""
+            if self._entitlements is not None:
+                decision = await self._entitlements.check(organization_id, Metric.EXPOSURE_ANALYSIS)
+                period = decision.period_start.date().isoformat() if decision.period_start else "none"
+                event_id = f"inventory-exposure:{period}:{digest}"
+                if not decision.allowed and not await self._entitlements._ledger.contains(organization_id, event_id):
+                    raise QuotaExceededError(decision)
+            result = await asyncio.to_thread(self._analyse, snap, digest)
+            return result, event_id
+
         try:
-            result = await asyncio.wait_for(asyncio.to_thread(self._analyse, snap, digest), ANALYSIS_TIMEOUT_SECONDS)
+            result, event_id = await self._workload.run_async(
+                organization_id, analyse, ANALYSIS_TIMEOUT_SECONDS
+            )
         except TimeoutError:
             return {
                 "available": False,
@@ -204,6 +312,7 @@ class InventoryService:
         limit: int,
         weights: PrioritizationWeights | None,
         with_paths: bool = True,
+        asset_id: UUID | None = None,
     ) -> dict[str, object]:
         assets = {asset.asset_id: asset for asset in snap.assets}
         path_share: dict[UUID, float] | None = None
@@ -225,6 +334,7 @@ class InventoryService:
                 )
         findings = [
             Finding(f.vulnerability, f.status, f.evidence_refs) for f in snap.findings
+            if asset_id is None or f.vulnerability.affected_asset_id == asset_id
         ]
         ranked = prioritize(findings, assets, intel=intel, path_share=path_share, weights=weights)
         return {

@@ -21,6 +21,7 @@ from art_sim.api.services import (
     SimulationService,
 )
 from art_sim.billing import EntitlementService
+from art_sim.detection import DetectionService
 from art_sim.domain.exceptions import ConfigurationError
 from art_sim.intel.attack_catalog import FileAttackSource
 from art_sim.inventory import InventoryService
@@ -75,6 +76,8 @@ def create_production_app(
     entitlements: EntitlementService | None = None,
     entitlements_health: Callable[[], Awaitable[None]] | None = None,
     compliance_service: ComplianceService | None = None,
+    detection_service: DetectionService | None = None,
+    detection_health: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
     """Compose production from explicit real adapters and validate them before serving.
 
@@ -150,6 +153,8 @@ def create_production_app(
         raise ConfigurationError("Production requires a durable inventory store")
     if mesh_service is not None and not mesh_service.durable:
         raise ConfigurationError("Production requires a durable mesh store")
+    if detection_service is not None and not detection_service.durable:
+        raise ConfigurationError("Production requires durable security evidence storage")
     if entitlements is not None and not entitlements.ledger_durable:
         raise ConfigurationError("Production metering requires a durable usage ledger")
     revocation_ttl = authenticator_settings.max_token_lifetime_seconds + authenticator_settings.clock_skew_seconds
@@ -171,6 +176,7 @@ def create_production_app(
             "telemetry": telemetry.health_check,
             **({"inventory": inventory_health} if inventory_health is not None else {}),
             **({"mesh": mesh_health} if mesh_health is not None else {}),
+            **({"detection": detection_health} if detection_health is not None else {}),
             **({"billing_ledger": entitlements_health} if entitlements_health is not None else {}),
         },
         optional=frozenset({"telemetry"}),
@@ -236,6 +242,7 @@ def create_production_app(
         exposure_service=ExposureService(shadow_scenario_catalog()),
         inventory_service=inventory_service,
         mesh_service=mesh_service,
+        detection_service=detection_service,
         attack_source=attack_source,
         entitlements=entitlements,
         compliance_service=compliance_service,

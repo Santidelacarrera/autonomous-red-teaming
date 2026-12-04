@@ -5,6 +5,7 @@ export function LoadingState() { return <p className="state" role="status">Loadi
 export function EmptyState({ children }: { children: ReactNode }) { return <p className="state">{children}</p>; }
 // Fixed wording for the approval/cancellation gate codes so the guidance does not depend on the server's message text.
 const CURATED_MESSAGES: Readonly<Record<string, string>> = {
+  ANALYSIS_BUSY: "An analysis is still running or all analysis slots are occupied. Wait a moment, then refresh. Existing work is still bounded.",
   APPROVAL_STATE_CONFLICT: "This approval was already decided or the run changed state. The page was refreshed; review the current state before trying again.",
   APPROVAL_BLOCKED: "Automated pre-approval blocked this proposal, so it cannot be approved. You can still reject it.",
   CANCELLATION_NOT_CONFIGURED: "Cancellation is not configured on this deployment.",

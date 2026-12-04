@@ -109,6 +109,8 @@ class MeshService:
                 "allowed_environments": sorted(policy.allowed_environments),
                 "allowed_keys": sorted(policy.allowed_keys),
                 "automatic_risk_ceiling": policy.auto_max_risk.name.lower(),
+                "automatic_execution_enabled": policy.allow_automatic_execution,
+                "autonomy_level": 3 if policy.allow_automatic_execution else 2,
                 "auto_rollback": policy.auto_rollback,
                 "execution_limit": {"max": policy.max_executions_per_asset, "window_minutes": policy.execution_window_minutes},
                 "observation_window_minutes": policy.observation_window_minutes,

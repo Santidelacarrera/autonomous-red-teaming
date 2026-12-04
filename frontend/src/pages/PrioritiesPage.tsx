@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ApiClientError } from "../api/client";
 import type { SimulationApi } from "../api/simulations";
 import { AttackGraph } from "../components/AttackGraph";
+import { InventoryImport } from "../components/InventoryImport";
 import type { IntelFeedStatus, InventoryExposure, InventoryGraph, PrioritiesReport, PriorityItem } from "../api/types";
 import { ExposureView } from "../components/ExposurePanel";
 import { MetricCard, Panel } from "../components/Panel";
@@ -10,19 +11,23 @@ import { FEED_HEALTH_LABEL, barWidth, confirmedCount, feedHealth, missingLabel, 
 
 interface Loaded { readonly loading: boolean; readonly error: unknown; readonly data: PrioritiesReport | null; }
 
-export function PrioritiesPage({ api }: { readonly api: SimulationApi }) {
+export function PrioritiesPage({ api, canWrite = false }: { readonly api: SimulationApi; readonly canWrite?: boolean }) {
+  const [revision, setRevision] = useState(0);
   const [state, setState] = useState<Loaded>({ loading: true, error: null, data: null });
   useEffect(() => {
     let active = true;
     void Promise.resolve().then(async () => {
+      if (active) setState({ loading: true, error: null, data: null });
       const data = await api.priorities(100);
       if (active) setState({ loading: false, error: null, data });
     }).catch((error: unknown) => { if (active) setState({ loading: false, error, data: null }); });
     return () => { active = false; };
-  }, [api]);
+  }, [api, revision]);
   return <>
     <section className="page-hero compact"><div><span className="eyebrow">REMEDIATION PRIORITIES · YOUR INVENTORY</span><h2>What to fix first.</h2><p>Findings ranked by exploitability, business impact and how much of your attack surface passes through the affected asset. Every score is explained, and anything the platform does not know is shown as unknown, never assumed.</p></div></section>
-    {state.loading ? <LoadingState /> : state.error ? <Unavailable error={state.error} /> : state.data ? <><PrioritiesView report={state.data} /><TenantExposure api={api} /></> : null}
+    {canWrite ? <InventoryImport api={api} onImported={() => setRevision((value) => value + 1)} /> : null}
+    <button className="secondary-button" disabled={state.loading} onClick={() => setRevision((value) => value + 1)}>Refresh priorities</button>
+    {state.loading ? <LoadingState /> : state.error ? <Unavailable error={state.error} /> : state.data ? <><PrioritiesView report={state.data} /><TenantExposure key={revision} api={api} /></> : null}
   </>;
 }
 

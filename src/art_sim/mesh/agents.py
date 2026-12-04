@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from uuid import UUID, uuid4
 
@@ -78,6 +78,7 @@ class AgentMessage:
     issued_at: datetime
     expires_at: datetime
     message_id: UUID = field(default_factory=uuid4)
+    hops: int = 0
 
 
 class AgentRegistry:
@@ -103,10 +104,13 @@ class AgentRegistry:
 class MessageBus:
     """Queues per recipient; validates route, tenant, lifetime and duplicates on send."""
 
-    def __init__(self, registry: AgentRegistry) -> None:
+    def __init__(self, registry: AgentRegistry, *, max_pending: int = 256, max_seen: int = 8192, max_history: int = 2048) -> None:
+        if any(type(value) is not int or value < 1 for value in (max_pending, max_seen, max_history)):
+            raise ValueError("message bus capacities must be positive integers")
         self._registry = registry
+        self._max_pending, self._max_seen, self._max_history = max_pending, max_seen, max_history
         self._queues: dict[str, deque[AgentMessage]] = defaultdict(deque)
-        self._seen: set[UUID] = set()
+        self._seen: dict[UUID, datetime] = {}
         self.log: list[AgentMessage] = []
 
     def send(self, message: AgentMessage, now: datetime) -> None:
@@ -117,16 +121,34 @@ class MessageBus:
             raise AgentError("cross-organization message refused")
         if (s.role, r.role) not in ROUTES.get(message.type, frozenset()):
             raise AgentError(f"route {s.role.value}->{r.role.value} not permitted for {message.type}")
-        if now >= message.expires_at:
-            raise AgentError("message already expired")
+        try:
+            if not message.issued_at <= now < message.expires_at:
+                raise AgentError("message expired or not yet valid")
+            if message.expires_at - message.issued_at > timedelta(minutes=5):
+                raise AgentError("message lifetime exceeds the allowed budget")
+        except TypeError as exc:
+            raise AgentError("message and receiver clocks must have explicit timezones") from exc
+        if type(message.hops) is not int or not 0 <= message.hops <= 8:
+            raise AgentError("message hop budget exceeded")
+        if len(message.payload) > 32 or any(len(k) > 64 or len(v) > 512 for k, v in message.payload.items()):
+            raise AgentError("message payload exceeds its budget")
+        self._seen = {key: expiry for key, expiry in self._seen.items() if expiry > now}
         if message.message_id in self._seen:
             raise AgentError("duplicate message")
-        self._seen.add(message.message_id)
+        queue = self._queues[r.agent_id]
+        self._queues[r.agent_id] = deque(item for item in queue if item.expires_at > now)
+        if len(self._seen) >= self._max_seen or len(self._queues[r.agent_id]) >= self._max_pending:
+            raise AgentError("message bus capacity is occupied; retry after expiry or consumption")
+        self._seen[message.message_id] = message.expires_at
         self._queues[r.agent_id].append(message)
         self.log.append(message)
+        if len(self.log) > self._max_history:
+            del self.log[:-self._max_history]
 
     def receive(self, agent: AgentIdentity, now: datetime) -> AgentMessage | None:
         """Next unexpired message for this agent; expired ones are dropped, never delivered."""
+        if not self._registry.is_registered(agent):
+            raise AgentError("unregistered recipient")
         queue = self._queues[agent.agent_id]
         while queue:
             message = queue.popleft()

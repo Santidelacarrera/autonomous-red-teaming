@@ -1,10 +1,22 @@
 import { ApiClient } from "./client";
+import type { InventoryImportPreview, InventoryImportReceipt, SimulationSummary, UnitEconomicsReport } from "./types";
 import type { AttackCatalogStatus, InventoryGraph, MeshAudit, MeshIncident, MeshStatus, BillingUsage, ComplianceReport, ExposureReport, InventoryExposure, Page, PrioritiesReport, Scenario, SecurityStatus, SimulationLifecycleEvent, SimulationReview, SimulationRun, SimulationStatus } from "./types";
 
 const ANALYSIS_TIMEOUT_MS = 30_000;
 
 export class SimulationApi {
   constructor(private readonly client: ApiClient) {}
+
+  summary(): Promise<SimulationSummary> { return this.client.request("/api/v1/simulations/summary"); }
+  unitEconomics(scenario: Record<string, string | number | null>): Promise<UnitEconomicsReport> {
+    return this.client.request("/api/v1/billing/unit-economics", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(scenario) });
+  }
+  validateInventory(bundle: Record<string, unknown>): Promise<InventoryImportPreview> {
+    return this.client.request("/api/v1/inventory/validate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(bundle) });
+  }
+  importInventory(bundle: Record<string, unknown>): Promise<InventoryImportReceipt> {
+    return this.client.request("/api/v1/inventory/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(bundle) });
+  }
 
   list(limit = 50, offset = 0, status?: SimulationStatus): Promise<Page<SimulationRun>> {
     const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });

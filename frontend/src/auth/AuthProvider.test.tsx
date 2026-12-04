@@ -32,7 +32,7 @@ describe("AuthProvider", () => {
     fireEvent.click(screen.getByRole("button", { name: "Login" }));
     await waitFor(() => expect(screen.getByText("alice")).toBeInTheDocument());
     expect(screen.getByText("true")).toBeInTheDocument();
-    expect(fetchMock.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer development:operator:alice" }) }));
+    expect(new Headers((fetchMock.mock.calls[0]?.[1] as RequestInit).headers).get("Authorization")).toBe("Bearer development:operator:alice");
     fireEvent.click(screen.getByRole("button", { name: "Logout" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Login" })).toBeInTheDocument());
   });
@@ -72,7 +72,7 @@ describe("AuthProvider OIDC redirect handling", () => {
     render(<React.StrictMode><AuthProvider oidcAdapter={adapter}><Probe /></AuthProvider></React.StrictMode>);
     await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("in:alice"));
     expect(adapter.completeRedirect).toHaveBeenCalledOnce();
-    expect(fetchMock.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer access-token" }) }));
+    expect(new Headers((fetchMock.mock.calls[0]?.[1] as RequestInit).headers).get("Authorization")).toBe("Bearer access-token");
   });
 
   it("shows the adapter's safe error when the redirect cannot be completed", async () => {

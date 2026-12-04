@@ -6,6 +6,7 @@ export class ApiClientError extends Error {
     readonly status: number,
     readonly code: string,
     readonly requestId: string | null,
+    readonly retryAfterSeconds: number | null = null,
   ) {
     super(message);
   }
@@ -23,20 +24,33 @@ export class ApiClient {
   ) {}
 
   async request<T>(path: string, init: RequestInit = {}, parse: "json" | "blob" = "json", timeoutMs = 10_000): Promise<T> {
+    // Only the configured API is a credential destination. A protocol-relative path
+    // could otherwise turn an accidentally untrusted identifier into a token leak.
+    if (!path.startsWith("/api/v1/") || path.includes("\\") || /[\r\n]/.test(path)) {
+      throw new ApiClientError("Invalid API path.", 0, "INVALID_API_PATH", null);
+    }
     const controller = new AbortController();
+    const abortFromCaller = () => controller.abort();
+    if (init.signal?.aborted) controller.abort();
+    else init.signal?.addEventListener("abort", abortFromCaller, { once: true });
     const timeout = globalThis.setTimeout(() => controller.abort(), timeoutMs);
     const requestId = createRequestId();
     try {
       const token = this.token();
+      const headers = new Headers(init.headers);
+      if (!headers.has("Accept")) headers.set("Accept", "application/json");
+      headers.set("X-Request-ID", requestId);
+      // Credentials always come from the active session, never from a caller override.
+      headers.delete("Authorization");
+      if (token) headers.set("Authorization", `Bearer ${token}`);
       const response = await fetch(`${this.baseUrl}${path}`, {
         ...init,
         signal: controller.signal,
-        headers: {
-          Accept: "application/json",
-          "X-Request-ID": requestId,
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          ...init.headers,
-        },
+        headers,
+        credentials: "omit",
+        redirect: "error",
+        cache: "no-store",
+        referrerPolicy: "no-referrer",
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => null) as ApiEnvelopeError | null;
@@ -48,6 +62,7 @@ export class ApiClient {
           response.status,
           payload?.error?.code ?? "API_REQUEST_FAILED",
           responseRequestId,
+          parseRetryAfter(response.headers.get("Retry-After")),
         );
       }
       this.onRequestId?.(response.headers.get("X-Request-ID"));
@@ -56,14 +71,20 @@ export class ApiClient {
       return await (parse === "blob" ? response.blob() : response.json()) as T;
     } catch (error: unknown) {
       if (error instanceof ApiClientError) throw error;
-      const code = error instanceof DOMException && error.name === "AbortError"
-        ? "REQUEST_TIMEOUT"
+      const code = controller.signal.aborted
+        ? init.signal?.aborted ? "REQUEST_CANCELLED" : "REQUEST_TIMEOUT"
         : "NETWORK_UNAVAILABLE";
       throw new ApiClientError("The Command Center could not reach the API.", 0, code, null);
     } finally {
       globalThis.clearTimeout(timeout);
+      init.signal?.removeEventListener("abort", abortFromCaller);
     }
   }
+}
+
+function parseRetryAfter(value: string | null): number | null {
+  if (value === null || !/^\d{1,6}$/.test(value)) return null;
+  return Math.min(Number(value), 86_400);
 }
 
 function createRequestId(): string {

@@ -32,6 +32,12 @@ class Permission(StrEnum):
     INVENTORY_WRITE = "inventory:write"
     MESH_READ = "mesh:read"
     MESH_OPERATE = "mesh:operate"
+    TELEMETRY_READ = "telemetry:read"
+    TELEMETRY_INGEST = "telemetry:ingest"
+    INCIDENT_READ = "incident:read"
+    INCIDENT_MANAGE = "incident:manage"
+    PLAYBOOK_READ = "playbook:read"
+    PLAYBOOK_RUN = "playbook:run"
 
 
 _VIEWER = frozenset(
@@ -45,6 +51,9 @@ _VIEWER = frozenset(
         Permission.REPORT_READ,
         Permission.INVENTORY_READ,
         Permission.MESH_READ,
+        Permission.TELEMETRY_READ,
+        Permission.INCIDENT_READ,
+        Permission.PLAYBOOK_READ,
     }
 )
 _OPERATOR = _VIEWER | frozenset(
@@ -55,6 +64,8 @@ _OPERATOR = _VIEWER | frozenset(
         Permission.SIMULATION_CANCEL,
         Permission.INVENTORY_WRITE,
         Permission.MESH_OPERATE,
+        Permission.INCIDENT_MANAGE,
+        Permission.PLAYBOOK_RUN,
     }
 )
 ROLE_PERMISSIONS: dict[ApiRole, frozenset[Permission]] = {
@@ -68,11 +79,13 @@ ROLE_PERMISSIONS: dict[ApiRole, frozenset[Permission]] = {
             Permission.SECURITY_ADMIN,
             Permission.IDENTITY_ADMIN,
             Permission.BILLING_READ,
+            Permission.TELEMETRY_INGEST,
         }
     ),
     # Platform-level capability only: it grants no tenant data beyond what its own organization holds
     # (every run route is still mediated by organization).
     ApiRole.PLATFORM_ADMIN: frozenset({Permission.SIMULATION_READ, Permission.COMPLIANCE_READ}),
+    ApiRole.COLLECTOR: frozenset({Permission.TELEMETRY_INGEST}),
 }
 
 

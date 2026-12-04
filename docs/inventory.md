@@ -9,14 +9,25 @@ caller's verified token: the tenant is never taken from the request body.
 
 | Method and path | Permission | Purpose |
 |---|---|---|
+| `POST /api/v1/inventory/validate` | `inventory:write` | Advisory preview: validates schema, references against this tenant and prospective asset count without writes or metering; returns normalized UUIDs, counts and warnings. Commit the returned `normalized_bundle` to keep IDs stable. Concurrent changes and all limits are rechecked by import |
 | `POST /api/v1/inventory/import` | `inventory:write` (operator, admin) | Merge a bundle (idempotent upsert). Answers `201` with a receipt, `422 INVENTORY_INTEGRITY` for a dangling reference, `402` when the plan's asset cap would be exceeded |
-| `GET /api/v1/inventory` | `inventory:read` (all roles) | Counts, durability and threat-intelligence freshness |
+| `GET /api/v1/inventory` | `inventory:read` (viewer, operator, admin) | Counts, durability and threat-intelligence freshness |
 | `GET /api/v1/inventory/priorities?limit=50` | `inventory:read` | Ranked findings, each with its factors and what is *not* known |
 | `GET /api/v1/inventory/exposure` | `inventory:read` | Choke Points, minimum cut and single points of failure over **your own** topology (the same engine as the simulation view). Answers `available: false` with the reason (no relationships, no internet entry point, no crown jewel) instead of an empty analysis; with billing composed it needs the `choke_points` feature and is counted once per distinct inventory |
 | `DELETE /api/v1/inventory/assets/{id}` | `inventory:write` | Remove an asset and, in cascade, its relationships and findings |
 
 A bundle holds at most 100 assets, 200 relationships and 100 findings (the API body limit is 64 KB);
 send large inventories as several bundles. An organization may hold up to 20,000 assets.
+
+The console's **Priorities** page offers file/paste import to operators and administrators. It requires preview before an
+explicit confirmation, and automatically refreshes priorities after a successful write. Viewer access remains read-only.
+The fictional example is labelled as such. Development inventory is process-local and is lost on restart.
+
+Priorities and exposure analyses share a per-instance capacity limit: at most two jobs and one per organization, admitted
+before snapshots are loaded. A timed-out/disconnected caller does not release a thread that is still running. Overload
+answers `503 ANALYSIS_BUSY`, `Retry-After: 2`; retry with backoff. Exposure timeout remains `available: false`; a priorities
+timeout can produce a path-free fallback for at most 2,000 findings, otherwise it returns the retryable error. No unlimited
+waiting queue is created. Deployments still need CPU/memory limits and shared rate limiting.
 
 ```bash
 curl -sS -X POST "$API/api/v1/inventory/import" \

@@ -74,13 +74,16 @@ class PolicyEngine:
             return _result(PolicyDecision.INSUFFICIENT_CONTEXT, v, "R08_validation", "validation inconclusive")
         if validation.status is not ValidationStatus.PASSED:
             return _result(PolicyDecision.DENY, v, "R08_validation", f"validation {validation.status.value}")
+        if validation.validated_at > now:
+            return _result(PolicyDecision.INSUFFICIENT_CONTEXT, v, "R08_validation", "validation is future-dated")
         if now - validation.validated_at > timedelta(minutes=policy.max_validation_age_minutes):
             return _result(PolicyDecision.INSUFFICIENT_CONTEXT, v, "R08_validation", "validation is too old; close and rescan to revalidate")
         if artifact.risk is None:
             return _result(PolicyDecision.INSUFFICIENT_CONTEXT, v, "R09_risk", "change risk undetermined")
 
         needs_human = (
-            artifact.risk > policy.auto_max_risk
+            not policy.allow_automatic_execution
+            or artifact.risk > policy.auto_max_risk
             or not artifact.reversible
             or finding.certainty is not Certainty.CONFIRMED
         )

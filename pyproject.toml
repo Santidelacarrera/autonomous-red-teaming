@@ -70,6 +70,7 @@ packages = ["src/art_sim"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+pythonpath = ["src"]
 testpaths = ["tests"]
 
 [tool.ruff]
@@ -79,6 +80,9 @@ line-length = 100
 [tool.mypy]
 python_version = "3.11"
 strict = true
+# Runtime/evidence artifacts may contain copies of the source tree. Keep them out
+# of discovery so `mypy .` checks the maintained source once, without duplicate modules.
+exclude = ["^var/"]
 warn_unused_ignores = true
 plugins = []
 

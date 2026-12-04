@@ -1,6 +1,6 @@
 import type { Identity } from "../api/types";
 
-export type AppView = "dashboard" | "simulations" | "new-simulation" | "detail" | "security" | "governance" | "priorities" | "mesh";
+export type AppView = "dashboard" | "simulations" | "new-simulation" | "detail" | "security" | "governance" | "priorities" | "mesh" | "operations";
 
 interface AppShellProps {
   readonly children: React.ReactNode;
@@ -27,6 +27,7 @@ export function AppShell({ children, view, apiStatus, lastRequestId, onNavigate,
     ...baseNavigation,
     ...(inventory ? [{ key: "priorities" as const, label: "Priorities", glyph: "▲" }] : []),
     ...(mesh ? [{ key: "mesh" as const, label: "Mesh defense", glyph: "⬡" }] : []),
+    ...(identity.permissions.includes("incident:read") ? [{ key: "operations" as const, label: "Operations", glyph: "◎" }] : []),
     ...(admin ? [{ key: "security" as const, label: "Security", glyph: "⌾" }] : []),
     ...(governance ? [{ key: "governance" as const, label: "Governance", glyph: "▤" }] : []),
   ];

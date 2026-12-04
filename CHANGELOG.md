@@ -6,6 +6,51 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Integrated security operations (2026-12-03)
+
+- Added bounded, authenticated telemetry intake linked to existing tenant assets, with immutable
+  event hashes, collector identities derived from verified credentials, and atomic replay handling.
+- Added three versioned rules for repeated authentication failures, reported insecure configuration
+  and critical inventory findings. Detections retain supporting events and do not assert compromise.
+- Added incident assignment, timelines, version compare-and-set, guarded transitions and source-bound
+  post-change verification. Configured MFA gates resolution/closure; referenced assets cannot be deleted.
+- Added two governed investigation playbooks using the existing inventory, priorities and optional
+  entitlement-gated attack-path engines. Results include snapshot fingerprints, partial/unknown
+  evidence and typed steps; no infrastructure changes or external model calls occur.
+- Added PostgreSQL migration `0010_security_detection`, forced tenant RLS, append-only evidence
+  policies, transactional per-tenant locking, incident CAS and production readiness integration.
+  Reapply the application-role provisioning script after migrating to grant the new table privileges.
+- Inventory reuses the explicitly bound detection transaction during intake/guarded deletion,
+  preventing nested pool acquisition deadlocks; real PostgreSQL tests cover a one-connection pool
+  and reject borrowing across tenants or tasks.
+- Added Security operations navigation, real tenant metrics, paginated incidents, evidence review,
+  explicit intake and governed updates; conflicts reload state without automatically repeating writes.
+- Mesh automatic execution now defaults to disabled (`allow_automatic_execution: false`); existing
+  deployments must explicitly opt into policy-governed LOW execution. The synthetic lab opts in.
+  Future-dated validation is refused; local bus lifetimes, hops, queues, replay IDs and history are bounded.
+- Added API, detection, PostgreSQL isolation/concurrency and console regression tests. See
+  `docs/enterprise-cycle-2026-12-03.md` for execution evidence and remaining production/product gaps.
+
+### Professional and commercial usability (2026-12-03)
+
+- Console inventory import with read-only preview, reference/asset-cap checks, stable normalized IDs and explicit commit.
+- Tenant-wide simulation aggregates in SQLite/PostgreSQL and the dashboard, independent of pagination. Risk comparisons
+  include only paired, successfully verified terminal simulations; missing evidence stays unknown and regressions stay negative.
+- Bounded inventory analysis admission before snapshot reads: two jobs per instance, one per tenant, slots retained until
+  the actual work finishes after a timeout/disconnect; overload returns `503 ANALYSIS_BUSY` with `Retry-After`.
+- Reject ambiguous HTTP framing/identity headers and malformed or oversized Content-Length without unsafe integer conversion.
+  Unexpected API failures return safe correlated envelopes and security headers, with an error counter and redacted diagnostics.
+- API client handles all standard Headers forms, fixes session credential precedence, disallows non-API destinations,
+  rejects redirects, omits cookies, propagates caller cancellation and exposes bounded retry guidance.
+- Future subscriptions cannot enable features early. New administrator-only unit-economics scenarios calculate contribution,
+  break-even, target-margin pricing, CAC/churn-conditioned LTV and run-cost sensitivity using validated decimal inputs.
+- Added a sourced commercial assessment that separates implemented features, production verification and unproven profitability.
+- Removed the obsolete CPython CVE-2026-82049 image-scan exception after checking the upstream 3.13 backport;
+  the vulnerability is subject to the ordinary image gate again.
+- Rebuilt Caddy 2.11.9 with checksum-locked `compress v1.20.2` and `x/net v0.62.0` to fix the two waived Go
+  advisories. The digest-pinned build verifies modules and compiles offline; the image policy now has no advisory
+  exceptions. Verified local TLS, authenticated reverse proxying and the create/review/approve/verify lifecycle.
+
 ### Round 9 (2026-12-03)
 No high-severity findings this round; twelve medium ones fixed.
 - **Helm with AWS Secrets Manager / Vault (pods never started)**: every pod mounted the `art-sim-secrets` Kubernetes

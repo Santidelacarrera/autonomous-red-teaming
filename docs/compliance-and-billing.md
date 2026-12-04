@@ -46,7 +46,7 @@ None of these means "compliant". Every report carries disclaimers saying so.
 
 ### API
 
-`GET /api/v1/compliance/report?framework=<soc2-tsc|iso27001-2022|nist-csf-2.0|cis-v8>&format=<json|markdown>`
+`GET /api/v1/compliance/report?framework=<soc2-tsc|iso27001-2022|nist-csf-2.0|cis-v8>&format=<json|markdown|pdf>`
 — `compliance:read`, held **only by the `platform_admin` role**, and only when the caller's organization is the
 configured platform organization (`ART_PLATFORM_ORGANIZATION_ID`; unset = nobody can read it, fail closed;
 development defaults it to `default`). The report describes the platform (attestations, owners, references), not a
@@ -54,7 +54,8 @@ tenant, so a tenant administrator is refused (`403`, audited). A role claim insi
 enough. `platform_admin` carries no tenant-administration capability and tenant runs stay mediated by organization.
 A tenant-facing compliance report would need tenant-scoped evidence, which is **not built**. `409 RESULT_NOT_AVAILABLE` when not composed (production composition
 leaves it off: the runtime image does not contain the repository's docs/tests to inspect).
-Markdown only: **PDF output is not implemented** (print the Markdown/HTML from your own tooling).
+PDF output is implemented and is available from Governance to authorized platform operators; the same evidence
+qualifications apply to JSON, Markdown and PDF. A PDF is not a certification.
 
 ## Plans, entitlements and metering (`art_sim.billing`)
 
@@ -72,6 +73,20 @@ Markdown only: **PDF output is not implemented** (print the Markdown/HTML from y
   period, used/limit/remaining per metric, features and a **non-binding invoice preview**.
 
 Market price research to help the operator choose prices: [pricing-benchmark](pricing-benchmark.md).
+
+### Unit-economics scenarios
+
+`POST /api/v1/billing/unit-economics` requires `billing:read` (tenant administrator), applies the admin rate limit
+and accepts a `UnitEconomicsScenario`. All monetary amounts and percentages are finite nonnegative **decimal strings**;
+counts are strict integers. Required inputs include list price, infrastructure, runs and their cost, support time and rate,
+payment fees, fixed operating cost and paying customers. Optional CAC/churn remain unknown when absent.
+The computation is read-only: nothing is charged, persisted or fetched from another tenant or a payment provider.
+It works independently of whether billing plans have been configured. The console exposes it under Governance.
+
+The result explains contribution, operating break-even (customer count rounded up), a minimum list price for an editable
+contribution-margin target, CAC payback, simplified contribution LTV and sensitivity to run volume. Negative contribution
+has no reachable break-even; zero/missing churn has no finite LTV. Missing results are `null`, not zero. See
+[commercial-readiness.md](commercial-readiness.md) for formulas, exclusions and the remaining validation work.
 
 ### Hypothetical launch plans (`art_sim.billing.examples`)
 

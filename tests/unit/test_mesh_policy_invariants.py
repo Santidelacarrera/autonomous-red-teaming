@@ -42,6 +42,7 @@ def _build(org_ok: bool, expired: bool, scope: str, certainty: Certainty, valida
         allowed_assets=frozenset({"a1"} if scope != "asset" else {"other"}),
         allowed_environments=frozenset({"lab"} if scope != "environment" else {"prod"}),
         allowed_keys=frozenset({"k"} if scope != "key" else {"other"}),
+        allow_automatic_execution=True,
     )
     finding = Finding(organization_id=ORG, asset_id="a1", rule_id="R", certainty=certainty, evidence_ref="e", detected_by="agent:detection")
     artifact = PatchArtifact(

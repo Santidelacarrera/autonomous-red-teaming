@@ -30,6 +30,7 @@ from art_sim.billing import (
     Plan,
     SubscriptionRegistry,
 )
+from art_sim.detection import DetectionService, InMemoryDetectionStore
 from art_sim.domain.exceptions import ConfigurationError
 from art_sim.intel.attack_catalog import attack_source_from_environment
 from art_sim.inventory import (
@@ -126,6 +127,7 @@ def create_local_app() -> FastAPI:
         SubscriptionRegistry(development_default_plan_id="development"),
         InMemoryUsageLedger(),
     )
+    inventory_store = InMemoryInventoryStore()
     return create_app(
         SimulationService(
             store,
@@ -147,7 +149,8 @@ def create_local_app() -> FastAPI:
         # Development only: an unlimited, unpriced plan for every organization and an in-memory
         # (non-durable) usage ledger. Production composition leaves billing unconfigured.
         entitlements=entitlements,
-        inventory_service=InventoryService(InMemoryInventoryStore(), intel_source_from_environment(), entitlements),
+        inventory_service=InventoryService(inventory_store, intel_source_from_environment(), entitlements),
+        detection_service=DetectionService(InMemoryDetectionStore(), inventory_store),
         compliance_service=_compliance_service(),
         # Development only: synthetic lab asset per organization (art_sim.mesh.lab); never real infrastructure.
         attack_source=attack_source,

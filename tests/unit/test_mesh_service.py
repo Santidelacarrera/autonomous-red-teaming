@@ -33,7 +33,7 @@ def build(store: InMemoryMeshStore, adapters: dict[str, LabConfigAdapter]) -> Me
     def make(org: str) -> MeshOrchestrator | None:
         if org not in adapters:
             return None
-        policy = Policy(organization_id=org, version="p1", expires_at=NOW + timedelta(days=1),
+        policy = Policy(organization_id=org, version="p1", expires_at=NOW + timedelta(days=1), allow_automatic_execution=True,
                         allowed_assets=frozenset({"lab-1"}), allowed_environments=frozenset({"lab"}),
                         allowed_keys=frozenset({"public_access", "tls_min"}))
         return MeshOrchestrator(org, adapters[org], RULES, policy)
@@ -264,7 +264,7 @@ async def test_listing_is_paginated_and_counts_closed_history() -> None:
 
 
 async def test_circuit_breaker_is_a_sliding_window_not_a_lifetime_cap() -> None:
-    pol = Policy(organization_id="org-a", version="p", expires_at=NOW + timedelta(days=2),
+    pol = Policy(organization_id="org-a", version="p", expires_at=NOW + timedelta(days=2), allow_automatic_execution=True,
                  allowed_assets=frozenset({"lab-1"}), allowed_environments=frozenset({"lab"}),
                  allowed_keys=frozenset({"public_access"}), max_executions_per_asset=2, execution_window_minutes=60)
     adapter = LabConfigAdapter("org-a", {"lab-1": ("lab", {"public_access": True})})
@@ -350,7 +350,7 @@ async def test_an_old_validation_does_not_authorise_a_late_approval() -> None:
 
 
 def _policy(org: str, days: int = 2, keys: tuple[str, ...] = ("public_access",)) -> Policy:
-    return Policy(organization_id=org, version="p", expires_at=NOW + timedelta(days=days), allowed_assets=frozenset({"lab-1"}),
+    return Policy(organization_id=org, version="p", expires_at=NOW + timedelta(days=days), allow_automatic_execution=True, allowed_assets=frozenset({"lab-1"}),
                   allowed_environments=frozenset({"lab"}), allowed_keys=frozenset(keys))
 
 
