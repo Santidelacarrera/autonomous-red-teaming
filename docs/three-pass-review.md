@@ -71,6 +71,10 @@ Estado: IMPLEMENTED / TESTED local; aceptación remota en la PR enlazada abajo.
   con métrica y diagnóstico; los errores anteriores a la escritura continúan rechazándola.
 - Se corrigió la compilación del test WebCrypto sin añadir dependencias runtime.
   El verificador se prueba con SHA-256 real del entorno Node, sin sustituir el algoritmo.
+- La inspección de los informes CodeQL detectó una ruta de log injection en el
+  diagnóstico de auditoría. Además de la validación de IDs al entrar en la API, el
+  propio sink elimina CR/LF. La prueba de la subida SARIF conserva explícitamente
+  las dos restricciones: repositorio público y rama principal.
 - Regresión local completa de unitarios: **718 passed**. Consola: **178 passed**,
   build/typecheck/lint correctos. Ruff, mypy strict (339 archivos) y Bandit correctos.
   `npm audit` no informa vulnerabilidades y `pip-audit -r requirements.lock` no encuentra

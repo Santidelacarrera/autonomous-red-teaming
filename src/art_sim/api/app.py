@@ -485,8 +485,9 @@ def create_app(
             _LOGGER.error(
                 "security audit append failed after commit: event=%s request_id=%s run_id=%s",
                 event_type.value,
-                request.state.request_id,
-                run_id,
+                # Keep the log sink safe independently of upstream ID validation.
+                str(request.state.request_id).replace("\r", "").replace("\n", ""),
+                str(run_id).replace("\r", "").replace("\n", ""),
             )
 
     audited_denials: dict[tuple[str, str], int] = {}

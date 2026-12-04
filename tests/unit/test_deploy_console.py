@@ -95,10 +95,10 @@ def test_ci_container_job_is_gated_and_only_publishes_from_main_or_tags() -> Non
     assert "art_sim.api.serve" in smoke and "art_sim.worker.serve" in smoke and "alembic" in smoke
 
 
-def test_scorecard_sarif_upload_has_the_private_repository_guard() -> None:
+def test_scorecard_sarif_upload_requires_a_public_default_branch() -> None:
     steps = _yaml(".github/workflows/scorecard.yml")["jobs"]["analysis"]["steps"]
     upload = next(step for step in steps if "upload-sarif" in step.get("uses", ""))
-    assert upload["if"] == "github.event.repository.private == false"
+    assert upload["if"] == "github.event.repository.private == false && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
 
 
 def test_supabase_and_rehearsal_overlays_cover_the_worker() -> None:
