@@ -57,6 +57,8 @@ Estado: IMPLEMENTED / TESTED local; aceptación remota en la PR enlazada abajo.
   revisión de trabajo se usa el CLI oficial v5.7.0, con archivo verificado por SHA-256,
   `--commit` explícito y el mismo resultado SARIF; no se simula analizar la rama principal.
   Se conservan los resultados y los permisos de lectura de metadata necesarios para los checks.
+  Su consulta GraphQL de historial también incluye issues/comentarios: se concede
+  `issues: read`, sin acceso de escritura, para evitar que esa consulta falle en repos privados.
 - CI y CodeQL cancelan ejecuciones obsoletas de la misma referencia, conservando la
   ejecución del commit vigente; no se cancelan checks del commit final para aprobarlo.
   Los mismos workflows admiten disparo manual de una referencia, sin omitir sus gates;

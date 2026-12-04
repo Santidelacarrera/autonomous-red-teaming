@@ -26,6 +26,8 @@ jobs:
       contents: read
       actions: read
       checks: read
+      # Scorecard's GraphQL history query also reads issues/comments.
+      issues: read
       pull-requests: read
       statuses: read
       security-events: write
