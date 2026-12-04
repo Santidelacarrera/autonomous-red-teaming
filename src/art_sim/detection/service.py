@@ -48,6 +48,7 @@ MAX_EVENT_AGE = timedelta(days=7)
 MAX_CLOCK_SKEW = timedelta(minutes=5)
 RULES_VERSION = "1.0"
 RULE_IDS = ("authentication.failures.v1", "configuration.insecure.v1", "vulnerability.critical.v1")
+_RULE_CATEGORIES = dict(zip(RULE_IDS, (EventCategory.AUTHENTICATION, EventCategory.CONFIGURATION, EventCategory.VULNERABILITY), strict=True))
 _SEVERITY_RANK = {level: index for index, level in enumerate(DetectionSeverity)}
 
 
@@ -400,6 +401,26 @@ class DetectionService:
             )
         ):
             raise IncidentStateError("Verification must be a later successful observation of the same asset, collector and control")
+        # Cooldown suppresses duplicate detections, not contradictory evidence. A later
+        # negative observation must invalidate an older verification even if no new rule
+        # detection was emitted. Equal timestamps cannot establish a safe ordering.
+        for row in snapshot.events:
+            observed = row.event
+            if row.collector_id != incident.collector_id or observed.occurred_at < event.occurred_at:
+                continue
+            negative = (
+                observed.category is EventCategory.CONFIGURATION and observed.configuration_state is ConfigurationState.INSECURE
+                or observed.category is EventCategory.AUTHENTICATION and observed.outcome is EventOutcome.FAILURE
+                or observed.category is EventCategory.VULNERABILITY
+                or observed.category is EventCategory.VERIFICATION and observed.outcome is EventOutcome.FAILURE
+            )
+            if negative and any(
+                observed.category in (_RULE_CATEGORIES.get(item.rule_id), EventCategory.VERIFICATION)
+                and (item.rule_id != RULE_IDS[0] or observed.control is None and observed.vulnerability_id is None)
+                and _key(item.rule_id, observed, row.collector_id) == incident.correlation_key
+                for item in related
+            ):
+                raise IncidentStateError("A later contradictory observation requires newer verification evidence")
         return event.event_id
 
     async def append_playbook(

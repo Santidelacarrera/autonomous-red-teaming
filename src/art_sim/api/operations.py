@@ -46,6 +46,7 @@ class OperationsNotConfigured(Exception):
 def install_operations_routes(
     app: FastAPI, service: DetectionService | None, inventory: InventoryService | None,
     *, require: Require, throttle: Throttle, record: Record, error: Error, mfa_required: bool = False,
+    audit_ready: Callable[[], Awaitable[None]], committed: Record,
 ) -> None:
     workload = AnalysisWorkload(capacity=4)
     playbooks = PlaybookService(service, inventory) if service is not None and inventory is not None else None
@@ -108,9 +109,10 @@ def install_operations_routes(
         identity: Principal = Depends(require(Permission.TELEMETRY_INGEST)),  # noqa: B008
     ) -> dict[str, object]:
         await throttle(request, identity.organization_id, RateLimitPolicy("telemetry_ingest", 30))
+        await audit_ready()
         collector = sha256(f"{identity.issuer}\x00{identity.subject}".encode()).hexdigest()
         result = await bounded(identity, lambda: configured().ingest(identity.organization_id, batch, collector))
-        await record(request, SecurityEventType.TELEMETRY_INGESTED, "succeeded", identity)
+        await committed(request, SecurityEventType.TELEMETRY_INGESTED, "succeeded", identity)
         return result.model_dump(mode="json")
 
     @app.get("/api/v1/telemetry/events", tags=["operations"])
@@ -162,8 +164,9 @@ def install_operations_routes(
         if mfa_required and change.status in (IncidentStatus.RESOLVED, IncidentStatus.CLOSED) and not identity.authentication.mfa_satisfied:
             await record(request, SecurityEventType.MFA_FAILURE, "denied", identity)
             raise HTTPException(status_code=403, detail="MFA_REQUIRED")
+        await audit_ready()
         updated = await bounded(identity, lambda: configured().update_incident(identity.organization_id, incident_id, change, identity.subject))
-        await record(request, SecurityEventType.INCIDENT_CHANGED, "succeeded", identity)
+        await committed(request, SecurityEventType.INCIDENT_CHANGED, "succeeded", identity)
         return updated.model_dump(mode="json")
 
     @app.get("/api/v1/playbooks", tags=["playbooks"])
@@ -179,8 +182,9 @@ def install_operations_routes(
         if playbooks is None:
             raise OperationsNotConfigured
         await throttle(request, identity.organization_id, RateLimitPolicy("investigation", 10))
+        await audit_ready()
         updated = await playbooks.run(identity.organization_id, incident_id, payload, identity.subject)
-        await record(request, SecurityEventType.PLAYBOOK_COMPLETED, "succeeded", identity)
+        await committed(request, SecurityEventType.PLAYBOOK_COMPLETED, "succeeded", identity)
         return updated.model_dump(mode="json")
 
     @app.get("/api/v1/operations/report", tags=["operations"])

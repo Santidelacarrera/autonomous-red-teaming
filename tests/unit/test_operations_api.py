@@ -129,3 +129,24 @@ async def test_sensitive_incident_transitions_require_configured_mfa(lab):  # ty
     assert response.status_code == 403 and response.json()["error"]["code"] == "MFA_REQUIRED"
     retained = await client.get(f"/api/v1/incidents/{incident}", headers=headers("viewer"))
     assert retained.json()["status"] == "open" and retained.json()["version"] == 1
+
+
+@pytest.mark.parametrize("later_category", ["configuration", "verification"])
+async def test_cooldown_does_not_hide_evidence_contradicting_a_verification(lab, later_category: str):  # type: ignore[no-untyped-def]
+    client, asset, now = lab
+    initial = await client.post("/api/v1/telemetry/events", headers=headers(), json={"events": [observation(asset, now)]})
+    incident = initial.json()["incident_ids"][0]
+    old = observation(asset, now, category="verification", configuration_state=None, outcome="success", occurred_at=(now-timedelta(seconds=30)).isoformat())
+    await client.post("/api/v1/telemetry/events", headers=headers(), json={"events": [old]})
+    negative = observation(asset, now, occurred_at=(now-timedelta(seconds=20)).isoformat(), **(
+        {"category": "verification", "configuration_state": None, "outcome": "failure"} if later_category == "verification" else {}
+    ))
+    result = await client.post("/api/v1/telemetry/events", headers=headers(), json={"events": [negative]})
+    assert result.status_code == 202 and result.json()["detections_created"] == 0
+    update = {"expected_version": 1, "status": "resolved", "reason": "Review the last collector evidence.", "verification_event_id": old["event_id"]}
+    assert (await client.post(f"/api/v1/incidents/{incident}/update", headers=headers("operator"), json=update)).status_code == 409
+    proof = (await client.get(f"/api/v1/incidents/{incident}/evidence", headers=headers())).json()
+    assert proof["verification_candidates"] == []
+    new = {**old, "event_id": str(uuid4()), "occurred_at": (now-timedelta(seconds=10)).isoformat()}
+    await client.post("/api/v1/telemetry/events", headers=headers(), json={"events": [new]})
+    assert (await client.post(f"/api/v1/incidents/{incident}/update", headers=headers("operator"), json={**update, "verification_event_id": new["event_id"]})).status_code == 200

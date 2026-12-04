@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Three-pass operational hardening
+
+- Security intake, incident updates and playbooks now apply the shared audit availability
+  gate before mutation and retain truthful outcomes if completion auditing fails after commit.
+- Incident resolution rejects stale verification when a later matching negative observation
+  exists, including observations that did not emit a new detection during the cooldown.
+- Integrated upstream PR #54 without discarding its authorization and audit protections.
+
 ### Round 10 (2026-12-03)
 One high-severity finding (CI) and four medium ones fixed, plus low-severity fixes.
 - **CI gate could not fail (high)**: the "fails if database/Redis tests were silently skipped" step piped into `tee`

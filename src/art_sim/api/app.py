@@ -601,6 +601,7 @@ def create_app(
     install_operations_routes(
         app, detection_service, inventory_service,
         require=require, throttle=limit, record=emit, error=error,
+        audit_ready=audit_ready, committed=emit_committed,
         mfa_required=security.mfa_required_for_sensitive_actions,
     )
 
