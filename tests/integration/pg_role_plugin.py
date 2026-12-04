@@ -55,6 +55,9 @@ async def rls_database() -> AsyncGenerator[tuple[str, str]]:
         await owner.execute(f'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "{role}"')
         await owner.execute(f'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO "{role}"')
         await owner.execute(f'REVOKE ALL ON TABLE alembic_version FROM "{role}"')  # as deploy/postgres/app-role.sql
+        await owner.execute(f'REVOKE UPDATE, DELETE ON security_events, security_detections FROM "{role}"')
+        await owner.execute(f'REVOKE DELETE ON security_incidents FROM "{role}"')
+        await owner.execute(f'REVOKE INSERT, UPDATE, DELETE ON security_replay_tombstones, security_retention_receipts FROM "{role}"')
     finally:
         await owner.close()
     try:

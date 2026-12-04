@@ -23,6 +23,7 @@ from art_sim.detection.models import (
     Detection,
     DetectionSnapshot,
     IncidentStatus,
+    ReplayRecord,
     SecurityIncident,
     StoredEvent,
 )
@@ -30,13 +31,14 @@ from art_sim.detection.store import (
     MAX_DETECTIONS_PER_ORGANIZATION,
     MAX_EVENTS_PER_ORGANIZATION,
     MAX_INCIDENTS_PER_ORGANIZATION,
+    MAX_RETAINED_BYTES,
     DetectionConflictError,
     DetectionLimitError,
     DetectionStoreError,
 )
 
 _SCOPE = "SELECT set_config('app.scope','tenant',true), set_config('app.organization_id',$1,true)"
-_TABLES = ("security_events", "security_detections", "security_incidents")
+_TABLES = ("security_events", "security_detections", "security_incidents", "security_replay_tombstones", "security_retention_receipts")
 T = TypeVar("T", bound=BaseModel)
 
 
@@ -204,6 +206,31 @@ class PostgresDetectionStore:
         except DB_ERRORS as exc:
             raise DetectionStoreError("Incident evidence could not be read") from exc
 
+    async def replay_records(self, organization_id: str, event_ids: tuple[UUID, ...]) -> dict[UUID, ReplayRecord]:
+        if len(event_ids) > 100:
+            raise ValueError("Replay lookups are bounded to one event batch")
+        if not event_ids:
+            return {}
+        try:
+            async with self._read_connection(organization_id) as conn:
+                rows = await conn.fetch("SELECT event_id,collector_id,content_sha256 FROM security_replay_tombstones WHERE organization_id=$1 AND event_id=ANY($2::uuid[])", organization_id, list(event_ids))
+            return {row["event_id"]: ReplayRecord(event_id=row["event_id"], collector_id=row["collector_id"], content_sha256=row["content_sha256"]) for row in rows}
+        except DB_ERRORS as exc:
+            raise DetectionStoreError("Archived replay evidence could not be read") from exc
+
+    async def retention_usage(self, organization_id: str) -> dict[str, int]:
+        try:
+            async with self._read_connection(organization_id) as conn:
+                row = await conn.fetchrow(
+                    "SELECT (SELECT COALESCE(sum(payload_bytes),0) FROM security_events WHERE organization_id=$1) + "
+                    "(SELECT COALESCE(sum(payload_bytes),0) FROM security_detections WHERE organization_id=$1) + "
+                    "(SELECT COALESCE(sum(payload_bytes),0) FROM security_incidents WHERE organization_id=$1) AS bytes, "
+                    "(SELECT count(*) FROM security_replay_tombstones WHERE organization_id=$1) AS replay_ids", organization_id,
+                )
+            return {"retained_bytes": int(row["bytes"]), "replay_ids": int(row["replay_ids"])}
+        except DB_ERRORS as exc:
+            raise DetectionStoreError("Security storage usage could not be read") from exc
+
     async def commit(
         self, organization_id: str, events: Sequence[StoredEvent],
         detections: Sequence[Detection], incidents: Sequence[SecurityIncident],
@@ -232,6 +259,9 @@ class PostgresDetectionStore:
                     or int(counts["incidents"]) > MAX_INCIDENTS_PER_ORGANIZATION
                 ):
                     raise DetectionLimitError("Detection retention capacity reached")
+                usage = await self.retention_usage(organization_id)
+                if usage["retained_bytes"] > MAX_RETAINED_BYTES:
+                    raise DetectionLimitError("Security evidence byte capacity reached")
         except DB_ERRORS as exc:
             raise DetectionStoreError("Detection state could not be committed") from exc
 
@@ -330,7 +360,7 @@ class PostgresDetectionStore:
                 scope = await conn.fetchval("SELECT current_setting('app.scope',true)")
                 unsafe = await conn.fetchval("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user")
                 rows = await conn.fetch(
-                    "SELECT relname,relrowsecurity,relforcerowsecurity FROM pg_class c "
+                    "SELECT relname,relrowsecurity,relforcerowsecurity,pg_has_role(current_user,c.relowner,'MEMBER') AS owner FROM pg_class c "
                     "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND relname=ANY($1::text[])",
                     list(_TABLES),
                 )
@@ -338,11 +368,17 @@ class PostgresDetectionStore:
                     raise DetectionStoreError("Detection storage requires an unprivileged scoped connection pool")
                 if len(rows) != len(_TABLES) or any(not r["relrowsecurity"] or not r["relforcerowsecurity"] for r in rows):
                     raise DetectionStoreError("Detection schema or forced row-level security is missing")
+                if any(r["owner"] for r in rows):
+                    raise DetectionStoreError("Detection storage requires a role without schema ownership")
                 for table in _TABLES:
-                    privileges = ("SELECT", "INSERT", "UPDATE") if table == "security_incidents" else ("SELECT", "INSERT")
+                    privileges = ("SELECT", "INSERT", "UPDATE") if table == "security_incidents" else ("SELECT",) if table in ("security_replay_tombstones", "security_retention_receipts") else ("SELECT", "INSERT")
                     for privilege in privileges:
                         if not await conn.fetchval("SELECT has_table_privilege(current_user,$1,$2)", f"public.{table}", privilege):
                             raise DetectionStoreError("Detection storage privileges are incomplete")
+                    forbidden = ("INSERT", "UPDATE", "DELETE") if table in ("security_replay_tombstones", "security_retention_receipts") else ("DELETE",) if table == "security_incidents" else ("UPDATE", "DELETE")
+                    for privilege in forbidden:
+                        if await conn.fetchval("SELECT has_table_privilege(current_user,$1,$2)", f"public.{table}", privilege):
+                            raise DetectionStoreError("Detection API role has forbidden evidence maintenance privileges")
         except DB_ERRORS as exc:
             raise DetectionStoreError("Detection storage is unavailable") from exc
 

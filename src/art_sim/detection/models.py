@@ -257,3 +257,11 @@ class IngestReceipt(BaseModel):
     incidents_created: int
     incident_ids: tuple[UUID, ...]
     source_basis: str = "authorized-source-observations; deterministic rules; no confirmed compromise"
+
+
+class ReplayRecord(BaseModel):
+    """Compact immutable binding retained after an archived event leaves live storage."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    event_id: UUID
+    collector_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$")
+    content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")

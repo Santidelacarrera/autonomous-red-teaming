@@ -24,17 +24,22 @@
 # non-zero on any verification failure. Safe to run repeatedly; it never touches a real
 # deployment's database — only containers it creates and removes itself.
 set -euo pipefail
+umask 077
 
-SOURCE_CONTAINER="art-sim-dr-drill-source"
-RECOVERY_CONTAINER="art-sim-dr-drill-recovery"
-NETWORK="art-sim-dr-drill-net"
+DRILL_ID="$(openssl rand -hex 8)"
+SOURCE_CONTAINER="art-sim-dr-drill-source-${DRILL_ID}"
+RECOVERY_CONTAINER="art-sim-dr-drill-recovery-${DRILL_ID}"
+NETWORK="art-sim-dr-drill-net-${DRILL_ID}"
+# Cleanup is restricted to immutable IDs returned by successful creates in this run.
+# A failed create must never authorize deletion of an existing resource with that name.
+SOURCE_CONTAINER_ID=""
+RECOVERY_CONTAINER_ID=""
+NETWORK_ID=""
 PG_IMAGE="postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d"
 # Generated fresh for this disposable container on every run (never a literal secret
 # checked into the script) -- it never outlives the drill and is used nowhere else.
 PG_PASSWORD="$(openssl rand -hex 16)"
 DB_NAME="artsim"
-SOURCE_PORT="55433"
-RECOVERY_PORT="55434"
 WORKDIR="$(mktemp -d)"
 BACKUP_FILE="${WORKDIR}/backup.dump"
 
@@ -43,7 +48,13 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Run a PostgreSQL client tool inside the given container (version-matched to its server).
 pgx() {
   local container="$1"; shift
-  docker exec -i -e PGPASSWORD="${PG_PASSWORD}" "${container}" "$@"
+  if [ "$1" = "psql" ]; then
+    shift
+    # SQL failures (including fixture/verification failures) must stop the drill.
+    docker exec -i -e PGPASSWORD="${PG_PASSWORD}" "${container}" psql -X -v ON_ERROR_STOP=1 "$@"
+  else
+    docker exec -i -e PGPASSWORD="${PG_PASSWORD}" "${container}" "$@"
+  fi
 }
 
 log() { printf '[dr-drill] %s\n' "$1"; }
@@ -51,20 +62,50 @@ fail() { printf '[dr-drill] FAIL: %s\n' "$1" >&2; exit 1; }
 
 cleanup() {
   log "tearing down drill containers"
-  docker rm -f "${SOURCE_CONTAINER}" "${RECOVERY_CONTAINER}" >/dev/null 2>&1 || true
-  docker network rm "${NETWORK}" >/dev/null 2>&1 || true
+  if [ -n "${SOURCE_CONTAINER_ID}" ]; then
+    docker rm -f "${SOURCE_CONTAINER_ID}" >/dev/null 2>&1 || true
+  fi
+  if [ -n "${RECOVERY_CONTAINER_ID}" ]; then
+    docker rm -f "${RECOVERY_CONTAINER_ID}" >/dev/null 2>&1 || true
+  fi
+  if [ -n "${NETWORK_ID}" ]; then
+    docker network rm "${NETWORK_ID}" >/dev/null 2>&1 || true
+  fi
   rm -rf "${WORKDIR}"
 }
 trap cleanup EXIT
 
-# One md5 per seeded table over its rows' text form (order-independent), so a restore that keeps the
-# counts but alters content is caught. Same server major and TZ in both containers keep it comparable.
+# Fingerprint every public table, including later evidence/retention migrations, rather
+# than a stale list of coordination tables. Catalog names are SQL-quoted by PostgreSQL.
+# Same server major and TZ in both containers keep the text representation comparable.
 content_checksums() {
-  local sql="" t
-  for t in simulation_runs workflow_checkpoints simulation_results audit_events inventory_assets            inventory_findings usage_events mesh_incidents mesh_audit; do
-    sql="${sql}${sql:+ UNION ALL }SELECT '${t}:' || coalesce(md5(string_agg(x::text, '' ORDER BY x::text)), '-') FROM ${t} x"
-  done
-  pgx "$1" psql -U postgres -d "${DB_NAME}" -At -c "${sql}"
+  pgx "$1" psql -v ON_ERROR_STOP=1 -U postgres -d "${DB_NAME}" -At <<'SQL'
+SELECT format(
+  'SELECT %L || count(*)::text || '':'' || coalesce(md5(string_agg(x::text, '''' ORDER BY x::text)), ''-'') FROM %I.%I x',
+  tablename || ':', schemaname, tablename)
+FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename
+\gexec
+SQL
+}
+
+assert_rls() {
+  local failures
+  failures="$(pgx "$1" psql -v ON_ERROR_STOP=1 -U postgres -d "${DB_NAME}" -At <<'SQL'
+SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname <> 'alembic_version'
+AND (NOT c.relrowsecurity OR NOT c.relforcerowsecurity
+     OR NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid))
+ORDER BY c.relname;
+SQL
+)"
+  [ -z "${failures}" ] || fail "application tables lack forced row-level security/policies: ${failures}"
+}
+
+rls_snapshot() {
+  pgx "$1" psql -v ON_ERROR_STOP=1 -U postgres -d "${DB_NAME}" -At <<'SQL'
+SELECT json_build_array(schemaname, tablename, policyname, permissive, roles, cmd, qual, with_check)::text
+FROM pg_policies WHERE schemaname = 'public' ORDER BY tablename, policyname;
+SQL
 }
 
 wait_for_postgres() {
@@ -73,7 +114,7 @@ wait_for_postgres() {
   # `docker exec pg_isready` succeeds during that first phase, so it races the restart and a
   # client connecting right after sees "server closed the connection unexpectedly". Require the
   # ready banner twice (temporary + final server) AND a successful TCP probe (inside the container).
-  local container="$1" port="$2" banners
+  local container="$1" banners
   for _ in $(seq 1 90); do
     banners="$(docker logs "${container}" 2>&1 | grep -c 'database system is ready to accept connections' || true)"
     if [ "${banners}" -ge 2 ] && pgx "${container}" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then
@@ -85,11 +126,15 @@ wait_for_postgres() {
 }
 
 log "step 1/9: starting disposable source PostgreSQL"
-docker network create "${NETWORK}" >/dev/null
-docker run -d --name "${SOURCE_CONTAINER}" --network "${NETWORK}" \
+NETWORK_ID="$(docker network create "${NETWORK}")"
+SOURCE_CONTAINER_ID="$(docker run -d --name "${SOURCE_CONTAINER}" --network "${NETWORK}" \
   -e POSTGRES_PASSWORD="${PG_PASSWORD}" -e POSTGRES_DB="${DB_NAME}" \
-  -p "${SOURCE_PORT}:5432" "${PG_IMAGE}" >/dev/null
-wait_for_postgres "${SOURCE_CONTAINER}" "${SOURCE_PORT}"
+  -p "127.0.0.1::5432" "${PG_IMAGE}")"
+wait_for_postgres "${SOURCE_CONTAINER}"
+SOURCE_BINDING="$(docker port "${SOURCE_CONTAINER_ID}" 5432/tcp)"
+SOURCE_PORT="${SOURCE_BINDING##*:}"
+[[ "${SOURCE_BINDING}" = 127.0.0.1:* && "${SOURCE_PORT}" =~ ^[0-9]+$ ]] \
+  || fail "source database did not receive a loopback-only port"
 
 SOURCE_DSN="postgresql://postgres:${PG_PASSWORD}@127.0.0.1:${SOURCE_PORT}/${DB_NAME}"
 
@@ -116,6 +161,9 @@ VALUES ('dr-org', gen_random_uuid(), :run_id, '{}');
 SQL
 
 log "step 4/9: recording pre-failure evidence (row counts + backup checksum)"
+assert_rls "${SOURCE_CONTAINER}"
+PRE_RLS="$(rls_snapshot "${SOURCE_CONTAINER}")"
+[ -n "${PRE_RLS}" ] || fail "source database has no tenant policy definitions"
 PRE_COUNTS="$(pgx "${SOURCE_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c \
   "SELECT count(*) FROM simulation_runs UNION ALL SELECT count(*) FROM workflow_checkpoints UNION ALL SELECT count(*) FROM simulation_results UNION ALL SELECT count(*) FROM audit_events UNION ALL SELECT count(*) FROM inventory_assets UNION ALL SELECT count(*) FROM inventory_findings UNION ALL SELECT count(*) FROM usage_events UNION ALL SELECT count(*) FROM mesh_incidents UNION ALL SELECT count(*) FROM mesh_audit" \
   | tr '\n' ',')"
@@ -128,11 +176,10 @@ log "step 5/9: injecting a controlled failure (killing the source container)"
 docker kill "${SOURCE_CONTAINER}" >/dev/null
 
 log "step 6/9: starting an isolated recovery PostgreSQL (separate identity/network)"
-docker run -d --name "${RECOVERY_CONTAINER}" --network "${NETWORK}" \
+RECOVERY_CONTAINER_ID="$(docker run -d --name "${RECOVERY_CONTAINER}" --network "${NETWORK}" \
   -e POSTGRES_PASSWORD="${PG_PASSWORD}" -e POSTGRES_DB="${DB_NAME}" \
-  -p "${RECOVERY_PORT}:5432" "${PG_IMAGE}" >/dev/null
-wait_for_postgres "${RECOVERY_CONTAINER}" "${RECOVERY_PORT}"
-RECOVERY_DSN="postgresql://postgres:${PG_PASSWORD}@127.0.0.1:${RECOVERY_PORT}/${DB_NAME}"
+  "${PG_IMAGE}")"
+wait_for_postgres "${RECOVERY_CONTAINER}"
 
 log "step 7/9: restoring the backup into the isolated recovery instance"
 pgx "${RECOVERY_CONTAINER}" pg_restore -U postgres -d "${DB_NAME}" --no-owner --exit-on-error < "${BACKUP_FILE}"
@@ -145,14 +192,12 @@ EXPECTED_HEAD="$(cd "${REPO_ROOT}" && python -m alembic -c alembic.ini heads | a
 [ "${RECOVERED_VERSION}" = "${EXPECTED_HEAD}" ]   || fail "recovered schema is at ${RECOVERED_VERSION}, expected head ${EXPECTED_HEAD}"
 log "recovered schema is at the expected head ${RECOVERED_VERSION}"
 
-# The tenant boundary (migrations 0003-0006) must survive a restore: a backup that silently drops the
-# policies would reopen every tenant's data on recovery.
-RLS_FORCED="$(pgx "${RECOVERY_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c \
-  "SELECT count(*) FROM pg_class WHERE relkind='r' AND relrowsecurity AND relforcerowsecurity")"
-POLICIES="$(pgx "${RECOVERY_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c "SELECT count(*) FROM pg_policies")"
-[ "${RLS_FORCED}" = "13" ] && [ "${POLICIES}" = "14" ] \
-  || fail "row-level security did not survive the restore (forced tables=${RLS_FORCED}, policies=${POLICIES})"
-log "row-level security survived the restore (13/13 tables forced, 14 policies)"
+# Every application table must retain forced RLS, and policy definitions (not merely
+# their count) must match the migrated source, including future evidence tables.
+assert_rls "${RECOVERY_CONTAINER}"
+POST_RLS="$(rls_snapshot "${RECOVERY_CONTAINER}")"
+[ "${PRE_RLS}" = "${POST_RLS}" ] || fail "tenant policy definitions changed after restore"
+log "forced row-level security and complete policy definitions survived the restore"
 
 POST_COUNTS="$(pgx "${RECOVERY_CONTAINER}" psql -U postgres -d "${DB_NAME}" -At -c \
   "SELECT count(*) FROM simulation_runs UNION ALL SELECT count(*) FROM workflow_checkpoints UNION ALL SELECT count(*) FROM simulation_results UNION ALL SELECT count(*) FROM audit_events UNION ALL SELECT count(*) FROM inventory_assets UNION ALL SELECT count(*) FROM inventory_findings UNION ALL SELECT count(*) FROM usage_events UNION ALL SELECT count(*) FROM mesh_incidents UNION ALL SELECT count(*) FROM mesh_audit" \

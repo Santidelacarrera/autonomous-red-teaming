@@ -1,8 +1,15 @@
 # Autonomous Red Teaming: estado comprobable
 
-Fecha de corte: **2026-12-03**, America/Santiago. Documento rector de estado; los informes
+Fecha de corte: **2026-12-04**, America/Santiago. Documento rector de estado; los informes
 históricos conservan sus fechas. Arquitectura: [ARCHITECTURE.md](ARCHITECTURE.md).
 Ejecución y aceptación: [IMPLEMENTATION_TRACKER.md](IMPLEMENTATION_TRACKER.md).
+
+Actualización MVP: [veinte ciclos de revisión](docs/mvp-20-cycle-review.md). Se añaden
+primera experiencia guiada, observaciones preparadas y enviadas explícitamente,
+colector offline con reanudación vinculada a identidad, preflight estático y archivo
+conservador del tenant con rol de mantenimiento separado. La migración actual es
+`0011`; requiere reprovisionar los permisos del rol de aplicación. Las pruebas de
+código no sustituyen el ensayo del despliegue de un cliente ni demuestran ingresos.
 
 Actualización: [revisión en tres ciclos](docs/three-pass-review.md), con protección ante
 auditoría fallida/verificación obsoleta, lecturas SQL paginadas, exportación de casos con
@@ -33,7 +40,7 @@ playbooks → verificación posterior gobernada**, con consola y persistencia Po
 Contratos, operación y límites: [docs/detection-and-playbooks.md](docs/detection-and-playbooks.md).
 Resultados de las ejecuciones y alcance: [informe del ciclo](docs/enterprise-cycle-2026-12-03.md).
 La configuración local explicita su store en memoria; la composición de producción añade
-el store PostgreSQL y su readiness. El esquema requiere migración 0010 y reprovisión del rol.
+el store PostgreSQL y su readiness. El esquema actual requiere migración 0011 y reprovisión del rol.
 
 ## Evidencia histórica conservada
 

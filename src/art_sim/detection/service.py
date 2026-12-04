@@ -35,6 +35,8 @@ from art_sim.detection.store import (
     MAX_DETECTIONS_PER_ORGANIZATION,
     MAX_EVENTS_PER_ORGANIZATION,
     MAX_INCIDENTS_PER_ORGANIZATION,
+    MAX_REPLAY_RECORDS,
+    MAX_RETAINED_BYTES,
     DetectionConflictError,
     DetectionLimitError,
     DetectionStore,
@@ -110,11 +112,18 @@ class DetectionService:
         async with self._store.lock(organization_id):
             snapshot = await self._store.snapshot(organization_id)
             held = {record.event.event_id: record for record in snapshot.events}
+            archived = await self._store.replay_records(organization_id, tuple(event.event_id for event in batch.events if event.event_id not in held))
             new: list[StoredEvent] = []
             duplicates = 0
             for event in batch.events:
                 digest = _event_hash(event)
                 existing = held.get(event.event_id)
+                previous_archive = archived.get(event.event_id)
+                if previous_archive is not None:
+                    if previous_archive.content_sha256 != digest or previous_archive.collector_id != actor:
+                        raise DetectionConflictError("Archived event ID conflicts with retained replay evidence")
+                    duplicates += 1
+                    continue
                 if existing is not None:
                     if existing.content_sha256 != digest or existing.collector_id != actor:
                         raise DetectionConflictError("Telemetry event ID conflicts with stored evidence")
@@ -492,11 +501,13 @@ class DetectionService:
 
     async def summary(self, organization_id: str) -> dict[str, object]:
         events, detections, counts = await self._store.counts(organization_id)
+        retention = await self._store.retention_usage(organization_id)
         return {
             "data_source": "tenant-security-observations", "durable": self.durable,
             "events": events, "detections": detections, "incidents": sum(counts.values()),
             "incident_status_counts": {status.value: counts.get(status, 0) for status in IncidentStatus},
             "active_incidents": sum(counts.get(status, 0) for status in (IncidentStatus.OPEN, IncidentStatus.INVESTIGATING)),
+            "storage": {**retention, "retained_byte_limit": MAX_RETAINED_BYTES, "replay_id_limit": MAX_REPLAY_RECORDS},
             "rules_version": RULES_VERSION, "rule_ids": list(RULE_IDS),
             "retention_capacity": {
                 "events": MAX_EVENTS_PER_ORGANIZATION, "detections": MAX_DETECTIONS_PER_ORGANIZATION,

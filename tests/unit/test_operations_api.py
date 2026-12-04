@@ -172,3 +172,11 @@ async def test_case_archive_is_complete_integrity_bound_and_tenant_scoped(lab): 
     assert len(payload["events"]) == len(payload["detections"]) == 1
     assert (await client.get(url, headers=headers("collector"))).status_code == 403
     assert (await client.get(url, headers=headers(tenant="foreign"))).status_code == 404
+
+
+async def test_collector_can_bind_a_checkpoint_to_its_verified_identity_only(lab):  # type: ignore[no-untyped-def]
+    client, _, _ = lab
+    identity = await client.get("/api/v1/telemetry/identity?organization_id=foreign", headers=headers("collector", subject="machine-1"))
+    assert identity.status_code == 200
+    assert identity.json() == {"organization_id": "acme", "collector_id": sha256(b"art-sim-development\x00machine-1").hexdigest()}
+    assert (await client.get("/api/v1/telemetry/identity", headers=headers("viewer"))).status_code == 403

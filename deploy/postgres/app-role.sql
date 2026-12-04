@@ -40,6 +40,10 @@ SELECT format('REVOKE UPDATE, DELETE ON security_events, security_detections FRO
 WHERE to_regclass('security_events') IS NOT NULL AND to_regclass('security_detections') IS NOT NULL \gexec
 SELECT format('REVOKE DELETE ON security_incidents FROM %I', :'app_role')
 WHERE to_regclass('security_incidents') IS NOT NULL \gexec
+-- Migration 0011: the ordinary API can consult replay IDs/receipts, but only the
+-- separately provisioned maintenance role may append them or retire evidence.
+SELECT format('REVOKE INSERT, UPDATE, DELETE ON security_replay_tombstones, security_retention_receipts FROM %I', :'app_role')
+WHERE to_regclass('security_replay_tombstones') IS NOT NULL AND to_regclass('security_retention_receipts') IS NOT NULL \gexec
 
 -- Tables created by later migrations (run by the owner) inherit the same grants.
 SELECT format('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I', :'app_role') \gexec

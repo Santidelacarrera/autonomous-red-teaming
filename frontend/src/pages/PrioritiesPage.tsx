@@ -51,7 +51,7 @@ export function PrioritiesView({ report }: { readonly report: PrioritiesReport }
       <li>Attack-path factor: {report.attack_path_basis}.</li>
       {report.attack_path_lower_bound ? <li>Route enumeration hit its bound: attack-path shares are lower bounds.</li> : null}
     </ul>
-    {items.length === 0 ? <Panel><EmptyState>{report.assets === 0 ? "Your inventory is empty. Import normalized assets, relationships and findings with POST /api/v1/inventory/import (see docs/inventory.md)." : "No findings are recorded for your assets."}</EmptyState></Panel> : <Panel title="Ranked findings" eyebrow={report.truncated ? "TOP RESULTS ONLY" : "ALL FINDINGS"}>
+    {items.length === 0 ? <Panel><EmptyState>{report.assets === 0 ? "Your inventory is empty. An operator can upload a JSON export, review its preview and confirm the import above. You can also try the clearly marked fictional example in a development workspace." : "No findings are recorded for your assets. Importing assets alone does not demonstrate that no vulnerabilities exist."}</EmptyState>{report.assets > 0 ? <p className="state"><a href="#/operations">Open security operations</a> to review attributable observations and incidents for the same inventory.</p> : null}</Panel> : <Panel title="Ranked findings" eyebrow={report.truncated ? "TOP RESULTS ONLY" : "ALL FINDINGS"}>
       <div className="table-wrap"><table><thead><tr><th>#</th><th>Finding</th><th>Asset</th><th>Status</th><th>Risk</th><th>Exploit.</th><th>Impact</th><th>Path</th></tr></thead>
         <tbody>{items.map((item, index) => <PriorityRow key={item.vulnerability_id} item={item} rank={index + 1} />)}</tbody></table></div>
     </Panel>}

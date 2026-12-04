@@ -1,4 +1,4 @@
--- Supabase provisioning for art-sim, run as `postgres` AFTER the schema (migrations 0001..0007,
+-- Supabase provisioning for art-sim, run as `postgres` AFTER the schema (migrations through 0011,
 -- e.g. `scripts/run_migrations.py upgrade head` or `alembic upgrade head --sql`).
 -- Differs from deploy/postgres/app-role.sql because Supabase's `postgres` is not a superuser
 -- (it cannot name SUPERUSER/REPLICATION/BYPASSRLS, set role-level custom GUCs, or revoke CONNECT
@@ -27,6 +27,14 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   simulation_runs, workflow_checkpoints, audit_events, api_idempotency, worker_leases,
   simulation_results, simulation_reviews, inventory_assets, inventory_relationships,
   inventory_findings, usage_events, mesh_incidents, mesh_audit TO artsim_app;
+GRANT SELECT, INSERT ON security_events, security_detections TO artsim_app;
+GRANT SELECT, INSERT, UPDATE ON security_incidents TO artsim_app;
+GRANT SELECT ON security_replay_tombstones, security_retention_receipts TO artsim_app;
+-- Remove broad grants inherited from an earlier default-privileges provisioning.
+REVOKE UPDATE, DELETE ON security_events, security_detections FROM artsim_app;
+REVOKE DELETE ON security_incidents FROM artsim_app;
+REVOKE INSERT, UPDATE, DELETE ON security_replay_tombstones, security_retention_receipts FROM artsim_app;
+REVOKE ALL ON alembic_version FROM artsim_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO artsim_app;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO artsim_app;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO artsim_app;

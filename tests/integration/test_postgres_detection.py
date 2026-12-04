@@ -210,8 +210,10 @@ async def test_database_rls_hides_foreign_rows_and_makes_evidence_append_only(
             await conn.execute("SELECT set_config('app.scope','tenant',true),set_config('app.organization_id','acme',true)")
             # Deliberately no WHERE: the database mediates this accidental omission.
             assert await conn.fetchval("SELECT count(*) FROM security_events") == 1
-            assert await conn.execute("DELETE FROM security_events") == "DELETE 0"
-            assert await conn.execute("UPDATE security_detections SET observed_at=now()") == "UPDATE 0"
+            for statement in ("DELETE FROM security_events", "UPDATE security_detections SET observed_at=now()"):
+                async with conn.transaction():
+                    with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                        await conn.execute(statement)
             assert await conn.fetchval("SELECT count(*) FROM security_detections") == 1
     finally:
         await conn.close()
@@ -231,6 +233,33 @@ async def test_health_rejects_superuser_and_missing_rls(
             await store.health_check()
     finally:
         await unsafe_pool.close()
+
+
+@pytest.mark.parametrize("grant", ["DELETE ON security_events", "INSERT ON security_replay_tombstones"])
+async def test_health_rejects_ordinary_api_role_with_maintenance_privileges(
+    lab: tuple[PostgresDetectionStore, asyncpg.Pool, UUID, UUID], rls_database: tuple[str, str], grant: str,
+) -> None:
+    store, pool, _, _ = lab
+    async with pool.acquire() as conn:
+        role = await conn.fetchval("SELECT current_user")
+    owner = await asyncpg.connect(rls_database[0])
+    try:
+        await owner.execute(f'GRANT {grant} TO "{role}"')
+        with pytest.raises(DetectionStoreError, match="forbidden"):
+            await store.health_check()
+    finally:
+        await owner.close()
+
+
+async def test_security_evidence_byte_limit_rolls_back_even_when_refusal_is_caught(
+    lab: tuple[PostgresDetectionStore, asyncpg.Pool, UUID, UUID], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, _, asset, _ = lab
+    monkeypatch.setattr(module, "MAX_RETAINED_BYTES", 0)
+    async with store.lock("acme"):
+        with pytest.raises(DetectionLimitError, match="byte"):
+            await store.commit("acme", (_event(asset),), (), ())
+    assert (await store.snapshot("acme")).events == ()
 
 
 async def test_service_investigation_and_resolution_work_with_one_pool_connection(rls_database: tuple[str, str]) -> None:

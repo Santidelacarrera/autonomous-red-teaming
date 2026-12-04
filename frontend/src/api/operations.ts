@@ -1,7 +1,8 @@
 import { ApiClient } from "./client";
+import type { InventoryGraph } from "./types";
 
 export type IncidentStatus = "open" | "investigating" | "resolved" | "closed";
-export interface Observation { event_id: string; asset_id: string; occurred_at: string; source: string; category: string; outcome: string; severity: string; subject: string | null; control: string | null; vulnerability_id: string | null; evidence_refs: string[]; }
+export interface Observation { event_id: string; asset_id: string; occurred_at: string; source: string; category: string; outcome: string; severity: string; subject: string | null; control: string | null; configuration_state?: string | null; vulnerability_id: string | null; evidence_refs: string[]; }
 export interface StoredObservation { event: Observation; collector_id: string; received_at: string; content_sha256: string; }
 export interface Detection { detection_id: string; rule_id: string; asset_id: string; source: string; collector_id: string; title: string; severity: string; event_ids: string[]; evidence_basis: string; observed_at: string; }
 export interface InvestigationRun {
@@ -16,7 +17,7 @@ export interface SecurityIncident {
   timeline: { action: string; actor: string; at: string; reason: string; evidence_event_id: string | null }[];
   playbook_runs: InvestigationRun[];
 }
-export interface OperationsSummary { events: number; detections: number; incidents: number; active_incidents: number; durable: boolean; evidence_basis: string; incident_status_counts: Record<IncidentStatus, number>; inventory?: { assets: number; findings: number; relationships: number }; }
+export interface OperationsSummary { events: number; detections: number; incidents: number; active_incidents: number; durable: boolean; evidence_basis: string; incident_status_counts: Record<IncidentStatus, number>; inventory?: { assets: number; findings: number; relationships: number }; storage?: { retained_bytes: number; replay_ids: number; retained_byte_limit: number; replay_id_limit: number }; }
 export interface IncidentChange { expected_version: number; status?: IncidentStatus; assignee?: string | null; reason: string; verification_event_id?: string; }
 export interface OperationsPageData<T> { items: T[]; total: number; limit: number; offset: number; }
 export interface IncidentEvidence { events: StoredObservation[]; detections: Detection[]; verification_candidates: StoredObservation[]; }
@@ -25,6 +26,7 @@ export interface IncidentArchive { format: "art-security-incident-v1"; encoding:
 export class OperationsApi {
   constructor(private readonly client: ApiClient) {}
   summary(): Promise<OperationsSummary> { return this.client.request("/api/v1/operations/summary"); }
+  inventoryAssets(): Promise<InventoryGraph> { return this.client.request("/api/v1/inventory/graph"); }
   incidents(status?: IncidentStatus, offset = 0): Promise<OperationsPageData<SecurityIncident>> {
     const query = new URLSearchParams({ limit: "25", offset: String(offset) });
     if (status) query.set("status", status);

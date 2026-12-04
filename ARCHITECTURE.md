@@ -1,6 +1,6 @@
 # Arquitectura de Autonomous Red Teaming
 
-Revisión: 2026-12-03. Estado real en [PROJECT_STATUS.md](PROJECT_STATUS.md).
+Revisión: 2026-12-04. Estado real en [PROJECT_STATUS.md](PROJECT_STATUS.md).
 Decisiones y alternativas: [TECHNICAL_DECISIONS.md](TECHNICAL_DECISIONS.md).
 
 ## Base existente
@@ -12,6 +12,10 @@ La API no ejecuta comandos ofensivos sobre la infraestructura descrita por el in
 ```mermaid
 flowchart LR
     UI[Consola React] --> HTTP[FastAPI: identidad, tenant, permisos, límites]
+    COL[Colector de exports: validación, identidad, checkpoint] --> HTTP
+    HTTP --> DET[Observaciones, detecciones y casos: PostgreSQL RLS]
+    MAINT[CLI de mantenimiento: rol separado, bloqueo del tenant] --> DET
+    MAINT --> ARCH[Archivo verificable, recibos y replay IDs inmutables]
     HTTP --> INV[InventoryService]
     INV --> IS[InventoryStore: PostgreSQL / memoria dev]
     INV --> INT[KEV, EPSS, ATT&CK con procedencia]
