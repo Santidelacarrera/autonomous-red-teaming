@@ -53,6 +53,10 @@ Estado: IMPLEMENTED / TESTED local; aceptación remota en la PR enlazada abajo.
   El job perdía el permiso del workflow y fallaba durante checkout del repositorio privado
   con 404. Se concede únicamente esa lectura necesaria y se prueba también en pull requests.
   Publicación externa de Scorecard sigue reservada a ejecuciones apropiadas de repos públicos.
+  La acción solo admite disparo manual en la rama principal. Para repos privados o una
+  revisión de trabajo se usa el CLI oficial v5.7.0, con archivo verificado por SHA-256,
+  `--commit` explícito y el mismo resultado SARIF; no se simula analizar la rama principal.
+  Se conservan los resultados y los permisos de lectura de metadata necesarios para los checks.
 - CI y CodeQL cancelan ejecuciones obsoletas de la misma referencia, conservando la
   ejecución del commit vigente; no se cancelan checks del commit final para aprobarlo.
   Los mismos workflows admiten disparo manual de una referencia, sin omitir sus gates;
