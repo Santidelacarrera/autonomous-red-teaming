@@ -98,4 +98,11 @@ describe("Tenant exposure", () => {
     render(<PrioritiesPage api={api} />);
     expect(await screen.findByText(/does not include attack-route analysis/)).toBeTruthy();
   });
+
+  it("does not call a quota exhaustion a missing plan feature", async () => {
+    const api = { priorities: () => Promise.resolve(report()), inventoryExposure: () => Promise.reject(new ApiClientError("Quota exhausted", 402, "QUOTA_EXCEEDED", null)) } as unknown as SimulationApi;
+    render(<PrioritiesPage api={api} />);
+    expect(await screen.findAllByRole("alert")).not.toHaveLength(0);
+    expect(screen.queryByText(/does not include attack-route analysis/)).toBeNull();
+  });
 });

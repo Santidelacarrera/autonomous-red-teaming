@@ -35,6 +35,16 @@ const tabs: ReadonlyArray<{ readonly key: DetailTab; readonly label: string }> =
   { key: "report", label: "Report" },
 ];
 
+// Permission each result endpoint requires (src/art_sim/api/app.py); tabs the caller cannot read would only ever 403.
+const tabPermission: Partial<Record<DetailTab, string>> = {
+  "attack-paths": "attack_path:read",
+  exposure: "attack_path:read",
+  "blast-radius": "blast_radius:read",
+  remediations: "remediation:read",
+  verification: "verification:read",
+  report: "report:read",
+};
+
 interface SimulationDetailProps {
   readonly api: SimulationApi;
   readonly runId: string;
@@ -43,6 +53,7 @@ interface SimulationDetailProps {
   readonly canCancel?: boolean;
   readonly canReadAudit?: boolean;
   readonly canReadRisk?: boolean;
+  readonly canRead?: (permission: string) => boolean;
   readonly onBack: () => void;
 }
 
@@ -54,6 +65,7 @@ export function SimulationDetailPage({
   canCancel = false,
   canReadAudit = false,
   canReadRisk = true,
+  canRead = () => true,
   onBack,
 }: SimulationDetailProps) {
   const [run, setRun] = useState<SimulationRun | null>(null);
@@ -159,8 +171,13 @@ export function SimulationDetailPage({
   }
   if (!run) return <LoadingState />;
 
-  // Without risk:read the Risk tab would only ever show an empty card.
-  const visibleTabs = canReadRisk ? tabs : tabs.filter((item) => item.key !== "risk");
+  // Without risk:read the Risk tab would only ever show an empty card; the approval tab needs the review evidence (remediation:read) unless the caller can decide.
+  const visibleTabs = tabs.filter((item) => {
+    if (item.key === "risk") return canReadRisk;
+    if (item.key === "approval") return canApprove || canRead("remediation:read");
+    const needed = tabPermission[item.key];
+    return needed === undefined || canRead(needed);
+  });
   const onTabKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
     if (step === 0) return;

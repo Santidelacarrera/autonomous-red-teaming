@@ -6,6 +6,30 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Round 10 (2026-12-03)
+One high-severity finding (CI) and four medium ones fixed, plus low-severity fixes.
+- **CI gate could not fail (high)**: the "fails if database/Redis tests were silently skipped" step piped into `tee`
+  under `bash -e` without `pipefail`, so a skipped RLS/broker/OIDC suite still passed. `ci.yml` now defaults to the
+  named `bash` shell (`-eo pipefail`). The `container` job also waits for `unit-py313` and `secret-scan`, so an
+  image is never published from a commit whose 3.13 tests or secret scan failed.
+- **Audit outage (medium)**: the security audit event was written after the change was committed, so a broken
+  audit sink turned a created/charged run (or an applied mesh action) into a 503 and a keyless retry created and
+  billed a second run. Mutations now probe the audit sink first (outage: 503, nothing written) and a post-commit
+  append failure is logged and counted (`audit_append_failed_total`) without hiding the real result.
+- **Remediation pre-approval overclaim (medium)**: the generated artifact kind came from the plan's actions while
+  the verifier removed the planner's edge, so a DNS-only NetworkPolicy could be RECOMMENDED for a container-escape
+  edge. Pre-approval now requires the artifact to address the remediated relationship (else BLOCKED); the
+  planner prefers an edge a generated artifact can block. The lab demo's blast radius after remediation is now
+  90% -> 70% (was 50%); digests re-pinned.
+- **Go-live checklist (medium)**: item 2's evidence (`art_sim.bas --postgres-dsn` on the managed database) could not
+  run (loopback-only) and must never run there; replaced by a read-only app-role RLS check. Item 1 no longer claims
+  the Keycloak suite can run against an operator tenant.
+- **Low**: token revocation TTL covers `2 x clock skew`; audit subject/issuer redaction keeps ids like
+  `secretariat@corp.com`; inactive subscriptions preview no charge; tiered plans reject an ignored annual discount;
+  choke-point ranking treats partly unknown cost as unknown, not free; mesh monitoring no longer blocks a verified
+  fix when an unrelated rule drifts; the console gates every detail tab by permission and shows `QUOTA_EXCEEDED`
+  as such; `.dockerignore` excludes `deploy/secrets`; README/compliance/readiness docs aligned with the code.
+
 ### Integrated security operations (2026-12-03)
 
 - Added bounded, authenticated telemetry intake linked to existing tenant assets, with immutable

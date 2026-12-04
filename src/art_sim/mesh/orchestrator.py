@@ -176,6 +176,10 @@ class MeshOrchestrator:
         self._expect(inc, IncidentState.VERIFIED)
         self._registry_check(Role.MONITORING, Tool.READ_CONFIG)
         run = verify(self._rules, self._adapter.read(inc.finding.asset_id), inc.finding.rule_id, inc.verifications[0].violations_before, when, True)
+        if inc.finding.rule_id not in run.violations_after and run.status is VerificationStatus.REGRESSION:
+            # An unrelated rule drifted: the fix itself still holds. Keep the drift on the record, not as regression.
+            self._log(inc, "monitor.unrelated_drift", when, rules=",".join(sorted(run.new_violations)))
+            run = run.model_copy(update={"status": VerificationStatus.VERIFIED})
         inc.verifications.append(run)
         if run.status is not VerificationStatus.VERIFIED:
             self._to(inc, IncidentState.REGRESSION_DETECTED, run.status.value, when)

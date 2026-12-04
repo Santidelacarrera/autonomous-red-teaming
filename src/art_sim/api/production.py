@@ -54,6 +54,12 @@ from art_sim.worker.fixtures import shadow_scenario_catalog
 from art_sim.worker.ports import DispatcherScope, DistributedSimulationDispatcher
 
 
+def revocation_ttl_seconds(settings: OidcSettings) -> int:
+    """A revoked token must stay denied for its whole validity: PyJWT leeway accepts iat up to
+    ``skew`` in the future and exp up to ``skew`` in the past, so a token lives lifetime + 2*skew."""
+    return settings.max_token_lifetime_seconds + 2 * settings.clock_skew_seconds
+
+
 def create_production_app(
     *,
     authenticator: IdentityProvider | None,
@@ -157,7 +163,7 @@ def create_production_app(
         raise ConfigurationError("Production requires durable security evidence storage")
     if entitlements is not None and not entitlements.ledger_durable:
         raise ConfigurationError("Production metering requires a durable usage ledger")
-    revocation_ttl = authenticator_settings.max_token_lifetime_seconds + authenticator_settings.clock_skew_seconds
+    revocation_ttl = revocation_ttl_seconds(authenticator_settings)
 
     async def secret_ready() -> None:
         await secret_provider.health_check()

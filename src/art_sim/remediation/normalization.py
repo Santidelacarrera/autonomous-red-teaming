@@ -7,7 +7,11 @@ from uuid import NAMESPACE_URL, uuid5
 
 from art_sim.attack.risk import PathRiskAssessment
 from art_sim.domain.models import AttackPath, RelationshipType
-from art_sim.remediation.models import NormalizedRemediation, RemediationAction
+from art_sim.remediation.models import (
+    ARTIFACT_KIND_FOR_RELATIONSHIP,
+    NormalizedRemediation,
+    RemediationAction,
+)
 
 
 class RemediationPlanner:
@@ -29,7 +33,12 @@ class RemediationPlanner:
         """Build a deterministic proposal for the highest-priority path edge."""
         edge = max(
             path.steps,
-            key=lambda step: (self._PRIORITY[step.relationship_type], str(step.source_asset_id)),
+            key=lambda step: (
+                # Prefer an edge a generated artifact can really block over a higher-priority one it cannot.
+                step.relationship_type in ARTIFACT_KIND_FOR_RELATIONSHIP,
+                self._PRIORITY[step.relationship_type],
+                str(step.source_asset_id),
+            ),
         )
         action = (
             RemediationAction.RESTRICT_TRUST

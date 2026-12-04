@@ -84,7 +84,7 @@ def test_compose_edge_overlay_builds_the_console_with_the_oidc_build_args() -> N
 def test_ci_container_job_is_gated_and_only_publishes_from_main_or_tags() -> None:
     jobs = _yaml(".github/workflows/ci.yml")["jobs"]
     container = jobs["container"]
-    assert container["needs"] == "validate"
+    assert {"validate", "unit-py313", "secret-scan"} <= set(container["needs"])
     steps = {step["name"]: step for step in container["steps"] if "name" in step}
     for name in ("Log in to GHCR", "Push the scanned image by digest"):
         condition = steps[name]["if"]
@@ -175,3 +175,13 @@ def test_console_is_routed_same_origin_with_the_api_and_stays_isolated() -> None
     assert container["securityContext"]["readOnlyRootFilesystem"] is True
     policy = next(d for d in docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"] == "rel-art-sim-console")
     assert "egress" not in policy["spec"] and "Egress" in policy["spec"]["policyTypes"]  # deny-all egress
+
+
+def test_ci_steps_that_pipe_fail_when_the_piped_command_fails() -> None:
+    # bash without pipefail takes `tee`'s exit status, hiding a failing --fail-on-skip gate.
+    assert _yaml(".github/workflows/ci.yml")["defaults"]["run"]["shell"] == "bash"
+
+
+def test_secrets_never_enter_the_api_build_context() -> None:
+    ignored = _text(".dockerignore").split()
+    assert "deploy/secrets" in ignored and "deploy/dev-idp/.rehearsal" in ignored

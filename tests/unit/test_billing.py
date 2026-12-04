@@ -135,6 +135,15 @@ async def test_summary_reports_unknown_price_as_unknown_and_never_zero() -> None
     assert "No subscription" in (await svc.summary("nobody"))["note"]
 
 
+@pytest.mark.parametrize("status", [SubscriptionStatus.SUSPENDED, SubscriptionStatus.CANCELLED])
+async def test_summary_previews_nothing_for_an_inactive_subscription(status: SubscriptionStatus) -> None:
+    reg = SubscriptionRegistry([Subscription("globex", "team", ANCHOR, status)])
+    svc = _service(_Clock(datetime(2026, 3, 20, tzinfo=UTC)), registry=reg)
+    preview = (await svc.summary("globex"))["invoice_preview"]
+    assert preview["amount"] is None and preview["currency"] == "EUR"
+    assert preview["basis"] == [f"subscription {status.value}: nothing would be billed"]
+
+
 async def test_invalid_inputs_are_rejected() -> None:
     with pytest.raises(ValueError):
         Plan("", "x", {})

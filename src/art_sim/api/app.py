@@ -191,6 +191,7 @@ class MeshApproveRequest(BaseModel):
     artifact_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+_LOGGER = logging.getLogger(__name__)
 _MFA_REQUIRED = "MFA_REQUIRED"  # HTTPException.detail marker mapped to the MFA_REQUIRED error code
 _READINESS_CACHE_SECONDS = 5.0
 _MAX_AUDITED_DENIALS = 10_000
@@ -462,6 +463,32 @@ def create_app(
             )
         )
 
+    async def audit_ready() -> None:
+        """Fail closed before a state change: an unwritable audit trail refuses the action (503), nothing is written."""
+        probe = getattr(audit, "health_check", None)  # in-memory/null sinks cannot be unavailable
+        if probe is not None:
+            await probe()
+
+    async def emit_committed(
+        request: Request,
+        event_type: SecurityEventType,
+        result: str,
+        identity: Principal | None = None,
+        run_id: UUID | None = None,
+        trace_id: UUID | None = None,
+    ) -> None:
+        """Audit a change that is already committed: a sink failure must not turn the real result into an error."""
+        try:
+            await emit(request, event_type, result, identity, run_id, trace_id)
+        except ExternalDependencyError:
+            metrics.increment("audit_append_failed_total")
+            _LOGGER.error(
+                "security audit append failed after commit: event=%s request_id=%s run_id=%s",
+                event_type.value,
+                request.state.request_id,
+                run_id,
+            )
+
     audited_denials: dict[tuple[str, str], int] = {}
     audited_successes: OrderedDict[str, float] = OrderedDict()
 
@@ -618,7 +645,7 @@ def create_app(
         identity: Principal = Depends(require(Permission.SIMULATION_READ)),  # noqa: B008
     ) -> Response:
         await sessions.logout(identity)
-        await emit(request, SecurityEventType.LOGOUT, "succeeded", identity)
+        await emit_committed(request, SecurityEventType.LOGOUT, "succeeded", identity)
         return Response(status_code=204)
 
     def _run_admission(organization_id: str) -> Admit | None:
@@ -640,6 +667,7 @@ def create_app(
         identity: Principal = Depends(require(Permission.SIMULATION_CREATE)),  # noqa: B008
     ) -> dict[str, object]:
         await limit(request, f"{identity.organization_id}:{identity.subject}", RateLimitPolicy("simulation_create", security.simulation_creates_per_minute))
+        await audit_ready()
         try:
             run, created = await simulation_service.create(
                 body.scenario_id,
@@ -651,7 +679,7 @@ def create_app(
             )
             if created:  # a replay is neither counted nor audited again (as in the batch endpoint)
                 metrics.increment("simulation_created_total")
-                await emit(request, SecurityEventType.SIMULATION_CREATED, "succeeded", identity, run.run_id)
+                await emit_committed(request, SecurityEventType.SIMULATION_CREATED, "succeeded", identity, run.run_id)
             return {**_run_response(run), "created": created}
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Scenario is not configured") from exc
@@ -669,6 +697,7 @@ def create_app(
             f"{identity.organization_id}:{identity.subject}",
             RateLimitPolicy("simulation_create", security.simulation_creates_per_minute),
         )
+        await audit_ready()
         try:
             created_runs = await simulation_service.create_batch(
                 body.scenario_ids,
@@ -686,7 +715,7 @@ def create_app(
             if not created:  # an idempotent replay is neither counted, recorded nor audited again
                 continue
             metrics.increment("simulation_created_total")
-            await emit(
+            await emit_committed(
                 request,
                 SecurityEventType.SIMULATION_CREATED,
                 "succeeded",
@@ -738,8 +767,9 @@ def create_app(
             f"{identity.organization_id}:{identity.subject}",
             RateLimitPolicy("simulation_cancel", security.simulation_creates_per_minute),
         )
+        await audit_ready()
         cancelled = await cancellation_service.cancel(run_id, identity.subject)
-        await emit(
+        await emit_committed(
             request,
             SecurityEventType.SIMULATION_CANCELLED,
             "succeeded",
@@ -791,6 +821,7 @@ def create_app(
             raise HTTPException(status_code=403, detail=_MFA_REQUIRED)
         await own_run(request, identity, run_id)
         await limit(request, f"{identity.organization_id}:{identity.subject}", RateLimitPolicy("approval", security.approval_requests_per_minute))
+        await audit_ready()
         try:
             # Only an approval is gated on the review package: a human must always be able to reject.
             if review_service is not None and body.decision is ApprovalDecision.APPROVED:
@@ -807,7 +838,7 @@ def create_app(
                 body.reason,
             )
             event_type = SecurityEventType.APPROVAL_APPROVED if body.decision is ApprovalDecision.APPROVED else SecurityEventType.APPROVAL_REJECTED
-            await emit(request, event_type, "succeeded", identity, run_id)
+            await emit_committed(request, event_type, "succeeded", identity, run_id)
             return _run_response(approved_run)
         except ApprovalExpiredError as exc:
             metrics.increment("approval_expired_total")
@@ -947,6 +978,7 @@ def create_app(
             f"{identity.organization_id}:{identity.subject}",
             RateLimitPolicy("inventory_write", security.admin_requests_per_minute),
         )
+        await audit_ready()
         try:
             receipt = await inventory_service.import_bundle(identity.organization_id, bundle)
         except InventoryLimitError:
@@ -960,7 +992,7 @@ def create_app(
             )
         except OperationalStoreError:
             return error(request, 503, "INVENTORY_STORE_UNAVAILABLE", "The inventory store is temporarily unavailable; nothing was written")
-        await emit(request, SecurityEventType.INVENTORY_CHANGED, "succeeded", identity)
+        await emit_committed(request, SecurityEventType.INVENTORY_CHANGED, "succeeded", identity)
         return receipt.model_dump(mode="json")
 
     @app.get("/api/v1/inventory", tags=["inventory"])
@@ -1033,6 +1065,7 @@ def create_app(
             f"{identity.organization_id}:{identity.subject}",
             RateLimitPolicy("inventory_write", security.admin_requests_per_minute),
         )
+        await audit_ready()
         try:
             if detection_service is None:
                 removed = await inventory_service.delete_asset(identity.organization_id, asset_id)
@@ -1045,7 +1078,7 @@ def create_app(
             return error(request, 503, "INVENTORY_STORE_UNAVAILABLE", "The inventory store is temporarily unavailable; nothing was written")
         if not removed:
             return error(request, 404, "ASSET_NOT_FOUND", "Asset is not in your inventory")
-        await emit(request, SecurityEventType.INVENTORY_CHANGED, "succeeded", identity)
+        await emit_committed(request, SecurityEventType.INVENTORY_CHANGED, "succeeded", identity)
         return Response(status_code=204)
 
     @app.get("/api/v1/attack/catalog", tags=["attack"])
@@ -1090,6 +1123,7 @@ def create_app(
         request: Request, identity: Principal, action: Callable[[], Awaitable[T]], event: SecurityEventType
     ) -> T | JSONResponse:
         """Run one mesh operation, mapping domain failures to stable, non-leaking API errors."""
+        await audit_ready()
         try:
             result = await action()
         except MeshNotConfigured:
@@ -1119,7 +1153,7 @@ def create_app(
             # The orchestrator refused (e.g. wrong artifact hash): nothing was approved, so it is audited as denied.
             await emit(request, event, "denied", identity)
             return error(request, 409, "APPROVAL_NOT_ACCEPTED", f"The approval does not apply: {result.refusal or 'see the incident history'}")
-        await emit(request, event, "succeeded", identity)
+        await emit_committed(request, event, "succeeded", identity)
         metrics.increment(f"mesh_{event.value.split('.')[1]}_total")
         for item in result if isinstance(result, list) else [result]:
             if isinstance(item, Incident):

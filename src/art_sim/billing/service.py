@@ -345,11 +345,15 @@ class EntitlementService:
                     "limit": limit,
                     "remaining": None if limit is None or used is None else max(limit - used, 0),
                 }
-        preview = (
-            compute_invoice_preview(plan, sub, assets)
-            if plan
-            else InvoicePreview(None, "USD", basis=("subscription references an unknown plan",))
-        )
+        if sub.status is not SubscriptionStatus.ACTIVE:  # every metered action is denied: nothing accrues
+            preview = InvoicePreview(
+                None, plan.currency if plan else "USD",
+                basis=(f"subscription {sub.status.value}: nothing would be billed",),
+            )
+        elif plan:
+            preview = compute_invoice_preview(plan, sub, assets)
+        else:
+            preview = InvoicePreview(None, "USD", basis=("subscription references an unknown plan",))
         return {
             "organization_id": organization_id,
             "subscription": {"plan_id": sub.plan_id, "status": sub.status.value},

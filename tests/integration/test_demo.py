@@ -101,7 +101,7 @@ async def test_findings_state_the_scenario_numbers_and_stay_synthetic(first: tup
     assert findings["risk"]["reconciles"] is True
     assert findings["verification"]["risk_after"] == 0.0
     assert findings["blast_radius"]["before"]["percent"] == 90.0
-    assert findings["blast_radius"]["after"]["percent"] == 50.0
+    assert findings["blast_radius"]["after"]["percent"] == 70.0
     assert findings["blast_radius"]["after"]["crown_jewel_exposure_percent"] == 0.0
     assert findings["remediation"]["simulated_only"] is True
     assert findings["automated_preapproval"]["requires_human_approval"] is True

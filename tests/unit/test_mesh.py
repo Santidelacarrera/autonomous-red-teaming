@@ -370,6 +370,19 @@ def test_recurrence_after_verification_is_detected_and_blocks() -> None:
     assert inc.state is IncidentState.BLOCKED
 
 
+def test_unrelated_drift_after_verification_keeps_the_incident_verified() -> None:
+    m, adapter = mesh({"public_access": True, "tls_min": "1.2", "mfa": True})  # only R-PUBLIC violated
+    (inc,) = m.scan("lab-1", NOW)
+    assert inc.state is IncidentState.VERIFIED
+    adapter.tamper("lab-1", "tls_min", "1.0")  # R-TLS (not this incident's rule) drifts afterwards
+    assert m.monitor(inc.incident_id, NOW + timedelta(minutes=10)).state is IncidentState.VERIFIED
+    assert inc.verifications[-1].status is VerificationStatus.VERIFIED
+    assert inc.verifications[-1].new_violations == frozenset({"R-TLS"})  # still recorded
+    adapter.tamper("lab-1", "public_access", True)  # the incident's own rule is back: regression as before
+    after = m.monitor(inc.incident_id, NOW + timedelta(minutes=20))
+    assert after.verifications[-1].status is VerificationStatus.REGRESSION and after.state is IncidentState.BLOCKED
+
+
 def test_key_vanishing_during_the_observation_window_does_not_close_the_incident() -> None:
     m, adapter = mesh()
     (inc,) = m.scan("lab-1", NOW)

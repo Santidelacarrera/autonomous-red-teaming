@@ -52,10 +52,13 @@ configured platform organization (`ART_PLATFORM_ORGANIZATION_ID`; unset = nobody
 development defaults it to `default`). The report describes the platform (attestations, owners, references), not a
 tenant, so a tenant administrator is refused (`403`, audited). A role claim inside any other organization is not
 enough. `platform_admin` carries no tenant-administration capability and tenant runs stay mediated by organization.
-A tenant-facing compliance report would need tenant-scoped evidence, which is **not built**. `409 RESULT_NOT_AVAILABLE` when not composed (production composition
-leaves it off: the runtime image does not contain the repository's docs/tests to inspect).
-PDF output is implemented and is available from Governance to authorized platform operators; the same evidence
-qualifications apply to JSON, Markdown and PDF. A PDF is not a certification.
+A tenant-facing compliance report would need tenant-scoped evidence, which is **not built**. `409 RESULT_NOT_AVAILABLE` when no
+evidence tree is available: the production composition wires `compliance_service_from_environment()`, which
+returns nothing unless `ART_COMPLIANCE_EVIDENCE_ROOT` points at a directory holding the evidence artifacts (the runtime
+image does not contain the repository's docs/tests to inspect). `format=json` (default) and `format=markdown` return the
+report inline; `format=pdf` returns an `application/pdf` attachment (`control-evidence-report.pdf`), also available as
+**Download PDF** on the console's Governance page. Any other format is `422`.
+The same evidence qualifications apply to all formats; a PDF is not a certification.
 
 ## Plans, entitlements and metering (`art_sim.billing`)
 

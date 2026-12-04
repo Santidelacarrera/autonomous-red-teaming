@@ -22,6 +22,15 @@ class RemediationKind(StrEnum):
     AWS_IAM_POLICY = "aws_iam_policy"
 
 
+# Which artifact family can actually break each relationship; absent means no generated artifact can.
+ARTIFACT_KIND_FOR_RELATIONSHIP: dict[RelationshipType, RemediationKind] = {
+    RelationshipType.NETWORK_REACHABLE: RemediationKind.KUBERNETES_NETWORK_POLICY,
+    RelationshipType.IAM_ASSUME_ROLE: RemediationKind.AWS_IAM_POLICY,
+    RelationshipType.ASSUMES_ROLE: RemediationKind.AWS_IAM_POLICY,
+    RelationshipType.TRUSTS: RemediationKind.AWS_IAM_POLICY,
+}
+
+
 class RemediationAction(StrEnum):
     """Abstract defensive changes that can be simulated but never automatically applied."""
 
@@ -181,6 +190,7 @@ class RemediationRequest(BaseModel):
     plan: AttackPlan
     simulation: SimulationResult
     target: SafeAssetReference
+    remediated_relationship: RelationshipType | None = None
 
     @model_validator(mode="after")
     def target_must_match_plan(self) -> RemediationRequest:

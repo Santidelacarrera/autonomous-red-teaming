@@ -133,6 +133,6 @@ export function ExposureResult({ exposure }: { readonly exposure: InventoryExpos
 }
 
 function FeatureOrError({ error }: { readonly error: unknown }) {
-  if (error instanceof ApiClientError && error.status === 402) return <p className="state pending">Your plan does not include attack-route analysis.</p>;
+  if (error instanceof ApiClientError && error.code === "FEATURE_NOT_IN_PLAN") return <p className="state pending">Your plan does not include attack-route analysis.</p>;
   return <ErrorState error={error} />;
 }
