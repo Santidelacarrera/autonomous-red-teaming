@@ -55,7 +55,10 @@ Estado: IMPLEMENTED / TESTED local; aceptación remota en la PR enlazada abajo.
   Publicación externa de Scorecard sigue reservada a ejecuciones apropiadas de repos públicos.
   La acción solo admite disparo manual en la rama principal. Para repos privados o una
   revisión de trabajo se usa el CLI oficial v5.7.0, con archivo verificado por SHA-256,
-  `--commit` explícito y el mismo resultado SARIF; no se simula analizar la rama principal.
+  `--commit` explícito y resultado JSON completo; no se simula analizar la rama principal.
+  Se comprueba que el commit del resultado coincida con el seleccionado. El JSON conserva
+  todos los checks; no se añade una política de formato que desactive ninguno. La acción
+  de la rama pública principal conserva su salida SARIF y publicación configuradas.
   Se conservan los resultados y los permisos de lectura de metadata necesarios para los checks.
   Su consulta GraphQL de historial también incluye issues/comentarios: se concede
   `issues: read`, sin acceso de escritura, para evitar que esa consulta falle en repos privados.
