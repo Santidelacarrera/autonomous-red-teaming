@@ -1,5 +1,8 @@
 # FINAL RELEASE AUDIT
 
+> Historical audit dated 2026-09-24. For the 2026-12-03 changes and validation, see
+> [launch-validation.md](launch-validation.md) and [commercial-readiness.md](commercial-readiness.md).
+
 ## Project
 
 `autonomous-red-teaming`

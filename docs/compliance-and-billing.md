@@ -58,6 +58,7 @@ returns nothing unless `ART_COMPLIANCE_EVIDENCE_ROOT` points at a directory hold
 image does not contain the repository's docs/tests to inspect). `format=json` (default) and `format=markdown` return the
 report inline; `format=pdf` returns an `application/pdf` attachment (`control-evidence-report.pdf`), also available as
 **Download PDF** on the console's Governance page. Any other format is `422`.
+The same evidence qualifications apply to all formats; a PDF is not a certification.
 
 ## Plans, entitlements and metering (`art_sim.billing`)
 
@@ -75,6 +76,20 @@ report inline; `format=pdf` returns an `application/pdf` attachment (`control-ev
   period, used/limit/remaining per metric, features and a **non-binding invoice preview**.
 
 Market price research to help the operator choose prices: [pricing-benchmark](pricing-benchmark.md).
+
+### Unit-economics scenarios
+
+`POST /api/v1/billing/unit-economics` requires `billing:read` (tenant administrator), applies the admin rate limit
+and accepts a `UnitEconomicsScenario`. All monetary amounts and percentages are finite nonnegative **decimal strings**;
+counts are strict integers. Required inputs include list price, infrastructure, runs and their cost, support time and rate,
+payment fees, fixed operating cost and paying customers. Optional CAC/churn remain unknown when absent.
+The computation is read-only: nothing is charged, persisted or fetched from another tenant or a payment provider.
+It works independently of whether billing plans have been configured. The console exposes it under Governance.
+
+The result explains contribution, operating break-even (customer count rounded up), a minimum list price for an editable
+contribution-margin target, CAC payback, simplified contribution LTV and sensitivity to run volume. Negative contribution
+has no reachable break-even; zero/missing churn has no finite LTV. Missing results are `null`, not zero. See
+[commercial-readiness.md](commercial-readiness.md) for formulas, exclusions and the remaining validation work.
 
 ### Hypothetical launch plans (`art_sim.billing.examples`)
 

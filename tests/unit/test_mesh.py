@@ -55,6 +55,7 @@ def policy(**kw: object) -> Policy:
         "organization_id": ORG, "version": "p1", "expires_at": NOW + timedelta(days=1),
         "allowed_assets": frozenset({"lab-1"}), "allowed_environments": frozenset({"lab"}),
         "allowed_keys": frozenset({"public_access", "tls_min", "mfa"}),
+        "allow_automatic_execution": True,  # this fixture explicitly tests opted-in lab autonomy
     }
     return Policy(**{**base, **kw})  # type: ignore[arg-type]
 

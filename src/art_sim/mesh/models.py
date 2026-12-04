@@ -183,7 +183,9 @@ class Policy(BaseModel):
     allowed_assets: frozenset[str]
     allowed_environments: frozenset[str]
     allowed_keys: frozenset[str]
-    #: highest change risk that may run without a human. Capped at LOW by Nivel 2.
+    #: Default autonomy Level 2: generate/validate proposals, require human approval to execute.
+    allow_automatic_execution: bool = Field(default=False, strict=True)
+    #: highest change risk when automatic execution is explicitly enabled; always capped at LOW.
     auto_max_risk: Risk = Risk.LOW
     auto_rollback: bool = True
     #: how long a verified fix is observed before the incident may close.

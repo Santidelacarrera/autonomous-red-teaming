@@ -14,6 +14,7 @@ from art_sim.platform.models import (
     SimulationRunStatus,
     WorkflowCheckpoint,
 )
+from art_sim.platform.summary import SimulationSummary
 from art_sim.remediation.models import ApprovalDecision
 from art_sim.worker.models import SimulationArtifacts, SimulationReview
 
@@ -73,6 +74,8 @@ class OperationalStore(Protocol):
     deployment_capability: ClassVar[OperationalStoreCapability]
 
     async def initialize(self) -> None: ...
+
+    async def simulation_summary(self, organization_id: str) -> SimulationSummary: ...
 
     async def create_run(self, run: SimulationRun) -> None: ...
 

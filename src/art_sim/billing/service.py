@@ -229,7 +229,10 @@ class EntitlementService:
     def feature_enabled(self, organization_id: str, feature: str) -> bool:
         sub = self._subscriptions.get(organization_id)
         plan = self._plans.get(sub.plan_id) if sub else None
-        return bool(sub and plan and sub.status is SubscriptionStatus.ACTIVE and feature in plan.features)
+        return bool(
+            sub and plan and sub.status is SubscriptionStatus.ACTIVE
+            and self._clock() >= sub.period_anchor and feature in plan.features
+        )
 
     def require_feature(self, organization_id: str, feature: str) -> None:
         """Raise :class:`FeatureNotInPlanError` unless an active plan includes ``feature``."""

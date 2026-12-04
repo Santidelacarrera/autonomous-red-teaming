@@ -1,4 +1,4 @@
-export type ApiRole = "viewer" | "operator" | "admin" | "platform_admin";
+export type ApiRole = "viewer" | "operator" | "admin" | "platform_admin" | "collector";
 
 export interface AuthenticationContext {
   method: "development" | "oidc";
@@ -84,6 +84,61 @@ export interface ApiEnvelopeError {
 }
 
 export interface Page<T> { items: T[]; limit: number; offset: number; }
+
+export interface SimulationSummary {
+  data_source: "tenant-simulation-store";
+  generated_at: string;
+  total: number;
+  active: number;
+  waiting_approval: number;
+  completed: number;
+  failed: number;
+  risk_assessed: number;
+  verified_comparisons: number;
+  average_risk_before: number | null;
+  average_risk_after: number | null;
+  average_risk_reduction: number | null;
+  status_counts: Record<SimulationStatus, number>;
+}
+
+export interface InventoryImportPreview {
+  normalized_bundle: Record<string, unknown>;
+  assets_added: number;
+  assets_updated: number;
+  assets_total_if_unchanged: number;
+  relationships_submitted: number;
+  findings_submitted: number;
+  warnings: string[];
+  note: string;
+}
+
+export interface InventoryImportReceipt {
+  receipt_id: string;
+  assets_total: number;
+  relationships_total: number;
+  findings_total: number;
+  assets_added: number;
+  relationships_added: number;
+  findings_added: number;
+}
+
+export interface UnitEconomicsReport {
+  currency: "USD";
+  basis: "operator-supplied-scenario";
+  effective_monthly_price: string;
+  variable_cost_per_customer: string;
+  contribution_per_customer: string;
+  contribution_margin_percent: string | null;
+  monthly_revenue: string;
+  monthly_operating_profit: string;
+  break_even_customers: number | null;
+  minimum_list_price_for_target_margin: string | null;
+  cac_payback_months: string | null;
+  simplified_contribution_ltv: string | null;
+  ltv_to_cac: string | null;
+  usage_sensitivity: { run_volume_multiplier: string; variable_cost_per_customer: string; contribution_per_customer: string; monthly_operating_profit: string }[];
+  warnings: string[];
+}
 
 export interface Scenario { scenario_id: string; }
 

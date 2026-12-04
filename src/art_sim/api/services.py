@@ -31,6 +31,7 @@ from art_sim.exposure.serialize import exposure_dict
 from art_sim.platform.models import AuditEvent, SimulationRun, SimulationRunStatus
 from art_sim.platform.ports import OperationalStore
 from art_sim.platform.sqlite import CrossOrganizationAccessError
+from art_sim.platform.summary import SimulationSummary
 from art_sim.remediation.models import ApprovalDecision, ApprovalStatus
 from art_sim.security.identity import DEFAULT_ORGANIZATION_ID
 from art_sim.worker.models import SimulationArtifacts, SimulationReview, SimulationScenario
@@ -183,6 +184,9 @@ class SimulationService:
     def scenarios(self) -> tuple[str, ...]:
         """Expose only controlled scenario identifiers to the API adapter."""
         return self._scenarios.list()
+
+    async def summary(self, organization_id: str) -> SimulationSummary:
+        return await self._store.simulation_summary(organization_id)
 
     async def get(self, run_id: str) -> SimulationRun:
         """Retrieve a run through the repository boundary."""

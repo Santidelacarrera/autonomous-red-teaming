@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiClient, ApiClientError } from "./api/client";
 import { SimulationApi } from "./api/simulations";
+import { OperationsApi } from "./api/operations";
+import { OperationsOverview, OperationsPage } from "./pages/OperationsPage";
 import type { Page, SimulationRun, SimulationStatus } from "./api/types";
 import { AuthProvider } from "./auth/AuthProvider";
 import { createBrowserOidcAdapter, readOidcConfig } from "./auth/oidc";
@@ -49,6 +51,7 @@ function CommandCenter() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const api = useMemo(() => new SimulationApi(new ApiClient(apiBaseUrl, () => auth.token, setLastRequestId, auth.expire)), [auth.token, auth.expire]);
+  const operationsApi = useMemo(() => new OperationsApi(new ApiClient(apiBaseUrl, () => auth.token, setLastRequestId, auth.expire)), [auth.token, auth.expire]);
   const navigate = useCallback((view: Exclude<AppView, "detail">) => { window.location.hash = view === "dashboard" ? "/" : `/${view}`; }, []);
   const openRun = useCallback((runId: string) => { window.location.hash = `/simulations/${runId}`; }, []);
   // Only the latest request may update the list: filter/page changes and route entry can overlap and resolve out of order.
@@ -79,15 +82,16 @@ function CommandCenter() {
   const canAdmin = auth.hasPermission("security:admin");
   const selectStatus = (nextStatus: SimulationStatus | "") => { statusRef.current = nextStatus; setStatus(nextStatus); void loadRuns(0, nextStatus); };
   let content: React.ReactNode;
-  if (route.view === "dashboard") content = <DashboardPage page={page} loading={loading} error={error} onSelect={openRun} onViewAll={() => navigate("simulations")} onCreate={() => navigate("new-simulation")} canCreate={canCreate} />;
+  if (route.view === "dashboard") content = <DashboardPage page={page} loading={loading} error={error} onSelect={openRun} onViewAll={() => navigate("simulations")} onCreate={() => navigate("new-simulation")} canCreate={canCreate} api={canReadRisk ? api : undefined} />;
   else if (route.view === "simulations") content = <SimulationListPage page={page} status={status} loading={loading} error={error} onStatus={selectStatus} onRefresh={() => void loadRuns(page?.offset ?? 0)} onSelect={openRun} onPageChange={(offset) => void loadRuns(offset)} onCreate={() => navigate("new-simulation")} canCreate={canCreate} />;
   else if (route.view === "new-simulation") content = canCreate ? <NewSimulationPage api={api} canCreate onCreated={openRun} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
-  else if (route.view === "priorities") content = auth.hasPermission("inventory:read") ? <PrioritiesPage api={api} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
+  else if (route.view === "priorities") content = auth.hasPermission("inventory:read") ? <PrioritiesPage api={api} canWrite={auth.hasPermission("inventory:write")} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
+  else if (route.view === "operations") content = auth.hasPermission("incident:read") ? <OperationsPage api={operationsApi} canIngest={auth.hasPermission("telemetry:ingest")} canManage={auth.hasPermission("incident:manage")} canRun={auth.hasPermission("playbook:run")} onStepUp={onStepUp} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else if (route.view === "mesh") content = auth.hasPermission("mesh:read") ? <MeshPage api={api} canOperate={auth.hasPermission("mesh:operate")} onStepUp={onStepUp} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else if (route.view === "security") content = canAdmin ? <SecurityPage api={api} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else if (route.view === "governance") content = auth.hasPermission("compliance:read") || auth.hasPermission("billing:read") ? <GovernancePage api={api} canCompliance={auth.hasPermission("compliance:read")} canBilling={auth.hasPermission("billing:read")} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else content = <SimulationDetailPage key={route.runId} api={api} runId={route.runId ?? ""} canApprove={canApprove} onStepUp={onStepUp} canCancel={canCancel} canReadAudit={canReadAudit} canReadRisk={canReadRisk} canRead={auth.hasPermission} onBack={() => navigate("simulations")} />;
-  return <AppShell view={route.view} apiStatus={apiStatus} lastRequestId={lastRequestId} onNavigate={navigate} identity={identity} onLogout={() => void auth.logout()}><SessionExpiryNotice token={auth.token} /><ErrorBoundary key={route.view + (route.runId ?? "")}>{content}</ErrorBoundary></AppShell>;
+  return <AppShell view={route.view} apiStatus={apiStatus} lastRequestId={lastRequestId} onNavigate={navigate} identity={identity} onLogout={() => void auth.logout()}><SessionExpiryNotice token={auth.token} /><ErrorBoundary key={route.view + (route.runId ?? "")}>{content}{route.view === "dashboard" && auth.hasPermission("incident:read") ? <OperationsOverview api={operationsApi} /> : null}</ErrorBoundary></AppShell>;
 }
 
 function readRoute(): Route {
@@ -100,5 +104,6 @@ function readRoute(): Route {
   if (path === "/governance") return { view: "governance" };
   if (path === "/priorities") return { view: "priorities" };
   if (path === "/mesh") return { view: "mesh" };
+  if (path === "/operations") return { view: "operations" };
   return { view: "dashboard" };
 }

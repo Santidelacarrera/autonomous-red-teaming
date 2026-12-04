@@ -4,6 +4,7 @@ import type { SimulationApi } from "../api/simulations";
 import type { BillingUsage, ComplianceReport } from "../api/types";
 import { MetricCard, Panel } from "../components/Panel";
 import { ErrorState, LoadingState } from "../components/States";
+import { UnitEconomics } from "../components/UnitEconomics";
 import { FRAMEWORKS, STATUS_LABEL, formatLimit, formatPrice, formatUsed, totalsByStatus } from "../utils/governance";
 import { formatTimestamp } from "../utils/format";
 
@@ -35,6 +36,7 @@ export function GovernancePage({ api, canCompliance, canBilling }: { readonly ap
     <section className="page-hero compact"><div><span className="eyebrow">ADMINISTRATIVE READ-ONLY VIEW</span><h2>Governance</h2><p>Plan usage for your organization and, for platform operators, control-evidence availability for the platform. Nothing here is an audit opinion, a certification or an invoice.</p></div></section>
     {canCompliance ? <CompliancePanel api={api} /> : null}
     {canBilling ? <BillingPanel api={api} /> : null}
+    {canBilling ? <UnitEconomics api={api} /> : null}
   </>;
 }
 

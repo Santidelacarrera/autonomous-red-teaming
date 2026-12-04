@@ -1,5 +1,22 @@
 # Autonomous Red Teaming & Attack Graph Simulator
 
+**Estado integrado (2026-12-03):** [matriz de capacidades y brechas](PROJECT_STATUS.md),
+[arquitectura](ARCHITECTURE.md) y [tracker de entrega](IMPLEMENTATION_TRACKER.md).
+La consola incorpora [operaciones de seguridad](docs/detection-and-playbooks.md): observaciones
+autenticadas, tres reglas explicables, incidentes, playbooks sobre el inventario compartido
+y resolución con evidencia posterior. Producción usa PostgreSQL y la migración 0010;
+desarrollo declara su persistencia en memoria. [Validación de este ciclo](docs/enterprise-cycle-2026-12-03.md).
+
+Actualización: [tres ciclos de revisión y entrega](docs/three-pass-review.md), incluyendo
+consultas paginadas y exportación de evidencias con SHA-256 comprobado en consola y
+mediante `scripts/verify_incident_archive.py`. La aceptación remota está vinculada a los
+checks del commit final en la PR.
+
+**Current commercial assessment (2026-12-03):** see [professional and commercial readiness](docs/commercial-readiness.md)
+and [current validation evidence](docs/launch-validation.md). The console now supports inventory import with an advisory
+preview, tenant-wide simulation metrics and explicit unit-economics scenarios. Production operation, customer demand and
+profitability still require deployment and customer evidence; historical test/scan results below are dated observations.
+
 > **Defensive, human-gated Breach-and-Attack-Simulation (BAS) / Continuous Threat
 > Exposure Management (CTEM) platform.** It maps controlled cloud/Kubernetes-like assets
 > into a graph, bounds attack paths *before* AI planning, simulates MITRE ATT&CK-aligned
@@ -16,7 +33,7 @@
   <img alt="FastAPI" src="https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white">
   <img alt="LangGraph" src="https://img.shields.io/badge/workflow-LangGraph-1C3C3C">
   <img alt="React" src="https://img.shields.io/badge/UI-React%20%2B%20Vite-61DAFB?logo=react&logoColor=black">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-600%20backend%20%2F%2020%20frontend-success">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-automated%20regression%20suites-success">
   <img alt="Type checked" src="https://img.shields.io/badge/mypy-strict-blue">
   <img alt="Security" src="https://img.shields.io/badge/security-bandit%20%7C%20pip--audit%20%7C%20gitleaks%20%7C%20grype-critical">
   <img alt="Container scan" src="https://img.shields.io/badge/image%20scan-0%20fixable%20high-success">
@@ -57,7 +74,9 @@ much risk remains via alternative routes, and what that means in money - using o
 projected or operator-supplied figures (anything else is reported as unknown). Methodology,
 formulas and an honest status table: [docs/ctem-engine.md](docs/ctem-engine.md). The Choke Point analysis is exposed at
 `GET /api/v1/simulations/{run_id}/exposure` (tenant-scoped, over the run's Shadow topology); the
-intel and FinOps engines are not yet exposed through the API or the dashboard.
+inventory priorities expose available threat-intelligence context through
+`GET /api/v1/inventory/priorities` and the Priorities console page. Standalone FinOps
+scenarios remain separate from measured commercial results.
 
 ### Autonomous Mesh Defense (controlled autonomy: Detect, Understand, Remediate, Verify)
 
@@ -127,12 +146,11 @@ The end-to-end pipeline was executed against a live Neo4j AuraDB Shadow instance
 | Risk reduction | **51.0 → 0.0** (the generated IAM `Deny` policy neutralizes the simulated path) |
 | Auth boundary | unauthenticated request correctly rejected (`401`) |
 
-> ⚠️ **Production status is intentionally `NOT READY — pending external infrastructure only`**
-> — see [§20](#20-production-readiness). The application boundaries are complete, tested, and
-> container-hardened (image scan passes the `high` gate with 0 fixable High/Critical). The only
-> remaining gap is that external dependencies (broker, server database, secret manager, OIDC
-> tenant, SIEM, telemetry, TLS edge) are deployment-owned and not connected here — by design,
-> an honest disclosure rather than a defect.
+> **Production status: NOT READY for an unconditional production/commercial release.**
+> Application adapters and hardening have dated test evidence. A specific deployment still needs
+> verified identity, persistence, recovery, audit, telemetry and TLS; commercial readiness also
+> requires real customer and cost evidence. See [§20](#20-production-readiness),
+> [commercial readiness](docs/commercial-readiness.md) and [current validation](docs/launch-validation.md).
 
 ## 1. Project Overview
 
@@ -494,13 +512,12 @@ races, credential leakage, malicious scenarios, API abuse, tampering and denial 
 See the objective [production-readiness matrix](docs/production-readiness.md). Application
 boundaries are implemented, but mandatory broker, server database, Secret Manager, OIDC
 tenant, distributed rate limiter, SIEM, telemetry backend and TLS edge are not connected.
-Current overall status: **NOT READY — pending external infrastructure only.** The
-application itself is complete, tested, and container-hardened: the image scan now passes
-the `high` gate (0 fixable High/Critical after the runtime `apt-get upgrade`). The sole
-remaining gap is that production vendor services are deployment-owned and not connected in
-this repository — by design.
+Current overall status: **NOT READY for an unconditional production/commercial release.**
+Adapter implementation is supported by local and integration tests, with dated container scan evidence.
+Production vendor services, deployment-specific recovery/security checks, payment processing and paid-customer
+validation remain necessary. See [commercial readiness](docs/commercial-readiness.md) for acceptance criteria.
 
-**Update 2026-11-05.** The in-repository work needed for production is closed: the database
+**Historical update 2026-11-05 (application adapter coverage).** The database
 now enforces the tenant boundary itself (forced row-level security, migration `0003`; the BAS
 finding `DS-RLS-POSTURE` flips to `blocked`), the runtime image can run its own migrations and
 retention job, the application runs as an unprivileged database role distinct from the schema

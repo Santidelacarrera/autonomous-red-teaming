@@ -21,6 +21,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.cors import CORSMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from art_sim.api.operations import install_operations_routes
 from art_sim.api.security import Authenticator, Principal
 from art_sim.api.services import (
     Admit,
@@ -33,6 +34,8 @@ from art_sim.api.services import (
     SimulationService,
 )
 from art_sim.billing import EntitlementService, FeatureNotInPlanError, Metric, QuotaExceededError
+from art_sim.billing.economics import UnitEconomicsScenario, unit_economics
+from art_sim.detection import DetectionService
 from art_sim.domain.exceptions import (
     ApprovalExpiredError,
     ApprovalRequiredError,
@@ -49,6 +52,7 @@ from art_sim.inventory import (
     InventoryLimitError,
     InventoryService,
 )
+from art_sim.inventory.workload import AnalysisBusyError
 from art_sim.mesh.adapter import AdapterError
 from art_sim.mesh.audit import AuditUnavailable
 from art_sim.mesh.models import IncidentState
@@ -224,12 +228,15 @@ def create_app(
     mesh_service: MeshService | None = None,
     attack_source: FileAttackSource | None = None,
     max_request_bytes: int = MAX_REQUEST_BODY_BYTES,
+    detection_service: DetectionService | None = None,
 ) -> FastAPI:
     """Compose the HTTP layer entirely from injected application services."""
     security = security_settings or SecuritySettings()
     if getattr(authenticator, "provider_kind", None) != security.authentication_provider.value:
         raise ConfigurationError("Configured authentication provider does not match its adapter")
     if security.environment is RuntimeEnvironment.PRODUCTION:
+        if detection_service is not None and not detection_service.durable:
+            raise ConfigurationError("Production requires durable security evidence storage")
         if (
             rate_limiter is None
             or getattr(rate_limiter, "deployment_scope", None) is not RateLimiterScope.DISTRIBUTED
@@ -269,14 +276,43 @@ def create_app(
         request_id = candidate if candidate and _REQUEST_ID.fullmatch(candidate) else str(uuid4())
         request.state.request_id = request_id
         content_length = request.headers.get("content-length")
-        if content_length is not None and content_length.isdigit() and int(content_length) > max_request_bytes:
+        # Reject ambiguous framing/identity before any adapter sees the request.
+        singular = ("authorization", "content-length", "content-type", "idempotency-key", "host")
+        ambiguous = any(len(request.headers.getlist(name)) > 1 for name in singular)
+        ambiguous |= content_length is not None and "transfer-encoding" in request.headers
+        invalid_length = content_length is not None and (
+            not content_length.isascii() or not content_length.isdecimal()
+        )
+        significant_length = (content_length or "0").lstrip("0") or "0"
+        too_large = not invalid_length and (
+            len(significant_length) > len(str(max_request_bytes))
+            or int(significant_length) > max_request_bytes
+        )
+        if ambiguous or invalid_length:
             response: Response = JSONResponse(
+                status_code=400,
+                content={"error": {"code": "INVALID_REQUEST", "message": "Request headers are invalid or ambiguous", "request_id": request_id}},
+            )
+        elif too_large:
+            response = JSONResponse(
                 status_code=413,
                 content={"error": {"code": "REQUEST_TOO_LARGE", "message": "Request exceeds the API body limit", "request_id": request_id}},
             )
         else:
             started = perf_counter()
-            response = await call_next(request)
+            try:
+                response = await call_next(request)
+            except Exception as exc:  # noqa: BLE001 - outer HTTP error boundary must redact all unhandled failures
+                # Never return tracebacks, vendor diagnostics or untrusted payloads.
+                metrics.increment("api_unhandled_error_total")
+                logging.getLogger(__name__).error(
+                    "Unhandled API failure request_id=%s exception_type=%s",
+                    request_id, type(exc).__name__,
+                )
+                response = JSONResponse(
+                    status_code=500,
+                    content={"error": {"code": "INTERNAL_ERROR", "message": "The request could not be completed", "request_id": request_id}},
+                )
             response.headers["X-Response-Time-Ms"] = f"{(perf_counter() - started) * 1000.0:.2f}"
         response.headers["X-Request-ID"] = request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -322,6 +358,13 @@ def create_app(
             409,
             "RESULT_NOT_AVAILABLE",
             "Simulation result is not available",
+        )
+
+    @app.exception_handler(AnalysisBusyError)
+    async def analysis_busy(request: Request, _: AnalysisBusyError) -> JSONResponse:
+        return error(
+            request, 503, "ANALYSIS_BUSY", "Analysis capacity is busy. Retry shortly.",
+            {"Retry-After": "2"},
         )
 
     @app.exception_handler(QuotaExceededError)
@@ -437,13 +480,14 @@ def create_app(
         """Audit a change that is already committed: a sink failure must not turn the real result into an error."""
         try:
             await emit(request, event_type, result, identity, run_id, trace_id)
-        except ExternalDependencyError:
+        except Exception:  # noqa: BLE001 - committed state cannot be rolled back; record failure below.
             metrics.increment("audit_append_failed_total")
             _LOGGER.error(
                 "security audit append failed after commit: event=%s request_id=%s run_id=%s",
                 event_type.value,
-                request.state.request_id,
-                run_id,
+                # Keep the log sink safe independently of upstream ID validation.
+                str(request.state.request_id).replace("\r", "").replace("\n", ""),
+                str(run_id).replace("\r", "").replace("\n", ""),
             )
 
     audited_denials: dict[tuple[str, str], int] = {}
@@ -554,6 +598,13 @@ def create_app(
                 raise HTTPException(status_code=403, detail="Authorization is insufficient")
             return identity
         return dependency
+
+    install_operations_routes(
+        app, detection_service, inventory_service,
+        require=require, throttle=limit, record=emit, error=error,
+        audit_ready=audit_ready, committed=emit_committed,
+        mfa_required=security.mfa_required_for_sensitive_actions,
+    )
 
     @app.get("/health", tags=["health"])
     async def health() -> dict[str, object]:
@@ -688,6 +739,13 @@ def create_app(
     ) -> dict[str, object]:
         runs = await simulation_service.list(limit, offset, status, identity.organization_id)
         return {"items": [_run_response(run) for run in runs], "limit": limit, "offset": offset}
+
+    @app.get("/api/v1/simulations/summary", tags=["simulations"])
+    async def simulation_summary(
+        identity: Principal = Depends(require(Permission.SIMULATION_READ)),  # noqa: B008
+        risk_identity: Principal = Depends(require(Permission.RISK_READ)),  # noqa: B008
+    ) -> dict[str, object]:
+        return (await simulation_service.summary(identity.organization_id)).model_dump(mode="json")
 
     @app.get("/api/v1/simulations/{run_id}", tags=["simulations"])
     async def get_simulation(
@@ -887,6 +945,27 @@ def create_app(
         result = await load_result(run_id)
         return {"format": "markdown", "content": result.report_markdown}
 
+    @app.post("/api/v1/inventory/validate", tags=["inventory"], response_model=None)
+    async def inventory_validate(
+        request: Request,
+        bundle: InventoryBundle,
+        identity: Principal = Depends(require(Permission.INVENTORY_WRITE)),  # noqa: B008
+    ) -> dict[str, object] | JSONResponse:
+        if inventory_service is None:
+            raise ResultNotAvailableError("Inventory is not configured")
+        await limit(
+            request, f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("inventory_write", security.admin_requests_per_minute),
+        )
+        try:
+            return await inventory_service.preview_import(identity.organization_id, bundle)
+        except InventoryLimitError:
+            return error(request, 422, "INVENTORY_SIZE_LIMIT", "The import would exceed your organization's inventory size limit")
+        except InventoryIntegrityError:
+            return error(request, 422, "INVENTORY_INTEGRITY", "A relationship or finding references an asset that is not in your inventory")
+        except OperationalStoreError:
+            return error(request, 503, "INVENTORY_STORE_UNAVAILABLE", "The inventory store is temporarily unavailable")
+
     @app.post("/api/v1/inventory/import", status_code=201, tags=["inventory"], response_model=None)
     async def inventory_import(
         request: Request,
@@ -990,7 +1069,13 @@ def create_app(
         )
         await audit_ready()
         try:
-            removed = await inventory_service.delete_asset(identity.organization_id, asset_id)
+            if detection_service is None:
+                removed = await inventory_service.delete_asset(identity.organization_id, asset_id)
+            else:
+                async with detection_service.guard_asset_delete(identity.organization_id, asset_id):
+                    removed = await inventory_service.delete_asset(identity.organization_id, asset_id)
+        except InventoryIntegrityError:
+            return error(request, 409, "ASSET_REFERENCED", "Asset is referenced by retained evidence and cannot be removed")
         except OperationalStoreError:
             return error(request, 503, "INVENTORY_STORE_UNAVAILABLE", "The inventory store is temporarily unavailable; nothing was written")
         if not removed:
@@ -1242,6 +1327,19 @@ def create_app(
         if isinstance(out, JSONResponse):
             return out
         return out.model_dump(mode="json")
+
+    @app.post("/api/v1/billing/unit-economics", tags=["billing"])
+    async def calculate_unit_economics(
+        request: Request,
+        scenario: UnitEconomicsScenario,
+        identity: Principal = Depends(require(Permission.BILLING_READ)),  # noqa: B008
+    ) -> dict[str, object]:
+        """An administrator's hypothetical USD scenario. Does not store costs or charge money."""
+        await limit(
+            request, f"{identity.organization_id}:{identity.subject}",
+            RateLimitPolicy("admin", security.admin_requests_per_minute),
+        )
+        return unit_economics(scenario)
 
     @app.get("/api/v1/billing/usage", tags=["billing"])
     async def billing_usage(

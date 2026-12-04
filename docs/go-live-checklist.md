@@ -1,5 +1,12 @@
 # Go-live checklist
 
+**Current scope (2026-12-03):** the older assessment below is historical. The requested
+enterprise product still has implementation gaps, recorded in [PROJECT_STATUS.md](../PROJECT_STATUS.md),
+as well as deployment prerequisites. For security operations, migrate through **0010**,
+reapply `deploy/postgres/app-role.sql`, configure the trusted collector identity and
+MFA contract, verify detection readiness, and agree an evidence capacity/retention plan.
+See [operations and limits](detection-and-playbooks.md) and [this cycle's validation](enterprise-cycle-2026-12-03.md).
+
 Everything in this repository that can be built, tested and verified without the operator's
 infrastructure has been. The platform is `SIMULATION-ONLY` and its production status stays
 `NOT READY — pending external infrastructure only` until the items below are done *by the
@@ -113,4 +120,4 @@ automation in this repository sets them.
 | 28 | **Apply migrations `0008` and `0009`** (`0008`: indexes built `CONCURRENTLY`, no table lock; `0009`: drops the `api_idempotency` foreign key so retention keeps idempotency tombstones) and re-run `deploy/postgres/app-role.sql` (now revokes `alembic_version` from the app role); the Supabase project is still at `0007` | owner credentials | `alembic current` = `0009`; the app role gets `permission denied` on `alembic_version` |
 | 29 | Set `ART_COMPLIANCE_EVIDENCE_ROOT` to a directory with the repository's evidence artifacts (or leave compliance off) and supply CI test results | the image does not ship `tests/`/`docs/` | `GET /api/v1/compliance/report` lists real evidence, test controls not `partial_evidence` |
 | 30 | **Compose secret layout** changed: put the app-role DSN, broker and approval key files in `deploy/secrets/app/` and the schema-owner DSN in `deploy/secrets/owner/` (only the `migrate` service mounts it) | secrets are the operator's | `docker compose exec api ls /run/secrets` shows no `ART_DATABASE_MIGRATION_DSN` |
-| 31 | **Console image Grype ignores** (`.grype.yaml`: GO-2026-6865, GO-2026-6860 inside the upstream Caddy binary): remove them when a Caddy release bundles the fixed modules | upstream release | CI console scan passes without the two entries |
+| 31 | **Deploy the rebuilt console and retain its patched module locks** (`deploy/console/`; GO-2026-6865 and GO-2026-6860 fixed, advisory ignores removed on 2026-12-03). Future Caddy updates must keep fixed module versions | operator's image release pipeline | `caddy build-info` contains the fixed dependencies and the console scan passes with `ignore: []`; [validation](launch-validation.md) |

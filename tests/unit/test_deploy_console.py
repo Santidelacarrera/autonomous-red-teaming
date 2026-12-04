@@ -31,12 +31,19 @@ def _yaml(relative: str) -> Any:
 def test_console_dockerfile_pins_its_bases_and_takes_the_oidc_build_args() -> None:
     dockerfile = _text("Dockerfile.console")
     bases = re.findall(r"^FROM (\S+)", dockerfile, flags=re.MULTILINE)
-    assert len(bases) == 2
+    assert len(bases) == 3  # frontend build, locked Caddy build, runtime
     assert all(re.fullmatch(r"[\w./-]+:\d+(\.\d+)+[\w.-]*@sha256:[0-9a-f]{64}", base) for base in bases), bases
     assert "npm ci" in dockerfile and "npm run build" in dockerfile
     for name in VITE_ARGS:
         assert f"ARG {name}" in dockerfile
     assert "/etc/caddy/Caddyfile.static" in dockerfile and "/srv" in dockerfile
+    assert "GOTOOLCHAIN=local" in dockerfile and "GOFLAGS=-mod=readonly" in dockerfile
+    assert "GOPROXY=off go build" in dockerfile and "go mod verify" in dockerfile
+    assert "COPY --from=caddy-build /out/caddy /usr/bin/caddy" in dockerfile
+    locked = _text("deploy/console/go.mod")
+    checksums = _text("deploy/console/go.sum")
+    for dependency in ("github.com/klauspost/compress v1.20.2", "golang.org/x/net v0.62.0"):
+        assert dependency in locked and f"{dependency} h1:" in checksums
 
 
 def test_api_image_still_excludes_the_frontend_but_the_console_build_includes_it() -> None:
@@ -88,10 +95,10 @@ def test_ci_container_job_is_gated_and_only_publishes_from_main_or_tags() -> Non
     assert "art_sim.api.serve" in smoke and "art_sim.worker.serve" in smoke and "alembic" in smoke
 
 
-def test_scorecard_sarif_upload_has_the_private_repository_guard() -> None:
+def test_scorecard_sarif_upload_requires_a_public_default_branch() -> None:
     steps = _yaml(".github/workflows/scorecard.yml")["jobs"]["analysis"]["steps"]
     upload = next(step for step in steps if "upload-sarif" in step.get("uses", ""))
-    assert upload["if"] == "github.event.repository.private == false"
+    assert upload["if"] == "github.event.repository.private == false && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
 
 
 def test_supabase_and_rehearsal_overlays_cover_the_worker() -> None:

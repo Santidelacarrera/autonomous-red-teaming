@@ -27,6 +27,7 @@ from art_sim.platform.models import (
     WorkflowCheckpoint,
 )
 from art_sim.platform.ports import OperationalStoreCapability
+from art_sim.platform.summary import SQLITE_SUMMARY, SimulationSummary, summarize
 from art_sim.remediation.models import ApprovalDecision, ApprovalStatus
 from art_sim.worker.models import SimulationArtifacts, SimulationReview
 
@@ -132,6 +133,15 @@ class SqliteOperationalStore:
     async def update_status(self, run_id: UUID, status: SimulationRunStatus) -> SimulationRun:
         """Update non-approval status while preserving the immutable audit trail."""
         return await asyncio.to_thread(self._update_status_sync, run_id, status)
+
+    async def simulation_summary(self, organization_id: str) -> SimulationSummary:
+        """Aggregate all retained runs for exactly one organization, independent of pagination."""
+        def read() -> SimulationSummary:
+            with self._connection() as connection:
+                rows = connection.execute(SQLITE_SUMMARY, (organization_id,)).fetchall()
+            return summarize(dict(row) for row in rows)
+
+        return await asyncio.to_thread(read)
 
     async def append_event(self, event: AuditEvent) -> None:
         """Append an event only; existing events are never updated or deleted."""

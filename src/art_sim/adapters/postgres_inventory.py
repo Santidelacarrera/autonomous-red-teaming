@@ -13,6 +13,8 @@ asset the same organization holds) is enforced by composite foreign keys, not by
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any, ClassVar
 from uuid import UUID
 
@@ -55,15 +57,34 @@ class PostgresInventoryStore:
 
     durable: ClassVar[bool] = True
 
-    def __init__(self, pool: asyncpg.Pool) -> None:
+    def __init__(self, pool: asyncpg.Pool, *, borrowed_connection: Callable[[str], Any | None] | None = None) -> None:
         self._pool = pool
+        self._borrowed_connection = borrowed_connection
+
+    @asynccontextmanager
+    async def _connection(self, organization_id: str, *, readonly: bool = False, repeatable: bool = False) -> AsyncIterator[Any]:
+        """Reuse only an explicitly supplied, task/tenant-bound transaction.
+
+        Detection ingestion/deletion already holds a pool connection. Taking a second
+        one can deadlock a small pool. The provider validates ownership; a savepoint
+        preserves atomicity without changing the parent's tenant or isolation mode.
+        """
+        borrowed = self._borrowed_connection(organization_id) if self._borrowed_connection else None
+        if borrowed is not None:
+            async with borrowed.transaction():
+                yield borrowed
+            return
+        async with self._pool.acquire() as conn, conn.transaction(
+            isolation="repeatable_read" if repeatable else "read_committed", readonly=readonly,
+        ):
+            await conn.execute(_SCOPE, organization_id)
+            yield conn
 
     async def merge(
         self, organization_id: str, bundle: InventoryBundle, max_assets: int | None = None
     ) -> ImportReceipt:
         try:
-            async with self._pool.acquire() as conn, conn.transaction():
-                await conn.execute(_SCOPE, organization_id)
+            async with self._connection(organization_id) as conn:
                 # Serialises concurrent imports of one organization so the cap checks below are exact.
                 await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('inventory:' || $1::text, 0))", organization_id)
                 added_assets = await self._upsert_assets(conn, organization_id, bundle.assets)
@@ -95,8 +116,7 @@ class PostgresInventoryStore:
 
     async def snapshot(self, organization_id: str) -> InventorySnapshot:
         try:
-            async with self._pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-                await conn.execute(_SCOPE, organization_id)
+            async with self._connection(organization_id, readonly=True, repeatable=True) as conn:
                 # Explicit organization filter (RLS stays the backstop): lets the (organization_id, ...) primary key serve the scan.
                 assets = await conn.fetch(
                     "SELECT payload FROM inventory_assets WHERE organization_id = $1 ORDER BY asset_id", organization_id
@@ -116,16 +136,14 @@ class PostgresInventoryStore:
 
     async def asset_count(self, organization_id: str) -> int:
         try:
-            async with self._pool.acquire() as conn, conn.transaction(readonly=True):
-                await conn.execute(_SCOPE, organization_id)
+            async with self._connection(organization_id, readonly=True) as conn:
                 return int(await conn.fetchval("SELECT count(*) FROM inventory_assets WHERE organization_id = $1", organization_id))
         except DB_ERRORS as exc:
             raise DependencyUnavailableError("Inventory store is unavailable") from exc
 
     async def counts(self, organization_id: str) -> tuple[int, int, int]:
         try:
-            async with self._pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-                await conn.execute(_SCOPE, organization_id)
+            async with self._connection(organization_id, readonly=True, repeatable=True) as conn:
                 row = await conn.fetchrow(
                     "SELECT (SELECT count(*) FROM inventory_assets WHERE organization_id = $1) AS a, "
                     "(SELECT count(*) FROM inventory_relationships WHERE organization_id = $1) AS r, "
@@ -140,8 +158,7 @@ class PostgresInventoryStore:
         if not asset_ids:
             return 0
         try:
-            async with self._pool.acquire() as conn, conn.transaction(readonly=True):
-                await conn.execute(_SCOPE, organization_id)
+            async with self._connection(organization_id, readonly=True) as conn:
                 return int(
                     await conn.fetchval(
                         "SELECT count(*) FROM inventory_assets WHERE organization_id = $1 AND asset_id = ANY($2::uuid[])",
@@ -154,14 +171,15 @@ class PostgresInventoryStore:
 
     async def delete_asset(self, organization_id: str, asset_id: UUID) -> bool:
         try:
-            async with self._pool.acquire() as conn, conn.transaction():
-                await conn.execute(_SCOPE, organization_id)
+            async with self._connection(organization_id) as conn:
                 deleted = await conn.fetchval(
                     "WITH d AS (DELETE FROM inventory_assets WHERE organization_id = $1 AND asset_id = $2 RETURNING 1) "
                     "SELECT count(*) FROM d",
                     organization_id,
                     asset_id,
                 )
+        except asyncpg.ForeignKeyViolationError as exc:
+            raise InventoryIntegrityError("Asset is referenced by retained security evidence") from exc
         except DB_ERRORS as exc:  # the delete endpoint maps OperationalStoreError to 503
             raise OperationalStoreError("Inventory could not be written") from exc
         return bool(deleted)

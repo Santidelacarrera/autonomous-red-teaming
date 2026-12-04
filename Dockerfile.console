@@ -14,7 +14,7 @@
 #   /etc/caddy/Caddyfile.static  plain HTTP :8080, bundle only (Helm `console.enabled`): the Ingress
 #                                routes /api and /health to the API Service.
 # The API image (Dockerfile) never contains the frontend; Dockerfile.console.dockerignore keeps
-# this build context to frontend/ and the Caddyfiles.
+# this build context to frontend/, the Caddyfiles and deploy/console's locked build source.
 FROM node:24.23.0-alpine@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS build
 
 WORKDIR /app/frontend
@@ -32,6 +32,19 @@ RUN for v in VITE_OIDC_ISSUER VITE_OIDC_CLIENT_ID VITE_OIDC_SCOPE VITE_OIDC_REDI
         eval "[ -n \"\${$v}\" ]" || unset "$v"; \
     done \
     && npm run build
+
+# Rebuild the same upstream Caddy release with security-fixed transitive modules.
+# The standard entrypoint follows Caddy's documented custom-build method. go.mod
+# pins the graph; go.sum verifies downloads; the compile step cannot fetch modules.
+FROM caddy:2.11-builder@sha256:cda07fe9d82728c7ac44d844306d435e98131423dc7b114f05a8a8ecfff94707 AS caddy-build
+WORKDIR /src
+ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0
+COPY deploy/console/go.mod deploy/console/go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download && go mod verify
+COPY deploy/console/main.go ./
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    GOPROXY=off go build -trimpath -ldflags="-s -w" -o /out/caddy .
 
 FROM caddy:2.11-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS runtime
 
@@ -51,6 +64,7 @@ RUN apk upgrade --no-cache \
     # The base image leaves /config/caddy and /data/caddy owned by root.
     && chown -R 10001:10001 /config /data
 
+COPY --from=caddy-build /out/caddy /usr/bin/caddy
 COPY deploy/edge/Caddyfile deploy/edge/Caddyfile.static /etc/caddy/
 COPY --from=build /app/frontend/dist /srv
 
