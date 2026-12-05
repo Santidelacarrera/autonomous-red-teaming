@@ -4,6 +4,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -67,20 +70,83 @@ def test_compose_retains_production_controls_and_separates_owner_from_applicatio
     assert "intel-fetch" not in services
     for name in ("api", "api-peer", "worker"):
         service = services[name]
-        binds = [mount for mount in service["volumes"] if isinstance(mount, dict)]
-        assert any(Path(mount["source"]).parts[-2:] == ("secrets", "app") for mount in binds)
-        assert not any(Path(mount["source"]).parts[-2:] == ("secrets", "owner") for mount in binds)
+        mounts = [mount for mount in service["volumes"] if isinstance(mount, dict)]
+        assert any(mount["source"] == "pilot-app-secrets" and mount["read_only"] for mount in mounts)
+        assert not any(mount["source"] == "pilot-owner-secrets" for mount in mounts)
+        assert all(mount["type"] == "volume" for mount in mounts)
         assert service["image"] == "art-sim-pilot:" + "a" * 32
         assert service["read_only"] is True and service["cap_drop"] == ["ALL"]
         assert service["environment"]["ART_MFA_REQUIRED_FOR_SENSITIVE_ACTIONS"] == "true"
         assert service["environment"]["ART_OIDC_MFA_VALUES"] == "otp"
     assert len(services["migrate"]["volumes"]) == 1
-    assert Path(services["migrate"]["volumes"][0]["source"]).parts[-2:] == ("secrets", "owner")
+    assert services["migrate"]["volumes"][0]["source"] == "pilot-owner-secrets"
     assert services["api"]["environment"]["ART_AUDIT_PATH"] != services["api-peer"]["environment"]["ART_AUDIT_PATH"]
     assert services["postgres"]["environment"]["POSTGRES_PASSWORD"] == credentials.owner_password
     assert services["db-roles"]["environment"]["PGPASSWORD"] == credentials.owner_password
     assert f"app_password={credentials.app_password}" in services["db-roles"]["entrypoint"]
     assert services["api"]["build"]["context"] == str(root)
+
+
+def test_fixture_installation_has_narrow_privileges_and_readers_wait_for_it(root: Path, tmp_path: Path) -> None:
+    config = compose_configuration(root, tmp_path, PilotCredentials.fresh(), "a" * 32)
+    services = config["services"]
+    installer = services["pilot-fixture-init"]
+    assert installer["user"] == "0:0" and installer["network_mode"] == "none"
+    assert installer["read_only"] is True and installer["cap_drop"] == ["ALL"]
+    assert installer["cap_add"] == ["CHOWN", "DAC_OVERRIDE"]
+    assert installer["security_opt"] == ["no-new-privileges:true"]
+    assert installer["volumes"][0]["read_only"] is True
+    assert installer["command"][-2:] == ["10001", "1000"]
+    compile(installer["command"][2], "pilot-fixture-init", "exec")
+    for name in ("api", "api-peer", "worker", "migrate", "keycloak"):
+        assert services[name]["depends_on"]["pilot-fixture-init"] == {"condition": "service_completed_successfully"}
+        assert "user" not in services[name]
+        assert all(mount["read_only"] for mount in services[name]["volumes"] if isinstance(mount, dict))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Host POSIX permissions require a POSIX filesystem")
+def test_generated_host_fixtures_are_owner_only(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner, _ = fixture_runner(root, monkeypatch)
+    runner.prepare()
+    for path in [runner.work, *runner.work.rglob("*")]:
+        assert stat.S_IMODE(path.stat().st_mode) == (0o700 if path.is_dir() else 0o600)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Installer executes inside Linux containers")
+def test_fixture_installer_copies_only_allowlisted_files_with_owner_only_modes(tmp_path: Path) -> None:
+    source, target = tmp_path / "source", tmp_path / "target"
+    inputs = {
+        "secrets/app/ART_SIM_APPROVAL_SECRET": b"fixture-approval",
+        "secrets/app/ART_DATABASE_DSN": b"fixture-app-dsn",
+        "secrets/app/ART_BROKER_CREDENTIAL": b"fixture-broker",
+        "secrets/owner/ART_DATABASE_MIGRATION_DSN": b"fixture-owner-dsn",
+        "realm-art.json": b"{}", "certs/key.pem": b"fixture-key", "certs/cert.pem": b"fixture-cert",
+        "private-process.log": b"must-not-copy",
+    }
+    for name, content in inputs.items():
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        module._new_file(path, content)
+    for name in ("app", "owner", "idp", "ca"):
+        (target / name).mkdir(parents=True)
+    uid = source.stat().st_uid
+    if uid == 0:
+        pytest.skip("Installer ownership test requires a non-root host identity")
+    result = subprocess.run([sys.executable, "-c", module.FIXTURE_INSTALLER,
+                             str(source), str(target), str(uid), str(uid)],
+                            capture_output=True, check=False)
+    assert result.returncode == 0 and result.stdout == b"" and result.stderr == b""
+    expected = {"app/ART_SIM_APPROVAL_SECRET", "app/ART_DATABASE_DSN", "app/ART_BROKER_CREDENTIAL",
+                "owner/ART_DATABASE_MIGRATION_DSN", "idp/realm-art.json", "idp/key.pem", "idp/cert.pem", "ca/cert.pem"}
+    assert {path.relative_to(target).as_posix() for path in target.rglob("*") if path.is_file()} == expected
+    for path in target.rglob("*"):
+        assert stat.S_IMODE(path.stat().st_mode) == (0o500 if path.is_dir() else 0o400)
+        assert path.stat().st_uid == uid
+    assert (target / "owner/ART_DATABASE_MIGRATION_DSN").read_bytes() == inputs["secrets/owner/ART_DATABASE_MIGRATION_DSN"]
+    assert not (target / "app/ART_DATABASE_MIGRATION_DSN").exists()
+    # Restore write permission only in this test's temporary output for teardown.
+    for directory in target.iterdir():
+        directory.chmod(0o700)
 
 
 def test_every_created_resource_is_labelled_and_only_loopback_ephemeral_ports_are_published(root: Path, tmp_path: Path) -> None:

@@ -21,6 +21,10 @@ All notable changes to this project are documented here. The format is based on
   separate deduplication identities. Continuous-consumer regressions cover both Redis adapters.
 - Idle consumers now yield to sibling tasks; failed pilot receipts expose only fixed lifecycle
   counters and database-error categories, excluding raw logs and exception messages.
+- Browser receipts now use verified file handles and a separate exclusive, owner-only
+  sanitized output; raw reports are never uploaded, including sanitizer failures.
+- CodeQL now fails CI when any SARIF finding remains; a completed analysis alone cannot
+  pass the gate. Rehearsal credentials use owner-only files and separate read-only volumes.
 - Separated rehearsal app/owner secrets, isolated cleanup by run ownership, supplied the
   missing production Compose MFA claim contract and shipped operator CLIs in the image.
 - Added an explicit GET-only deployment checker and updated Go OpenTelemetry/crypto pins

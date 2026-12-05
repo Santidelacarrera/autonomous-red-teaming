@@ -45,9 +45,15 @@ The two APIs and worker write independent audit files on the run's shared named 
 Keycloak uses the repository's pinned image and a fresh self-signed lab CA. Real password
 and OTP authentication executions populate AMR; the test does not hardcode a positive
 MFA claim. User passwords, OTP material, app/owner database passwords and approval keys
-are generated for this run. The enclosing host directory is private (POSIX 0700).
-Mount contents are readable by the distinct non-root container UIDs inside their
-read-only mounts, while the host parent remains private. On Windows, operators must
+are generated for this run. Host directories use POSIX 0700 and generated files 0600.
+A one-shot fixture installer copies a fixed allowlist into separate named volumes:
+application credentials, migration credentials, Keycloak fixtures and the application's
+IdP CA. Files use 0400 and directories 0500, owned by their pinned non-root image UID
+(10001 for application/migration, 1000 for Keycloak). Runtime mounts are read-only and
+never expose migration credentials to the API or worker. Readers start only after
+installation succeeds. The installer alone runs as root with no network, a read-only
+root filesystem, all capabilities removed except CHOWN and DAC_OVERRIDE, and only
+this run's private input and fixture output volumes mounted. On Windows, operators must
 also protect the checkout's `var/` directory with suitable ACLs; POSIX modes are not
 Windows ACL controls.
 

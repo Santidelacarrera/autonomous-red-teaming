@@ -31,6 +31,50 @@ LABEL = "art.pilot.run"
 MAX_REPORT_BYTES = 512 * 1024
 ROOT = Path(__file__).resolve().parents[3]
 KEYCLOAK_IMAGE = "quay.io/keycloak/keycloak:26.0@sha256:09a381c715ab0b111835b70f2905955274843a219c6f27efb348e4d9f4086858"
+# This one-shot, networkless container installs only these generated fixtures. Host
+# input stays 0600; runtime readers receive distinct owner-only, read-only volumes.
+FIXTURE_INSTALLER = """
+import os
+import stat
+import sys
+from pathlib import Path
+
+source, target = Path(sys.argv[1]), Path(sys.argv[2])
+app_uid, idp_uid = int(sys.argv[3]), int(sys.argv[4])
+if min(app_uid, idp_uid) < 1:
+    raise SystemExit("Fixture identities must be non-root")
+groups = (
+    ("app", app_uid, (("secrets/app/ART_SIM_APPROVAL_SECRET", "ART_SIM_APPROVAL_SECRET"),
+                      ("secrets/app/ART_DATABASE_DSN", "ART_DATABASE_DSN"),
+                      ("secrets/app/ART_BROKER_CREDENTIAL", "ART_BROKER_CREDENTIAL"))),
+    ("owner", app_uid, (("secrets/owner/ART_DATABASE_MIGRATION_DSN", "ART_DATABASE_MIGRATION_DSN"),)),
+    ("idp", idp_uid, (("realm-art.json", "realm-art.json"),
+                      ("certs/key.pem", "key.pem"), ("certs/cert.pem", "cert.pem"))),
+    ("ca", app_uid, (("certs/cert.pem", "cert.pem"),)),
+)
+try:
+    for name, uid, files in groups:
+        directory = target / name
+        for incoming, outgoing in files:
+            descriptor = os.open(source / incoming, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(descriptor, "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ValueError("Fixture input must be regular")
+                content = stream.read(524289)
+            if not content or len(content) > 524288:
+                raise ValueError("Fixture byte budget")
+            descriptor = os.open(directory / outgoing, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+                os.fchmod(stream.fileno(), 0o400)
+                os.fchown(stream.fileno(), uid, -1)
+        directory.chmod(0o500)
+        os.chown(directory, uid, -1)
+except Exception:
+    raise SystemExit("Fixture initialization failed") from None
+"""
 SAFE_STAGES = frozenset({"initialization", "workspace", "local-docker", "project-collision", "fresh-fixtures",
     "lab-certificate", "production-compose-start", "loopback-origins", "loopback-port-binding", "readiness",
     "readiness-deadline", "runtime-preflight", "journey", "cleanup", "cleanup-identifiers", "report-byte-budget",
@@ -45,14 +89,14 @@ class RehearsalError(Exception):
         super().__init__(self.stage)
 
 
-def _new_file(path: Path, content: bytes, mode: int = 0o600) -> None:
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode if os.name == "posix" else 0o600)
+def _new_file(path: Path, content: bytes) -> None:
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "wb") as stream:
         stream.write(content)
         stream.flush()
         os.fsync(stream.fileno())
     if os.name == "posix":
-        path.chmod(mode)
+        path.chmod(0o600)
 
 
 def publish_report(path: Path, report: dict[str, object]) -> None:
@@ -85,8 +129,8 @@ def compose_configuration(root: Path, work: Path, credentials: PilotCredentials,
     services = config["services"]
     services.pop("intel-fetch", None)
     image = f"art-sim-pilot:{run_id}"
-    app_mount = {"type": "bind", "source": str(work / "secrets/app"), "target": "/run/secrets", "read_only": True}
-    ca_mount = {"type": "bind", "source": str(work / "certs/cert.pem"), "target": "/run/idp-ca/cert.pem", "read_only": True}
+    app_mount = {"type": "volume", "source": "pilot-app-secrets", "target": "/run/secrets", "read_only": True}
+    ca_mount = {"type": "volume", "source": "pilot-idp-ca", "target": "/run/idp-ca", "read_only": True}
     for name in ("api", "worker", "migrate"):
         services[name]["image"] = image
         services[name]["restart"] = "no"
@@ -109,7 +153,7 @@ def compose_configuration(root: Path, work: Path, credentials: PilotCredentials,
     peer.pop("build", None)
     peer["environment"]["ART_AUDIT_PATH"] = "/app/var/audit/pilot-peer.jsonl"
     services["api-peer"] = peer
-    services["migrate"]["volumes"] = [{"type": "bind", "source": str(work / "secrets/owner"), "target": "/run/secrets", "read_only": True}]
+    services["migrate"]["volumes"] = [{"type": "volume", "source": "pilot-owner-secrets", "target": "/run/secrets", "read_only": True}]
     role = services["db-roles"]
     role["environment"]["PGPASSWORD"] = credentials.owner_password
     role["entrypoint"] = ["psql", "-v", "ON_ERROR_STOP=1", "-h", "postgres", "-U", "artsim", "-d", "artsim", "-v", "app_role=artsim_app", "-v", f"app_password={credentials.app_password}", "-f", "/app-role.sql"]
@@ -118,11 +162,25 @@ def compose_configuration(root: Path, work: Path, credentials: PilotCredentials,
     services["otel-collector"]["volumes"] = [{"type": "bind", "source": str(root / "deploy/otel-collector.yaml"), "target": "/etc/otelcol/config.yaml", "read_only": True}]
     services["keycloak"] = {
         "image": KEYCLOAK_IMAGE,
-        "command": ["start-dev", "--import-realm", "--hostname=https://keycloak:8443", "--https-port=8443", "--http-enabled=false", "--https-certificate-file=/certs/cert.pem", "--https-certificate-key-file=/certs/key.pem"],
+        "command": ["start-dev", "--import-realm", "--hostname=https://keycloak:8443", "--https-port=8443", "--http-enabled=false", "--https-certificate-file=/opt/keycloak/data/import/cert.pem", "--https-certificate-key-file=/opt/keycloak/data/import/key.pem"],
         "ports": ["127.0.0.1::8443"], "security_opt": ["no-new-privileges:true"],
-        "volumes": [{"type": "bind", "source": str(work / "realm-art.json"), "target": "/opt/keycloak/data/import/realm-art.json", "read_only": True},
-                    {"type": "bind", "source": str(work / "certs"), "target": "/certs", "read_only": True}],
+        "volumes": [{"type": "volume", "source": "pilot-idp-fixtures", "target": "/opt/keycloak/data/import", "read_only": True}],
     }
+    fixture_volumes = {"app": "pilot-app-secrets", "owner": "pilot-owner-secrets",
+                       "idp": "pilot-idp-fixtures", "ca": "pilot-idp-ca"}
+    services["pilot-fixture-init"] = {
+        "image": image, "user": "0:0", "network_mode": "none", "read_only": True,
+        "cap_drop": ["ALL"], "cap_add": ["CHOWN", "DAC_OVERRIDE"],
+        "security_opt": ["no-new-privileges:true"], "restart": "no",
+        "healthcheck": {"disable": True}, "pids_limit": 32, "mem_limit": "64m",
+        "command": ["python", "-c", FIXTURE_INSTALLER, "/source", "/installed", "10001", "1000"],
+        "volumes": [{"type": "bind", "source": str(work), "target": "/source", "read_only": True},
+                    *[{"type": "volume", "source": volume, "target": "/installed/" + name}
+                      for name, volume in fixture_volumes.items()]],
+    }
+    for name in ("api", "api-peer", "worker", "migrate", "keycloak"):
+        services[name].setdefault("depends_on", {})["pilot-fixture-init"] = {"condition": "service_completed_successfully"}
+    config["volumes"].update({volume: None for volume in fixture_volumes.values()})
     for service in services.values():
         service.setdefault("labels", {})[LABEL] = run_id
         service.pop("container_name", None)
@@ -175,9 +233,9 @@ class PilotRehearsal:
         _new_file(self.work / "owner.json", json.dumps({"run_id": self.run_id}).encode())
         _new_file(self.work / "private-process.log", b"")
         for directory in ("certs", "secrets", "secrets/app", "secrets/owner"):
-            (self.work / directory).mkdir(mode=0o755)
+            (self.work / directory).mkdir(mode=0o700)
             if os.name == "posix":
-                (self.work / directory).chmod(0o755)
+                (self.work / directory).chmod(0o700)
         self.stage = "local-docker"
         host = os.getenv("DOCKER_HOST", "")
         if host and not host.startswith(("unix://", "npipe://")):
@@ -192,20 +250,19 @@ class PilotRehearsal:
         self.stage = "fresh-fixtures"
         _new_file(self.work / "empty.env", b"")
         realm = pilot_realm(json.loads((self.root / "deploy/dev-idp/realm-art.json").read_text(encoding="utf-8")), self.credentials)
-        # The private parent is 0700; mounted files are readable by the distinct
-        # non-root container UIDs without exposing the directory to other host users.
-        _new_file(self.work / "realm-art.json", json.dumps(realm).encode(), 0o444)
+        _new_file(self.work / "realm-art.json", json.dumps(realm).encode())
         for name, value in {
             "ART_SIM_APPROVAL_SECRET": secrets.token_hex(32),
             "ART_DATABASE_DSN": f"postgresql://artsim_app:{self.credentials.app_password}@postgres:5432/artsim",
             "ART_BROKER_CREDENTIAL": "redis://redis:6379/1",
         }.items():
-            _new_file(self.work / "secrets/app" / name, value.encode(), 0o444)
-        _new_file(self.work / "secrets/owner/ART_DATABASE_MIGRATION_DSN", f"postgresql://artsim:{self.credentials.owner_password}@postgres:5432/artsim".encode(), 0o444)
+            _new_file(self.work / "secrets/app" / name, value.encode())
+        _new_file(self.work / "secrets/owner/ART_DATABASE_MIGRATION_DSN", f"postgresql://artsim:{self.credentials.owner_password}@postgres:5432/artsim".encode())
         self.stage = "lab-certificate"
         self._command(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-keyout", str(self.work / "certs/key.pem"), "-out", str(self.work / "certs/cert.pem"), "-subj", "/CN=keycloak", "-addext", "subjectAltName=DNS:keycloak,DNS:localhost,IP:127.0.0.1"], timeout=30)
         if os.name == "posix":
-            (self.work / "certs/key.pem").chmod(0o444)
+            (self.work / "certs/key.pem").chmod(0o600)
+            (self.work / "certs/cert.pem").chmod(0o600)
         config = compose_configuration(self.root, self.work, self.credentials, self.run_id)
         _new_file(self.work / "compose.yml", yaml.safe_dump(config, sort_keys=False).encode())
 

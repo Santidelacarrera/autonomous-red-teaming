@@ -39,6 +39,9 @@ jobs:
         working-directory: frontend
       - run: npm run typecheck:browser
         working-directory: frontend
+      - name: Verify report redaction and file safety
+        run: node --test e2e/report.test.mjs
+        working-directory: frontend
       - name: Real console and API journey in an isolated development fixture
         run: npm run test:browser
         working-directory: frontend
@@ -47,6 +50,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-acceptance-results
-          path: var/browser-acceptance/*/junit.xml
+          path: var/browser-acceptance/*/safe-junit.xml
           if-no-files-found: error
           retention-days: 14

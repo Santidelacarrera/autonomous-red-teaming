@@ -1,10 +1,11 @@
 // Only launch fresh loopback fixtures. No URL flag and no reuse of an existing service.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { createServer } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { redactDiagnostic as redact, sanitizeReport } from "./report.mjs";
 
 const frontend = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repository = path.dirname(frontend);
@@ -36,10 +37,6 @@ const cli = path.join(frontend, "node_modules", "@playwright", "test", "cli.js")
 const child = spawn(process.execPath, [cli, "test", "--config", "playwright.config.ts", ...process.argv.slice(2)], {
   cwd: frontend, env: environment, stdio: ["inherit", "pipe", "pipe"], windowsHide: true,
 });
-const redact = (value) => value
-  .replace(/Bearer\s+[^\s<>"']+/gi, "Bearer [redacted]")
-  .replace(/development:[^\s<>"'`]+/gi, "[development identity redacted]")
-  .replace(/\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\b/g, "[token redacted]");
 const forward = (stream, target) => {
   let buffer = "";
   stream.setEncoding("utf8");
@@ -60,12 +57,11 @@ child.on("error", () => { console.error("Browser acceptance could not start."); 
 child.on("close", (code) => {
   process.exitCode = code ?? 2;
   const report = path.join(directory, "junit.xml");
-  if (existsSync(report)) {
-    const content = readFileSync(report, "utf8");
-    if (Buffer.byteLength(content, "utf8") > 2 * 1024 * 1024) {
-      writeFileSync(report, '<testsuites><testsuite name="browser-report" tests="1" failures="1"><testcase name="bounded-report"><failure message="Browser report exceeded its byte budget" /></testcase></testsuite></testsuites>');
-      process.exitCode = 2;
-    } else writeFileSync(report, redact(content));
+  try {
+    if (!sanitizeReport(report, path.join(directory, "safe-junit.xml"))) process.exitCode = 2;
+  } catch {
+    process.exitCode = 2;
+    console.error("Browser report could not be safely sanitized.");
   }
 });
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));

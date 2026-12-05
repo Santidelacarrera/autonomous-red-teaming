@@ -24,3 +24,8 @@ rechaza altas/críticas corregibles en las imágenes API y consola. Los avisos s
 y otras severidades siguen necesitando seguimiento; el operador del piloto debe revisar
 su exposición y las actualizaciones upstream antes de una aceptación de producción.
 Ni un check verde ni la puntuación Scorecard equivalen a una certificación.
+
+El workflow CodeQL exige además informes SARIF válidos y cero resultados en cada
+lenguaje. La finalización del analizador no basta para aprobar CI: cualquier hallazgo,
+incluido uno sin nivel declarado o con supresión externa, hace fallar el gate. Los
+artefactos se conservan también en caso de fallo para permitir su revisión.

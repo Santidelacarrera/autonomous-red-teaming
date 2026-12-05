@@ -77,12 +77,19 @@ retry. It installs the committed npm lock, Chromium's OS dependencies and the re
 requirements, then runs browser type checking and the journey. The workflow and required
 job names are **`browser-acceptance` / `real-browser`**.
 
-Trace, video and screenshot capture are disabled. Only a bounded JUnit report is uploaded;
+Trace, video and screenshot capture are disabled. Only the separate bounded `safe-junit.xml` is uploaded;
 Bearer strings, development credentials and JWT-shaped strings are redacted in reports
 and forwarded diagnostics. Oversized reports cause failure rather than silently passing.
 SQLite files and Playwright's local error contexts are not uploaded. Local reports remain
 under the ignored run directory. A private failure report is not an independent security
 audit, source authentication or proof of production acceptance.
+
+The raw report is read through one verified descriptor with a byte budget; hard links
+and POSIX symbolic links are refused. The sanitized receipt is created exclusively
+with owner-only permissions, so existing destinations are never overwritten. Redaction
+expansion is bounded too. A failed sanitizer fails the run and never makes the raw
+report eligible for upload. Node's built-in tests exercise these boundaries in CI;
+the POSIX symlink case is skipped on Windows, where that open flag is unavailable.
 
 Local verification after the mobile/admission fixes: **four real Chromium cases passed**,
 plus **224 frontend unit cases across 36 files** (including 17 Operations DOM cases).
