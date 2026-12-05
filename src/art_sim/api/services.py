@@ -25,12 +25,13 @@ from art_sim.domain.exceptions import (
     DependencyOperationError,
     DependencyUnavailableError,
     ResultNotAvailableError,
+    WorkerStateError,
 )
 from art_sim.exposure import ChokePointEngine, ExposureGraph, analyse_exposure
 from art_sim.exposure.serialize import exposure_dict
 from art_sim.platform.models import AuditEvent, SimulationRun, SimulationRunStatus
 from art_sim.platform.ports import OperationalStore
-from art_sim.platform.sqlite import CrossOrganizationAccessError
+from art_sim.platform.sqlite import CrossOrganizationAccessError, OperationalStoreError
 from art_sim.platform.summary import SimulationSummary
 from art_sim.remediation.models import ApprovalDecision, ApprovalStatus
 from art_sim.security.identity import DEFAULT_ORGANIZATION_ID
@@ -133,6 +134,12 @@ class SimulationService:
             return
         try:
             await self._dispatcher.dispatch(run_id)
+        except (WorkerStateError, OperationalStoreError):
+            # The worker may advance after the caller observed CREATED. That
+            # accepted run needs no new dispatch; preserve errors for a stuck run.
+            current = await self._store.get_run(run_id)
+            if current.status is SimulationRunStatus.CREATED:
+                raise
         except (DependencyUnavailableError, DependencyOperationError):
             logging.getLogger(__name__).warning(
                 "Dispatch failed after commit for run %s; the reconciler will re-publish it", run_id, exc_info=True
@@ -256,7 +263,16 @@ class ApprovalService:
             ):
                 raise
         if self._dispatcher is not None:
-            await self._dispatcher.dispatch(run.run_id)
+            try:
+                await self._dispatcher.dispatch(run.run_id)
+            except (WorkerStateError, OperationalStoreError):
+                current = await self._store.get_run(run.run_id)
+                if current.status not in {
+                    SimulationRunStatus.RUNNING, SimulationRunStatus.SUCCEEDED,
+                    SimulationRunStatus.FAILED, SimulationRunStatus.REJECTED,
+                    SimulationRunStatus.CANCELLED,
+                }:
+                    raise
         return run
 
 

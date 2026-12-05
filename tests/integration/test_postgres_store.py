@@ -113,6 +113,25 @@ async def test_single_owner_and_fencing(store: tuple[PostgresOperationalStore, _
     assert takeover is not None and takeover.fencing_token == 2 and takeover.attempt == 2
 
 
+async def test_dispatch_attempt_reuses_live_lease_and_advances_after_expiry(
+    store: tuple[PostgresOperationalStore, _Clock],
+) -> None:
+    adapter, clock = store
+    run = _run()
+    await adapter.create_run(run)
+    assert await adapter.next_execution_attempt(run.run_id) == 1
+    first = await adapter.acquire_execution(run.run_id, "worker", uuid4(), lease_seconds=10)
+    assert first is not None
+    assert await adapter.next_execution_attempt(run.run_id) == 1
+    clock.advance(10)
+    assert await adapter.next_execution_attempt(run.run_id) == 2
+    second = await adapter.acquire_execution(run.run_id, "worker", uuid4(), lease_seconds=10)
+    assert second is not None
+    assert await adapter.next_execution_attempt(run.run_id) == 2
+    await adapter.release_execution(run.run_id, "worker", second.fencing_token)
+    assert await adapter.next_execution_attempt(run.run_id) == 3
+
+
 async def test_renew_requires_exact_owner_and_token(store: tuple[PostgresOperationalStore, _Clock]) -> None:
     adapter, _ = store
     run = _run()

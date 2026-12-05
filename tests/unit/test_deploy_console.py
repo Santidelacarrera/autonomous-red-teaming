@@ -107,9 +107,14 @@ def test_supabase_and_rehearsal_overlays_cover_the_worker() -> None:
     assert supabase["worker"]["environment"] == supabase["api"]["environment"]
     assert supabase["worker"]["environment"]["ART_DATABASE_POOL_MAX"] == "8"
     rehearsal = _yaml("deploy/dev-idp/docker-compose.rehearsal.yml")["services"]
-    assert any(v.endswith(":/run/secrets:ro") for v in rehearsal["worker"]["volumes"])
+    for service in ("api", "worker"):
+        mounts = [v for v in rehearsal[service]["volumes"] if v.endswith(":/run/secrets:ro")]
+        assert len(mounts) == 1 and "/secrets/app:/run/secrets:ro" in mounts[0]
+        assert "/secrets/owner" not in str(rehearsal[service]["volumes"])
+    assert rehearsal["migrate"]["volumes"] == ["./deploy/dev-idp/.rehearsal/secrets/owner:/run/secrets:ro"]
     script = _text("deploy/dev-idp/rehearse.sh")
-    assert "SERVICES=(api worker keycloak)" in script and "--no-deps api worker keycloak" in script
+    assert "scripts/rehearse_mvp_pilot.py" in script and '"${arguments[@]}"' in script
+    assert "--keep" in script and "--remove-orphans" not in script
 
 
 # --- Helm renders -----------------------------------------------------------------------------

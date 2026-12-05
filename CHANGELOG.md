@@ -6,6 +6,30 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### MVP pilot acceptance
+
+- Added asset-filtered finding selection in the console and tenant-scoped SQL pages;
+  vulnerability intake now reads only its referenced findings instead of the full inventory.
+- Added real-browser acceptance with an isolated development API; corrected mobile navigation
+  reachability, session-header overflow and refresh/incident admission races exposed by the
+  browser journey. Operations retries one transiently refused GET with a bounded server hint;
+  mutations are never automatically repeated.
+- Added a disposable production-composition pilot with generated OTP factors, two API replicas,
+  a real worker and collector, evidence export and shared logout revocation checks.
+- Fixed a broker replay race that could consume a future attempt before approval and suppress
+  the valid resume. Live-lease dispatches retain their attempt; decided approval phases have
+  separate deduplication identities. Continuous-consumer regressions cover both Redis adapters.
+- Idle consumers now yield to sibling tasks; failed pilot receipts expose only fixed lifecycle
+  counters and database-error categories, excluding raw logs and exception messages.
+- Browser receipts now use verified file handles and a separate exclusive, owner-only
+  sanitized output; raw reports are never uploaded, including sanitizer failures.
+- CodeQL now fails CI when any SARIF finding remains; a completed analysis alone cannot
+  pass the gate. Rehearsal credentials use owner-only files and separate read-only volumes.
+- Separated rehearsal app/owner secrets, isolated cleanup by run ownership, supplied the
+  missing production Compose MFA claim contract and shipped operator CLIs in the image.
+- Added an explicit GET-only deployment checker and updated Go OpenTelemetry/crypto pins
+  for three existing advisories; unpatched go-jose/v3 notices remain documented.
+
 ### MVP operational workflow (2026-12-04)
 
 - Guided first use, structured observation preparation and explicit submission, retained

@@ -49,6 +49,8 @@ jobs:
           # The analysis itself still runs and its findings are kept as a workflow artifact instead.
           upload: ${{ github.event.repository.private == true && 'never' || 'always' }}
           output: sarif-results
+      - name: Require zero CodeQL findings
+        run: python3 scripts/check_codeql_results.py sarif-results
       - name: Keep SARIF results as an artifact (private repository)
         if: always() && github.event.repository.private == true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

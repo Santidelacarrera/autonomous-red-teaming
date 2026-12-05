@@ -283,6 +283,11 @@ jobs:
       - name: Import smoke test (the runtime image carries every entrypoint dependency)
         # A missing runtime dependency would otherwise only show up as a crash-looping pod.
         run: docker run --rm art-sim:${{ github.sha }} python -c "import art_sim.api.serve, art_sim.worker.serve, alembic"
+      - name: Operator tools are present in the scanned image
+        run: |
+          for tool in check_mvp_readiness.py check_pilot_deployment.py ingest_security_events.py manage_security_retention.py; do
+            docker run --rm --network none --entrypoint python art-sim:${{ github.sha }} "scripts/$tool" --help >/dev/null
+          done
       - name: Build the console image (smoke; deployments build it with real VITE_OIDC_* values)
         run: |
           docker build -f Dockerfile.console --tag art-sim-console:${{ github.sha }} \

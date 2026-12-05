@@ -207,7 +207,7 @@ class SqliteOperationalStore:
         )
 
     async def next_execution_attempt(self, run_id: UUID) -> int:
-        """Return the next fencing generation without mutating ownership."""
+        """Reuse a live generation; allocate its successor only after the lease ends."""
         return await asyncio.to_thread(self._next_execution_attempt_sync, run_id)
 
     async def renew_execution(
@@ -690,7 +690,8 @@ class SqliteOperationalStore:
     def _next_execution_attempt_sync(self, run_id: UUID) -> int:
         with self._connection() as connection:
             run_row = connection.execute(
-                "SELECT status FROM simulation_runs WHERE run_id=?",
+                "SELECT r.status,l.attempt,l.lease_expires_at FROM simulation_runs r "
+                "LEFT JOIN worker_leases l ON l.run_id=r.run_id WHERE r.run_id=?",
                 (str(run_id),),
             ).fetchone()
             if run_row is None:
@@ -701,11 +702,11 @@ class SqliteOperationalStore:
                 SimulationRunStatus.RESUMING,
             }:
                 raise OperationalStoreError("Simulation run is not executable")
-            lease = connection.execute(
-                "SELECT attempt FROM worker_leases WHERE run_id=?",
-                (str(run_id),),
-            ).fetchone()
-        return int(lease["attempt"]) + 1 if lease is not None else 1
+        if run_row["attempt"] is None:
+            return 1
+        attempt = int(run_row["attempt"])
+        expires_at = datetime.fromisoformat(str(run_row["lease_expires_at"]))
+        return attempt if expires_at > self._aware_now() else attempt + 1
 
     def _renew_execution_sync(
         self,

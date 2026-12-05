@@ -53,6 +53,37 @@ async def test_redelivered_job_reclaims_an_expired_lease_with_higher_fencing(tmp
     assert second.fencing_token > first.fencing_token
 
 
+async def test_dispatch_attempt_reuses_live_lease_and_advances_after_expiry(tmp_path: Path) -> None:
+    now = [datetime(2026, 1, 1, tzinfo=UTC)]
+    store = SqliteOperationalStore(tmp_path / "generation.sqlite3", clock=lambda: now[0])
+    await store.initialize()
+    run = _run()
+    await store.create_run(run)
+    assert await store.next_execution_attempt(run.run_id) == 1
+    first = await store.acquire_execution(run.run_id, "worker", uuid4(), lease_seconds=10)
+    assert first is not None
+    assert await store.next_execution_attempt(run.run_id) == 1
+    now[0] += timedelta(seconds=10)
+    assert await store.next_execution_attempt(run.run_id) == 2
+    second = await store.acquire_execution(run.run_id, "worker", uuid4(), lease_seconds=10)
+    assert second is not None
+    assert await store.next_execution_attempt(run.run_id) == 2
+    await store.release_execution(run.run_id, "worker", second.fencing_token)
+    assert await store.next_execution_attempt(run.run_id) == 3
+
+
+def test_job_deduplication_keeps_human_decision_phases_distinct() -> None:
+    from art_sim.remediation.models import ApprovalStatus
+
+    pending = _run()
+    identities = {
+        SimulationJobV1.for_run(pending.model_copy(update={"approval_status": state}), 2).message_id
+        for state in (ApprovalStatus.PENDING, ApprovalStatus.APPROVED, ApprovalStatus.REJECTED)
+    }
+    assert len(identities) == 3
+    assert SimulationJobV1.for_run(pending, 2).message_id == SimulationJobV1.for_run(pending, 2).message_id
+
+
 class _OutageOnceStore(SqliteOperationalStore):
     outages = 1
 
@@ -111,6 +142,53 @@ async def test_store_outage_reading_the_run_is_raised_for_retry_not_acked_as_inv
 
 
 # ---- consume loop ---------------------------------------------------------------------------
+
+
+async def test_idle_consumer_yields_to_shutdown_instead_of_spinning() -> None:
+    stop = asyncio.Event()
+
+    class ImmediateIdleConsumer:
+        polls = 0
+
+        async def receive(self, *, timeout_seconds: float = 5.0) -> None:
+            self.polls += 1
+            # Bound even the broken implementation, so a regression fails without hanging.
+            if self.polls == 100:
+                stop.set()
+
+    consumer = ImmediateIdleConsumer()
+
+    async def request_shutdown() -> None:
+        await asyncio.sleep(0)
+        stop.set()
+
+    shutdown = asyncio.create_task(request_shutdown())
+    await consume_loop(cast(Any, consumer), _Worker(WorkerRunResult.SUCCEEDED), stop, _settings())
+    await shutdown
+    assert consumer.polls < 100
+
+
+@pytest.mark.parametrize(("state", "category"), [
+    ("42501", "permission"), ("23503", "integrity"), ("23505", "integrity"),
+    ("23514", "integrity"), ("42P01", "schema"), ("42703", "schema"),
+    ("08006", "connectivity"), ("08003", "connectivity"), ("57P01", "connectivity"),
+    ("secret-unknown-state", "unavailable"),
+])
+async def test_job_failure_records_only_fixed_database_category(
+    state: str, category: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    class DatabaseFault(Exception):
+        sqlstate = state
+
+    error = DependencyUnavailableError("secret-adapter-message")
+    error.__cause__ = DatabaseFault("secret-table-name secret-dsn secret-token")
+    stop, delivery = asyncio.Event(), _Delivery()
+    await consume_loop(
+        cast(Any, _Consumer(stop, delivery)), _Worker(error), stop, _settings(),
+    )
+    assert f"dependency_category={category}" in caplog.text
+    assert "secret-" not in caplog.text
+    assert delivery.settled == ["retry"]
 
 
 class _Delivery:

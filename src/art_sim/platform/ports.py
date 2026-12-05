@@ -112,7 +112,8 @@ class OperationalStore(Protocol):
         expected_attempt: int | None = None,
     ) -> ExecutionClaim | None: ...
 
-    async def next_execution_attempt(self, run_id: UUID) -> int: ...
+    async def next_execution_attempt(self, run_id: UUID) -> int:
+        """Return the live lease's attempt, or its successor once that lease ends."""
 
     async def renew_execution(
         self,

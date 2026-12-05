@@ -5,8 +5,15 @@ import { buildObservationBatch, newObservationDraft } from "../utils/telemetry";
 import type { ObservationCategory, ObservationDraft, VerificationTarget } from "../utils/telemetry";
 import { ErrorState } from "./States";
 import { Panel } from "./Panel";
+import { InventoryFindingPicker } from "./InventoryFindingPicker";
 
 export function TelemetryIntake({ api, onIngested }: { readonly api: OperationsApi; readonly onIngested: () => void }) {
+  const [context, setContext] = useState({ api, generation: 0 });
+  if (context.api !== api) setContext({ api, generation: context.generation + 1 });
+  return <TelemetryIntakeForm key={context.generation} api={api} onIngested={onIngested} />;
+}
+
+function TelemetryIntakeForm({ api, onIngested }: { readonly api: OperationsApi; readonly onIngested: () => void }) {
   const [mode, setMode] = useState<"form" | "json">("form");
   const [draft, setDraft] = useState(newObservationDraft);
   const [text, setText] = useState("");
@@ -22,7 +29,10 @@ export function TelemetryIntake({ api, onIngested }: { readonly api: OperationsA
   const busy = pending === api;
   const currentAssets = assets?.api === api ? assets : null;
   const invalidate = () => { generation.current += 1; setPreview(null); setError(null); setLocalError(""); setMessage(""); setSubmitted(false); };
-  const edit = <K extends keyof ObservationDraft>(key: K, value: ObservationDraft[K]) => { invalidate(); setDraft((current) => ({ ...current, [key]: value })); };
+  const edit = <K extends keyof ObservationDraft>(key: K, value: ObservationDraft[K]) => {
+    invalidate();
+    setDraft((current) => ({ ...current, [key]: value, ...(["assetId", "category", "verificationTarget"].includes(key) ? { vulnerabilityId: "" } : {}) }));
+  };
   const loadAssets = async () => {
     const ticket = ++generation.current; setPending(api); setError(null);
     try { const graph = await api.inventoryAssets(); if (ticket === generation.current) setAssets({ api, nodes: graph.nodes, truncated: graph.truncated }); }
@@ -77,7 +87,7 @@ export function TelemetryIntake({ api, onIngested }: { readonly api: OperationsA
           {target === "configuration" ? <label>Observed control<select value={draft.control} onChange={(event) => edit("control", event.target.value as ObservationDraft["control"])}><option value="public_access">Public access</option><option value="privileged_access">Privileged access</option><option value="security_logging">Security logging</option><option value="transport_security">Transport security</option></select></label> : null}
           {draft.category === "configuration" ? <label>Observed configuration state<select value={draft.configurationState} onChange={(event) => edit("configurationState", event.target.value as ObservationDraft["configurationState"])}><option value="insecure">Insecure</option><option value="secure">Secure</option><option value="unknown">Unknown</option></select></label> : null}
           {target === "authentication" ? <label>Authentication subject (opaque identifier)<input value={draft.subject} maxLength={128} onChange={(event) => edit("subject", event.target.value)} /></label> : null}
-          {target === "vulnerability" ? <label>Inventory finding UUID<input value={draft.vulnerabilityId} maxLength={36} onChange={(event) => edit("vulnerabilityId", event.target.value)} /></label> : null}
+          {target === "vulnerability" ? <InventoryFindingPicker key={`${draft.assetId.trim().toLowerCase()}:${draft.category}:${draft.verificationTarget}`} api={api} assetId={draft.assetId} value={draft.vulnerabilityId} onChange={(value) => edit("vulnerabilityId", value)} /> : null}
           {["verification", "authentication"].includes(draft.category) ? <label>Observed outcome<select value={draft.outcome} onChange={(event) => edit("outcome", event.target.value as ObservationDraft["outcome"])}><option value="failure">Failure</option><option value="success">Success</option><option value="unknown">Unknown</option></select></label> : null}
           <label>Evidence references (one per line)<textarea value={draft.evidence} rows={3} maxLength={2_056} onChange={(event) => edit("evidence", event.target.value)} /></label>
         </fieldset>

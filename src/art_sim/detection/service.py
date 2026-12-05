@@ -140,8 +140,9 @@ class DetectionService:
             critical: set[UUID] = set()
             vulnerability_events = [record.event for record in new if record.event.category is EventCategory.VULNERABILITY]
             if vulnerability_events:
-                inventory = await self._inventory.snapshot(organization_id)
-                findings = {finding.finding_id: finding for finding in inventory.findings}
+                findings = await self._inventory.get_findings(
+                    organization_id, tuple({event.vulnerability_id for event in vulnerability_events if event.vulnerability_id is not None}),
+                )
                 for event in vulnerability_events:
                     finding = findings.get(event.vulnerability_id) if event.vulnerability_id is not None else None
                     if finding is None or finding.vulnerability.affected_asset_id != event.asset_id:

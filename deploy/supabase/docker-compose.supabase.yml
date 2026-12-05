@@ -2,7 +2,8 @@
 # rehearsal override). The DSN secret points at the Supavisor *session* pooler (IPv4) as the
 # unprivileged role `artsim_app`, with TLS verified against Supabase's root CA:
 #   postgresql://artsim_app.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=verify-full&sslrootcert=/run/db-ca/prod-ca-2021.crt
-# See deploy/supabase/README.md. Used by: ART_REHEARSAL_EXTERNAL_DSN_FILE=... deploy/dev-idp/rehearse.sh
+# See deploy/supabase/README.md. Operator-managed configuration only: the isolated pilot
+# harness refuses external DSNs. Use check_pilot_deployment.py for bounded read-only checks.
 # Every service that opens the application DSN needs the CA (sslmode=verify-full would fail without it)
 # and the small pool; the worker reads the same DSN secret as the API. `migrate` and `intel-fetch` never
 # use it (the managed database is migrated by its owner).

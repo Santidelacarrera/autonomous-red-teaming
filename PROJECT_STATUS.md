@@ -4,6 +4,11 @@ Fecha de corte: **2026-12-04**, America/Santiago. Documento rector de estado; lo
 históricos conservan sus fechas. Arquitectura: [ARCHITECTURE.md](ARCHITECTURE.md).
 Ejecución y aceptación: [IMPLEMENTATION_TRACKER.md](IMPLEMENTATION_TRACKER.md).
 
+Etapa de uso: [aceptación del piloto MVP](docs/mvp-pilot-acceptance.md), con hallazgos
+paginados, navegador real, ensayo aislado de la composición de producción y comprobador
+de despliegue por lecturas. Los recibos de CI describen ese alcance; no acreditan una
+instalación de cliente ni sus factores, dominio, backups o resultados comerciales.
+
 Actualización MVP: [veinte ciclos de revisión](docs/mvp-20-cycle-review.md). Se añaden
 primera experiencia guiada, observaciones preparadas y enviadas explícitamente,
 colector offline con reanudación vinculada a identidad, preflight estático y archivo
@@ -136,7 +141,8 @@ o liderazgo cuantificado a proveedores cuya evidencia financiera no se ha verifi
 ## Próximo trabajo y evidencia requerida
 
 El flujo integrado tiene pruebas propias y de regresión con alcance registrado en el informe.
-Antes de una ingesta sostenida faltan lifecycle de retención/archivo por tenant y benchmarks.
+El lifecycle conservador de retención/archivo por tenant está implementado desde la PR #56.
+Antes de una ingesta sostenida faltan benchmarks representativos del despliegue y su operación.
 La exportación completa de un caso y los listados/contadores SQL ya están implementados;
 correlación y revisión de candidatos aún usan snapshots acotadas. También quedan controles
 de administración de organizaciones/proyectos y credenciales restringidas, conectores reales,
