@@ -20,8 +20,9 @@ import { PrioritiesPage } from "./pages/PrioritiesPage";
 import { SecurityPage } from "./pages/SecurityPage";
 import { SimulationDetailPage } from "./pages/SimulationDetailPage";
 import { SimulationListPage } from "./pages/SimulationListPage";
+import { UUID_PATTERN } from "./utils/telemetry";
 
-interface Route { readonly view: AppView; readonly runId?: string; }
+interface Route { readonly view: AppView; readonly runId?: string; readonly incidentId?: string; }
 const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 
 // Development builds sign in with the local dev identity; every other build needs the OIDC issuer/client id baked in at build time.
@@ -56,6 +57,10 @@ function CommandCenter() {
   const operationsApi = useMemo(() => new OperationsApi(new ApiClient(apiBaseUrl, () => auth.token, setLastRequestId, auth.expire)), [auth.token, auth.expire]);
   const navigate = useCallback((view: Exclude<AppView, "detail">) => { window.location.hash = view === "dashboard" ? "/" : `/${view}`; }, []);
   const openRun = useCallback((runId: string) => { window.location.hash = `/simulations/${runId}`; }, []);
+  const openIncident = useCallback((incidentId: string | null) => {
+    if (incidentId !== null && !UUID_PATTERN.test(incidentId)) return;
+    window.location.hash = incidentId ? `/operations/${incidentId.toLowerCase()}` : "/operations";
+  }, []);
   // Only the latest request may update the list: filter/page changes and route entry can overlap and resolve out of order.
   const requestSeq = useRef(0);
   const statusRef = useRef<SimulationStatus | "">("");
@@ -88,12 +93,12 @@ function CommandCenter() {
   else if (route.view === "simulations") content = <SimulationListPage page={page} status={status} loading={loading} error={error} onStatus={selectStatus} onRefresh={() => void loadRuns(page?.offset ?? 0)} onSelect={openRun} onPageChange={(offset) => void loadRuns(offset)} onCreate={() => navigate("new-simulation")} canCreate={canCreate} />;
   else if (route.view === "new-simulation") content = canCreate ? <NewSimulationPage api={api} canCreate onCreated={openRun} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else if (route.view === "priorities") content = auth.hasPermission("inventory:read") ? <PrioritiesPage api={api} canWrite={auth.hasPermission("inventory:write")} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
-  else if (route.view === "operations") content = auth.hasPermission("incident:read") ? <OperationsPage api={operationsApi} canIngest={auth.hasPermission("telemetry:ingest")} canManage={auth.hasPermission("incident:manage")} canRun={auth.hasPermission("playbook:run")} onStepUp={onStepUp} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
+  else if (route.view === "operations") content = auth.hasPermission("incident:read") ? <OperationsPage api={operationsApi} canIngest={auth.hasPermission("telemetry:ingest")} canManage={auth.hasPermission("incident:manage")} canRun={auth.hasPermission("playbook:run")} onStepUp={onStepUp} selectedIncidentId={route.incidentId ?? null} onSelectIncident={openIncident} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else if (route.view === "mesh") content = auth.hasPermission("mesh:read") ? <MeshPage api={api} canOperate={auth.hasPermission("mesh:operate")} onStepUp={onStepUp} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else if (route.view === "security") content = canAdmin ? <SecurityPage api={api} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else if (route.view === "governance") content = auth.hasPermission("compliance:read") || auth.hasPermission("billing:read") ? <GovernancePage api={api} canCompliance={auth.hasPermission("compliance:read")} canBilling={auth.hasPermission("billing:read")} /> : <ErrorState error={new ApiClientError("Forbidden", 403, "FORBIDDEN", lastRequestId)} />;
   else content = <SimulationDetailPage key={route.runId} api={api} runId={route.runId ?? ""} canApprove={canApprove} onStepUp={onStepUp} canCancel={canCancel} canReadAudit={canReadAudit} canReadRisk={canReadRisk} canRead={auth.hasPermission} onBack={() => navigate("simulations")} />;
-  return <AppShell view={route.view} apiStatus={apiStatus} lastRequestId={lastRequestId} onNavigate={navigate} identity={identity} onLogout={() => void auth.logout()}><SessionExpiryNotice token={auth.token} /><ErrorBoundary key={route.view + (route.runId ?? "")}>{content}{route.view === "dashboard" && auth.hasPermission("incident:read") ? <OperationsOverview api={operationsApi} /> : null}</ErrorBoundary></AppShell>;
+  return <AppShell view={route.view} apiStatus={apiStatus} lastRequestId={lastRequestId} onNavigate={navigate} identity={identity} onLogout={() => void auth.logout()}><SessionExpiryNotice token={auth.token} /><ErrorBoundary key={route.view + (route.runId ?? route.incidentId ?? "")}>{content}{route.view === "dashboard" && auth.hasPermission("incident:read") ? <OperationsOverview api={operationsApi} /> : null}</ErrorBoundary></AppShell>;
 }
 
 function readRoute(): Route {
@@ -107,5 +112,7 @@ function readRoute(): Route {
   if (path === "/priorities") return { view: "priorities" };
   if (path === "/mesh") return { view: "mesh" };
   if (path === "/operations") return { view: "operations" };
+  const incidentId = path.startsWith("/operations/") ? path.slice("/operations/".length) : "";
+  if (UUID_PATTERN.test(incidentId)) return { view: "operations", incidentId: incidentId.toLowerCase() };
   return { view: "dashboard" };
 }

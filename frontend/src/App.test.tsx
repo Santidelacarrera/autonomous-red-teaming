@@ -94,6 +94,84 @@ describe("App routing and access control", () => {
   });
 });
 
+describe("Incident routes", () => {
+  const incidentId = "abcdef12-0000-4000-8000-000000000001";
+  const caseData = { incident_id: incidentId, asset_id: incidentId, title: "Routed synthetic case", source: "fixture-source", collector_id: "fixture-collector", severity: "high", status: "open", assignee: null, version: 1,
+    last_observed_at: "2026-12-05T00:00:00Z", detection_ids: [], event_ids: [], verification_event_id: null, timeline: [], playbook_runs: [] };
+  function operationsApi(missing = false) {
+    let expired = false;
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/identity")) return Promise.resolve(json(makeIdentity("operator", ["incident:read", "incident:manage"])));
+      if (url.endsWith("/health")) return Promise.resolve(json({ status: "ok" }));
+      if (expired) return Promise.resolve(json({ error: { code: "AUTHENTICATION_REQUIRED", message: "expired", request_id: "expired-fixture" } }, 401));
+      if (url.endsWith("/operations/summary")) return Promise.resolve(json({ events: 1, detections: 1, incidents: 1, active_incidents: 1, durable: true, evidence_basis: "Source observations", incident_status_counts: { open: 1, investigating: 0, resolved: 0, closed: 0 } }));
+      if (url.includes("/api/v1/incidents?")) return Promise.resolve(json({ items: [caseData], total: 1, limit: 25, offset: 0 }));
+      if (url.endsWith(`/incidents/${incidentId}/evidence`)) return Promise.resolve(json({ events: [], detections: [], verification_candidates: [] }));
+      if (url.endsWith(`/incidents/${incidentId}`)) return Promise.resolve(json(missing ? { error: { code: "NOT_FOUND", message: "Incident does not exist", request_id: "missing-fixture" } } : caseData, missing ? 404 : 200));
+      if (url.includes("/api/v1/simulations")) return Promise.resolve(json({ items: [], limit: 20, offset: 0 }));
+      return Promise.resolve(json({ error: { code: "NOT_FOUND", message: "Missing fixture" } }, 404));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return { fetchMock, expire: () => { expired = true; }, restore: () => { expired = false; } };
+  }
+  const login = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to development" }));
+    await screen.findByRole("navigation");
+  };
+
+  it("reopens a normalized incident deep link after reloading and signing in", async () => {
+    const { fetchMock } = operationsApi();
+    window.location.hash = `/operations/${incidentId.toUpperCase()}`;
+    const first = render(<App />);
+    await login();
+    expect(await screen.findByRole("heading", { name: caseData.title })).toBeInTheDocument();
+    first.unmount();
+    render(<App />);
+    await login();
+    expect(await screen.findByRole("heading", { name: caseData.title })).toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith(`/incidents/${incidentId}`))).toHaveLength(2);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes(incidentId.toUpperCase()))).toBe(false);
+  });
+
+  it("puts only the selected case UUID in navigation and clears it when the investigation is closed", async () => {
+    operationsApi(); window.location.hash = "/operations"; render(<App />); await login();
+    fireEvent.click(await screen.findByRole("button", { name: caseData.title }));
+    await screen.findByLabelText("Incident update reason");
+    fireEvent.change(screen.getByLabelText("Incident update reason"), { target: { value: "Private review reason stays outside the URL." } });
+    expect(window.location.hash).toBe(`#/operations/${incidentId}`);
+    fireEvent.click(screen.getByRole("button", { name: "Back to incident list" }));
+    await waitFor(() => expect(window.location.hash).toBe("#/operations"));
+    expect(screen.queryByRole("heading", { name: caseData.title })).not.toBeInTheDocument();
+  });
+
+  it("keeps the case route when a session expires and requires fresh authenticated lookup after sign-in", async () => {
+    const api = operationsApi(); window.location.hash = `/operations/${incidentId}`; render(<App />); await login();
+    await screen.findByRole("heading", { name: caseData.title });
+    api.expire(); fireEvent.click(screen.getByRole("button", { name: "Export verified evidence" }));
+    await screen.findByRole("heading", { name: "Command Center access" });
+    expect(window.location.hash).toBe(`#/operations/${incidentId}`);
+    expect(screen.queryByRole("heading", { name: caseData.title })).not.toBeInTheDocument();
+    api.restore(); await login();
+    expect(await screen.findByRole("heading", { name: caseData.title })).toBeInTheDocument();
+    expect(api.fetchMock.mock.calls.filter(([url]) => String(url).endsWith(`/incidents/${incidentId}`))).toHaveLength(2);
+  });
+
+  it("shows a missing or foreign incident as an ordinary scoped lookup failure", async () => {
+    const { fetchMock } = operationsApi(true); window.location.hash = `/operations/${incidentId}`; render(<App />); await login();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Incident does not exist");
+    expect(screen.queryByRole("heading", { name: caseData.title })).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith(`/incidents/${incidentId}/evidence`))).toBe(false);
+  });
+
+  it("keeps incident deep links behind the existing read permission", async () => {
+    const fetchMock = stubApi(makeIdentity("viewer", ["simulation:read"]));
+    window.location.hash = `/operations/${incidentId}`; render(<App />); await login();
+    expect(await screen.findByRole("alert")).toHaveTextContent("do not have permission");
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/v1/incidents"))).toBe(false);
+  });
+});
+
 describe("App data loading races", () => {
   const operator = () => makeIdentity("operator", ["simulation:read", "simulation:approve", "simulation:reject"]);
   /** Fetch stub whose requests for `/simulations?...` and `/simulations/<id>...` stay pending until the test resolves them. */

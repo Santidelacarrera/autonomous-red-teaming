@@ -1,5 +1,11 @@
 # Tracker de implementación
 
+Revisión 2026-12-05: [operación del MVP](docs/mvp-operator-review.md). Se corrigen
+contradicciones tardías al cerrar casos, continuidad de sesión/MFA y navegación, y se
+revisa la dependencia Go pendiente. La [checklist vigente](docs/go-live-checklist.md)
+identifica trabajo de producto y dependencias reales para el primer cliente. Las cifras
+anteriores son evidencia histórica; consultar la PR de la nueva revisión.
+
 Actualización 2026-12-04: [veinte ciclos del MVP](docs/mvp-20-cycle-review.md), con
 guía de inicio, observaciones explícitas, colector reanudable, preflight y mantenimiento
 de evidencia bajo rol separado. El registro nuevo identifica su propia validación;

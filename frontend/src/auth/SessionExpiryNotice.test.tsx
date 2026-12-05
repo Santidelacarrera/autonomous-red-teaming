@@ -14,6 +14,15 @@ describe("SessionExpiryNotice", () => {
     expect(tokenExpiry("development:operator:alice")).toBeNull();
     expect(tokenExpiry("a.b.c")).toBeNull();
     expect(tokenExpiry(null)).toBeNull();
+    expect(tokenExpiry(jwt(Number.MAX_VALUE))).toBeNull();
+  });
+
+  it("does not describe an expired credential as having a minute left", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    render(<SessionExpiryNotice token={jwt(Date.now() / 1000)} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Session has expired");
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("warns only in the last two minutes", async () => {

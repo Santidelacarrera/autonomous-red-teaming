@@ -208,4 +208,82 @@ describe("Security operations", () => {
     expect(screen.queryByText(/The incident update was recorded/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Run evidence triage" })).toBeDisabled(); expect(methods.update).toHaveBeenCalledOnce();
   });
+
+  it("opens an incident selected by its route even when it is outside the current list page", async () => {
+    const onSelectIncident = vi.fn();
+    const { api, methods } = setup({ incidents: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 25, offset: 0 }) });
+    render(<OperationsPage api={api} canIngest={false} canManage={false} canRun={false} selectedIncidentId={id} onSelectIncident={onSelectIncident} />);
+    expect(await screen.findByRole("list", { name: "Incident timeline" })).toHaveTextContent("Source observed insecure public access");
+    expect(methods.incident).toHaveBeenCalledExactlyOnceWith(id);
+    fireEvent.click(screen.getByRole("button", { name: "Back to incident list" }));
+    expect(onSelectIncident).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
+  it("discards a previous route's late incident before requesting its evidence", async () => {
+    const otherId = "00000000-0000-4000-8000-000000000099";
+    let finish!: (value: SecurityIncident) => void;
+    const { api, methods } = setup({ incident: vi.fn().mockImplementation((requested: string) => requested === id
+      ? new Promise<SecurityIncident>((resolve) => { finish = resolve; })
+      : Promise.resolve({ ...incident, incident_id: otherId, title: "Current routed investigation" })) });
+    const { rerender } = render(<OperationsPage api={api} canIngest={false} canManage={false} canRun={false} selectedIncidentId={id} />);
+    await waitFor(() => expect(methods.incident).toHaveBeenCalledWith(id));
+    rerender(<OperationsPage api={api} canIngest={false} canManage={false} canRun={false} selectedIncidentId={otherId} />);
+    await screen.findByRole("heading", { name: "Current routed investigation" });
+    finish(incident);
+    await waitFor(() => expect(methods.evidence).toHaveBeenCalledExactlyOnceWith(otherId));
+    expect(screen.queryByRole("heading", { name: incident.title })).not.toBeInTheDocument();
+  });
+
+  it("returns to the last valid page when closing the last resolved case on a filtered page", async () => {
+    let closed = false;
+    const resolved = { ...incident, status: "resolved" as const, verification_event_id: verificationId };
+    const firstPage = Array.from({ length: 25 }, (_, index) => ({ ...resolved,
+      incident_id: `11111111-0000-4000-8000-${String(index + 1).padStart(12, "0")}`, title: `Earlier case ${index + 1}` }));
+    const { api, methods } = setup({
+      incidents: vi.fn().mockImplementation((_status: unknown, offset = 0) => Promise.resolve({ items: offset === 0 ? firstPage : closed ? [] : [resolved], total: closed ? 25 : 26, limit: 25, offset })),
+      incident: vi.fn().mockResolvedValue(resolved),
+      update: vi.fn().mockImplementation(() => { closed = true; return Promise.resolve({ ...resolved, status: "closed", version: 4 }); }),
+    });
+    render(<OperationsPage api={api} canIngest={false} canManage canRun={false} />);
+    await screen.findByRole("button", { name: "Earlier case 1" });
+    fireEvent.change(screen.getByLabelText("Incident status filter"), { target: { value: "resolved" } });
+    await waitFor(() => expect(methods.incidents).toHaveBeenLastCalledWith("resolved", 0));
+    fireEvent.click(await screen.findByRole("button", { name: "Next incidents" }));
+    fireEvent.click(await screen.findByRole("button", { name: incident.title }));
+    fireEvent.change(await screen.findByLabelText("Incident update reason"), { target: { value: "Closing the later verified synthetic investigation." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save incident update" }));
+    expect(await screen.findByText(/Status: closed/)).toBeInTheDocument();
+    await waitFor(() => expect(methods.incidents).toHaveBeenLastCalledWith("resolved", 0));
+    expect(await screen.findByRole("button", { name: "Earlier case 1" })).toBeInTheDocument();
+    expect(screen.getByText("0–25 of 25")).toBeInTheDocument();
+    expect(methods.update).toHaveBeenCalledOnce();
+  });
+
+  it("lets an operator renew resolved verification after a stale close is refused, without retrying either mutation", async () => {
+    const newId = "00000000-0000-4000-8000-000000000003";
+    const resolved = { ...incident, status: "resolved" as const, verification_event_id: verificationId };
+    const newer = { ...proof, event: { ...proof.event, event_id: newId, occurred_at: "2026-12-03T14:00:00Z" } };
+    const evidence = vi.fn().mockResolvedValueOnce({ events: [proof], detections: [], verification_candidates: [] })
+      .mockResolvedValue({ events: [proof, newer], detections: [], verification_candidates: [newer] });
+    const { api, methods } = setup({ incident: vi.fn().mockResolvedValue(resolved), evidence,
+      update: vi.fn().mockRejectedValueOnce(new ApiClientError("Verification was invalidated by later source evidence", 409, "INCIDENT_STATE", "r"))
+        .mockResolvedValue({ ...resolved, verification_event_id: newId, version: 4 }),
+    });
+    render(<OperationsPage api={api} canIngest={false} canManage canRun={false} />);
+    fireEvent.click(await screen.findByRole("button", { name: incident.title }));
+    fireEvent.change(await screen.findByLabelText("Incident update reason"), { target: { value: "Close after reviewing the recorded verification." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save incident update" }));
+    await waitFor(() => expect(methods.evidence).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save incident update" })).toBeEnabled());
+    expect(methods.update).toHaveBeenCalledOnce();
+    fireEvent.change(screen.getByLabelText("Next incident status"), { target: { value: "resolved" } });
+    expect(screen.getByRole("option", { name: "Renew verification" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Verification event UUID"), { target: { value: verificationId } });
+    expect(screen.getByRole("button", { name: "Save incident update" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Retained verification observation"), { target: { value: newId } });
+    fireEvent.change(screen.getByLabelText("Incident update reason"), { target: { value: "Reviewed the newer verification from the original collector." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save incident update" }));
+    await waitFor(() => expect(methods.update).toHaveBeenCalledTimes(2));
+    expect(methods.update.mock.calls[1]).toEqual([id, expect.objectContaining({ status: "resolved", expected_version: 3, verification_event_id: newId })]);
+  });
 });

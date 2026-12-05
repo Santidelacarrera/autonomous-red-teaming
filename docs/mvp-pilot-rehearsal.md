@@ -59,6 +59,12 @@ Windows ACL controls.
 
 ## Acceptance evidence
 
+The operator review also exercises late contradictory evidence at the same timestamp
+as an accepted verification. Closing must fail, a later verification must be renewed
+with MFA, both proofs must remain in the exported history, and the recurring episode
+must be investigated and closed separately. This runs against the actual PostgreSQL
+composition and collector, not only the in-memory service.
+
 The harness waits for both replicas to report every runtime dependency healthy, then
 executes the production preflight inside the API. The real HTTP journey checks:
 

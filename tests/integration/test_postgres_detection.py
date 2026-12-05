@@ -353,3 +353,78 @@ async def test_sql_pages_totals_and_case_evidence_are_scoped_without_full_snapsh
     assert await store.get_incident("acme", cases[0].incident_id) == cases[0]
     snapshot = await store.incident_snapshot("acme", cases[0].incident_id)
     assert len(snapshot.events) == len(snapshot.detections) == len(snapshot.incidents) == 1
+
+
+async def test_late_contradiction_closure_and_verification_renewal_survive_replicas(
+    lab: tuple[PostgresDetectionStore, asyncpg.Pool, UUID, UUID],
+) -> None:
+    from art_sim.detection.models import IncidentUpdate
+    from art_sim.detection.service import (
+        DetectionService,
+        IncidentNotFoundError,
+        IncidentStateError,
+    )
+
+    store, pool, asset, _ = lab
+    now = datetime.now(UTC)
+
+    def replica(adapter: PostgresDetectionStore) -> DetectionService:
+        inventory = PostgresInventoryStore(pool, borrowed_connection=adapter.connection_for_inventory)
+        return DetectionService(adapter, inventory, clock=lambda: now)
+
+    first, second = replica(store), replica(PostgresDetectionStore(pool))
+
+    def observation(at: datetime, *, verification: bool = False) -> TelemetryEvent:
+        return TelemetryEvent.model_validate({
+            "event_id": uuid4(), "asset_id": asset, "occurred_at": at,
+            "source": "renewal-fixture", "category": "verification" if verification else "configuration",
+            "control": "public_access", "configuration_state": None if verification else "insecure",
+            "outcome": "success" if verification else "unknown", "evidence_refs": ["fixture:reverification"],
+        })
+
+    initial = observation(now - timedelta(minutes=4))
+    receipt = await first.ingest("acme", EventBatch(events=(initial,)), _COLLECTOR)
+    identifier = receipt.incident_ids[0]
+    original_proof = observation(now - timedelta(minutes=3), verification=True)
+    await first.ingest("acme", EventBatch(events=(original_proof,)), _COLLECTOR)
+    resolved = await first.update_incident("acme", identifier, IncidentUpdate(
+        expected_version=1, status=IncidentStatus.RESOLVED,
+        verification_event_id=original_proof.event_id, reason="Reviewed the first attributable verification.",
+    ), "reviewer")
+    regression = observation(original_proof.occurred_at)
+    matched = await second.ingest("acme", EventBatch(events=(regression,)), _COLLECTOR)
+    assert matched.detections_created == matched.incidents_created == 1
+    with pytest.raises(IncidentStateError):
+        await second.update_incident("acme", identifier, IncidentUpdate(
+            expected_version=resolved.version, status=IncidentStatus.CLOSED,
+            reason="Contradicted evidence must prevent this closure.",
+        ), "reviewer")
+    assert await first.get_incident("acme", identifier) == resolved
+    with pytest.raises(IncidentNotFoundError):
+        await second.get_incident("foreign", identifier)
+    replacement = observation(now - timedelta(minutes=1), verification=True)
+    await second.ingest("acme", EventBatch(events=(replacement,)), _COLLECTOR)
+    change = IncidentUpdate(expected_version=resolved.version, status=IncidentStatus.RESOLVED,
+        verification_event_id=replacement.event_id, reason="Renewed against strictly later source verification.")
+
+    async def renew(service: DetectionService) -> bool:
+        try:
+            await service.update_incident("acme", identifier, change, "reviewer")
+            return True
+        except DetectionConflictError:
+            return False
+
+    assert sorted(await asyncio.gather(renew(first), renew(second))) == [False, True]
+    refreshed = await second.get_incident("acme", identifier)
+    assert refreshed.version == resolved.version + 1 and refreshed.verification_event_id == replacement.event_id
+    assert original_proof.event_id in refreshed.event_ids
+    closed = await first.update_incident("acme", identifier, IncidentUpdate(
+        expected_version=refreshed.version, status=IncidentStatus.CLOSED,
+        reason="Close after renewing and reviewing the source proof.",
+    ), "reviewer")
+    assert (await second.get_incident("acme", identifier)).status is IncidentStatus.CLOSED
+    archive = await second.export_incident("acme", identifier)
+    assert sha256(archive["content"].encode()).hexdigest() == archive["sha256"]
+    case_snapshot = await store.incident_snapshot("acme", identifier)
+    assert {row.event.event_id for row in case_snapshot.events} == {initial.event_id, original_proof.event_id, replacement.event_id}
+    assert case_snapshot.incidents == (closed,)
