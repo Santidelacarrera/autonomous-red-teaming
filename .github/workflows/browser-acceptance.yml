@@ -40,7 +40,7 @@ jobs:
       - run: npm run typecheck:browser
         working-directory: frontend
       - name: Verify report redaction and file safety
-        run: node --test e2e/report.test.mjs
+        run: node --test e2e/report.safety.mjs
         working-directory: frontend
       - name: Real console and API journey in an isolated development fixture
         run: npm run test:browser
