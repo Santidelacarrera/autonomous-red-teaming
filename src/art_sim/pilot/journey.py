@@ -212,7 +212,7 @@ class PilotJourney:
         while time.monotonic() < deadline:
             run = await self._request(client, "GET", f"/api/v1/simulations/{identifier}", 200, "worker-progress", token=operator)
             status = run.get("status")
-            if status not in {"created", "running", "waiting_approval", "resuming", "succeeded", "completed", "failed", "cancelled", "rejected"}:
+            if not isinstance(status, str) or status not in {"created", "running", "waiting_approval", "resuming", "succeeded", "completed", "failed", "cancelled", "rejected"}:
                 raise PilotCheckError("real-worker-completion")
             if status != previous_status:
                 self.checks.append({"check": "worker-state", "status": "passed", "run_status": status})

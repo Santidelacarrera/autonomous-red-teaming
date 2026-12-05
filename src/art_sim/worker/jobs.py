@@ -32,8 +32,13 @@ class SimulationJobV1(BaseModel):
 
     @classmethod
     def for_run(cls, run: SimulationRun, attempt: int) -> SimulationJobV1:
-        """Build the same message ID for repeated delivery of one logical attempt."""
-        identity = f"{run.run_id}:{run.workflow_version}:{attempt}:1"
+        """Deduplicate one attempt within its durable human-decision phase.
+
+        A create replay can race the first claim and publish a future attempt before
+        approval. If that delivery is settled while waiting, it must not suppress
+        the later approved/rejected resume that uses the same attempt counter.
+        """
+        identity = f"{run.run_id}:{run.workflow_version}:{run.approval_status.value}:{attempt}:1"
         correlation = run.request_id if run.request_id and _CORRELATION_ID.fullmatch(run.request_id) else str(run.run_id)
         return cls(
             message_id=uuid5(_MESSAGE_NAMESPACE, identity),

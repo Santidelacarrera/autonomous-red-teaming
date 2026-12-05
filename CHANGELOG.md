@@ -16,6 +16,11 @@ All notable changes to this project are documented here. The format is based on
   mutations are never automatically repeated.
 - Added a disposable production-composition pilot with generated OTP factors, two API replicas,
   a real worker and collector, evidence export and shared logout revocation checks.
+- Fixed a broker replay race that could consume a future attempt before approval and suppress
+  the valid resume. Live-lease dispatches retain their attempt; decided approval phases have
+  separate deduplication identities. Continuous-consumer regressions cover both Redis adapters.
+- Idle consumers now yield to sibling tasks; failed pilot receipts expose only fixed lifecycle
+  counters and database-error categories, excluding raw logs and exception messages.
 - Separated rehearsal app/owner secrets, isolated cleanup by run ownership, supplied the
   missing production Compose MFA claim contract and shipped operator CLIs in the image.
 - Added an explicit GET-only deployment checker and updated Go OpenTelemetry/crypto pins

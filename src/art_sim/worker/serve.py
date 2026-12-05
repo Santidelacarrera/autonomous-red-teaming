@@ -86,6 +86,9 @@ async def consume_loop(
                 await asyncio.wait_for(stop.wait(), _RECEIVE_ERROR_BACKOFF_SECONDS)
             continue
         if delivery is None:
+            # An idle/paused adapter may complete immediately; always let shutdown and
+            # other tasks advance even when its receive method does not suspend.
+            await asyncio.sleep(0)
             continue
         job = asyncio.create_task(_handle(delivery, worker, settings), name="simulation-job")
         stopper = asyncio.create_task(stop.wait())
@@ -190,7 +193,10 @@ async def _handle(item: BrokerJobDelivery, worker: _Runner, settings: LoopSettin
     try:
         result = await worker.run_serialized(item.payload)
     except Exception as error:  # noqa: BLE001 - dependency outage, transient error or bug: never lose the job
-        _LOGGER.warning("Job failed (%s) on delivery %s", type(error).__name__, item.delivery_attempt)
+        _LOGGER.warning(
+            "Job failed (%s) on delivery %s; dependency_category=%s",
+            type(error).__name__, item.delivery_attempt, _dependency_category(error),
+        )
         await _retry_or_dead_letter(item, worker, settings)
     else:
         _LOGGER.info("Job settled: %s", result.value)
@@ -201,6 +207,25 @@ async def _handle(item: BrokerJobDelivery, worker: _Runner, settings: LoopSettin
     finally:
         extender.cancel()
         await asyncio.gather(extender, return_exceptions=True)
+
+
+def _dependency_category(error: BaseException) -> str:
+    """Classify a bounded cause chain without logging database messages or identifiers."""
+    categories = {
+        "42501": "permission",
+        "23503": "integrity", "23505": "integrity", "23514": "integrity",
+        "42P01": "schema", "42703": "schema",
+        "08006": "connectivity", "08003": "connectivity", "57P01": "connectivity",
+    }
+    cause: BaseException | None = error
+    for _ in range(4):
+        if cause is None:
+            break
+        state = getattr(cause, "sqlstate", None)
+        if isinstance(state, str) and state in categories:
+            return categories[state]
+        cause = cause.__cause__
+    return "unavailable"
 
 
 async def _retry_or_dead_letter(

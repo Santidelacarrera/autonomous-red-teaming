@@ -17,6 +17,7 @@ completada una instalación de cliente ni inventar resultados comerciales.
 | Compose exigía MFA sin declarar su contrato de claims | Variables AMR explícitas y prueba de construcción de SecuritySettings | Inicio real en modo producción sin relajar MFA |
 | Las herramientas del MVP no viajaban en la imagen | Preflight, colector y mantenimiento incluidos en Dockerfile | Ejecución de `--help` sin red dentro de la imagen escaneada |
 | Readiness no demostraba el recorrido ni la revocación compartida | Ensayo con dos réplicas, IdP TLS, OTP, Redis, PostgreSQL y worker | Recibo de aceptación del workflow `pilot-acceptance` |
+| Un reenvío concurrente podía consumir el intento reservado para la aprobación y bloquear la reanudación | Reutilizar el intento de una lease vigente y separar las identidades de deduplicación por fase de aprobación | Regresión que fuerza el reenvío prematuro, consumidor continuo y ensayo real |
 | Faltaba comprobar una instalación existente sin modificarla | Checker de despliegue con plan por defecto y GET explícitos | Informe acotado y redactado; no equivale a aceptar producción |
 
 ## Ensayo integrado y límites
@@ -41,6 +42,13 @@ Al final, cerrar sesión en una réplica debe invalidar el mismo token en la otr
 El recibo contiene nombres fijos de comprobación, resultados y duraciones observadas,
 sin tokens, contraseñas, semillas OTP o cuerpos de respuestas. Las duraciones de una
 ejecución son diagnósticos, no un benchmark de capacidad ni un SLA.
+
+El ensayo detectó una carrera que no aparecía al ejecutar cada fase del worker por
+separado: un reenvío podía consumirse sin adquirir la ejecución y dejar ocupado el
+identificador de deduplicación que después necesitaba la aprobación. Se conserva el
+intento de una lease vigente y se distinguen las fases de aprobación en la identidad
+del mensaje, sin cambiar su esquema. La regresión fuerza ese orden y exige completar
+la simulación, sin reiniciar el consumidor ni ampliar el plazo del ensayo.
 
 La fixture MFA utiliza los [AMR de autenticadores completados de Keycloak 26.0](https://github.com/keycloak/keycloak/blob/26.0.0/services/src/main/java/org/keycloak/protocol/oidc/mappers/AmrProtocolMapper.java)
 y su [modelo de credenciales OTP](https://github.com/keycloak/keycloak/blob/26.0.0/server-spi/src/main/java/org/keycloak/models/credential/OTPCredentialModel.java).

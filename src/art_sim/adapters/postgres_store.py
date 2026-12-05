@@ -561,14 +561,20 @@ class PostgresOperationalStore:
             return ExecutionClaim(run=updated, owner_id=owner_id, attempt=attempt, fencing_token=fencing_token, lease_expires_at=expires_at)
 
     async def next_execution_attempt(self, run_id: UUID) -> int:
+        """Reuse a live generation; allocate its successor only after the lease ends."""
         async with self._pool.acquire() as conn:
-            status = await conn.fetchval("SELECT status FROM simulation_runs WHERE run_id=$1", run_id)
-            if status is None:
+            row = await conn.fetchrow(
+                "SELECT r.status,l.attempt,l.lease_expires_at FROM simulation_runs r "
+                "LEFT JOIN worker_leases l ON l.run_id=r.run_id WHERE r.run_id=$1", run_id,
+            )
+            if row is None:
                 raise OperationalStoreError("Simulation run does not exist")
-            if SimulationRunStatus(str(status)) not in _EXECUTABLE:
+            if SimulationRunStatus(str(row["status"])) not in _EXECUTABLE:
                 raise OperationalStoreError("Simulation run is not executable")
-            attempt = await conn.fetchval("SELECT attempt FROM worker_leases WHERE run_id=$1", run_id)
-        return int(attempt) + 1 if attempt is not None else 1
+        if row["attempt"] is None:
+            return 1
+        attempt = int(row["attempt"])
+        return attempt if row["lease_expires_at"] > self._now() else attempt + 1
 
     async def renew_execution(self, run_id: UUID, owner_id: str, fencing_token: int, *, lease_seconds: int = 300) -> bool:
         if lease_seconds < 1:

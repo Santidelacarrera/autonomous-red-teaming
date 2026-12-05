@@ -95,6 +95,16 @@ customer environment. Keep its ports private and remove its labelled resources w
 finished.
 
 The harness bounds individual commands, startup readiness and the HTTP journey. It
+records only fixed worker state transitions and, on failure, allowlisted lifecycle
+and database-error category counters. Raw worker logs, SQL, exception messages and
+credentials are excluded from the public receipt.
+
+Upgrade API and workers together for this prelaunch release: message payloads keep
+schema v1, while deterministic deduplication IDs now include the recorded approval
+phase. Existing payloads remain decodable; database fencing still prevents parallel
+ownership. Repeated dispatches during a live lease reuse that lease's attempt.
+
+The harness
 does not configure a customer's domain, browser PKCE client, edge certificate, monitoring
 alerts, backup policy, commercial records or production retention decision. These still
 require deployment-specific verification; a successful fictional journey cannot establish

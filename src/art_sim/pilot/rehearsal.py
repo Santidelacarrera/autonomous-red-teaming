@@ -244,10 +244,12 @@ class PilotRehearsal:
             "succeeded": r"Job settled: succeeded$",
             "not-claimed": r"Job settled: not_claimed$",
             "lease-lost": r"Job settled: lease_lost$",
-            "dependency-unavailable": r"Job failed \(DependencyUnavailableError\) on delivery [0-9]+$",
+            "dependency-unavailable": r"Job failed \(DependencyUnavailableError\) on delivery [0-9]+(?:; dependency_category=(?:permission|integrity|schema|connectivity|unavailable))?$",
             "receive-failure": r"Broker receive failed$",
             "settlement-failure": r"Could not settle broker delivery$",
         }
+        for category in ("permission", "integrity", "schema", "connectivity"):
+            patterns["database-" + category] = rf"Job failed \(DependencyUnavailableError\) on delivery [0-9]+; dependency_category={category}$"
         return {key: len(re.findall(pattern, output, re.MULTILINE)) for key, pattern in patterns.items()}
 
     def cleanup_resources(self) -> bool:

@@ -182,6 +182,7 @@ def test_worker_diagnostics_publish_only_fixed_counters(root: Path, monkeypatch:
         "INFO:art_sim.worker.serve:Job settled: waiting_approval\n"
         "INFO:art_sim.worker.serve:Job settled: not_claimed\n"
         "WARNING:art_sim.worker.serve:Job failed (DependencyUnavailableError) on delivery 1\n"
+        "WARNING:art_sim.worker.serve:Job failed (DependencyUnavailableError) on delivery 2; dependency_category=permission\n"
         "PRIVATE-TOKEN postgresql://private:password@customer.example\n"
         "Job failed (PRIVATE-FACTOR) on delivery 2"
     )
@@ -193,7 +194,8 @@ def test_worker_diagnostics_publish_only_fixed_counters(root: Path, monkeypatch:
 
     monkeypatch.setattr(runner, "_compose", compose)
     signals = runner.worker_signals()
-    assert signals["waiting-approval"] == signals["not-claimed"] == signals["dependency-unavailable"] == 1
+    assert signals["waiting-approval"] == signals["not-claimed"] == signals["database-permission"] == 1
+    assert signals["dependency-unavailable"] == 2
     assert signals["succeeded"] == 0
     assert calls == [("logs", "--no-color", "--no-log-prefix", "--tail", "200", "worker")]
     assert "PRIVATE" not in json.dumps(signals) and "customer" not in json.dumps(signals)
