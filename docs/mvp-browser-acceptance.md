@@ -63,6 +63,12 @@ with mutations disabled until that reload releases admission. Two DOM regression
 stale detached actions and the post-update mutation guard; the real browser journey
 exercises the complete path without artificial sleeps or request mocks.
 
+Export uses the console's **Export verified evidence** button and reads the actual
+downloaded fictional JSON, bounded to two MiB. The test checks the digest, originating
+asset, closed status, linked observations and filename, then deletes the temporary
+download. It exercises the console's bounded GET admission handling while refreshes
+complete, instead of racing them with an additional direct export request.
+
 ## CI and evidence
 
 `.github/workflows/browser-acceptance.yml` uses pinned checkout/runtime/artifact actions,

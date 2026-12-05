@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 
+// Only generated fictional JSON is downloaded; Playwright removes its temporary file.
+test.use({ acceptDownloads: true });
+
 // These identities are supported exclusively by the fresh development fixture.
 // Never read an operator's token, storageState, API URL or environment credentials.
 const headers = (role: string, subject: string, organization?: string) => ({
@@ -119,14 +122,27 @@ test("real inventory preview, explicit observation, triage, verification, closur
   await expect(pane.getByText(/Status: closed/)).toBeVisible();
   await expect(pane.getByRole("button", { name: "Save incident update", exact: true })).toHaveCount(0);
 
-  const cases = await page.request.get("/api/v1/incidents", { headers: headers("admin", principal) });
-  const incident = (await cases.json()).items.find((item: { asset_id: string }) => item.asset_id === asset);
-  const archived = await page.request.get(`/api/v1/incidents/${incident.incident_id}/export`, { headers: headers("admin", principal) });
-  expect(archived.status()).toBe(200);
-  const envelope = await archived.json();
+  const downloadPromise = page.waitForEvent("download");
+  await pane.getByRole("button", { name: "Export verified evidence", exact: true }).click();
+  const download = await downloadPromise;
+  const stream = await download.createReadStream();
+  expect(stream).not.toBeNull();
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of stream!) {
+    const buffer = Buffer.from(chunk);
+    bytes += buffer.length;
+    expect(bytes).toBeLessThanOrEqual(2 * 1024 * 1024);
+    chunks.push(buffer);
+  }
+  const envelope = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  const exported = JSON.parse(envelope.content);
   expect(createHash("sha256").update(envelope.content, "utf8").digest("hex")).toBe(envelope.sha256);
-  expect(JSON.parse(envelope.content).incident.status).toBe("closed");
-  expect(JSON.parse(envelope.content).events).toHaveLength(2);
+  expect(exported.incident.asset_id).toBe(asset);
+  expect(exported.incident.status).toBe("closed");
+  expect(exported.events).toHaveLength(2);
+  expect(download.suggestedFilename()).toBe(`incident-${exported.incident.incident_id}.json`);
+  await download.delete();
 });
 
 for (const role of ["viewer", "admin"]) {
