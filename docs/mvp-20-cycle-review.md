@@ -43,6 +43,13 @@ segura para datos heredados que ya superan el nuevo presupuesto de bytes.
 
 ## Validación y entrega
 
+Cierre de la entrega anterior: [PR #56](https://github.com/Santidelacarrera/autonomous-red-teaming/pull/56),
+fuente `366e5b63ee211fb42bb6e195db98020648fd940e`, fusionada en `94c539fa151b60453594fa99aefab8682d12a119`.
+La CI remota aprobó **1.748 backend y 206 frontend**, con tres omisiones justificadas;
+las 23 pruebas PostgreSQL de mantenimiento se ejecutaron y pasaron. CodeQL no registró
+hallazgos y el ensayo de recuperación conservó el esquema `0011`, datos y políticas RLS.
+La siguiente etapa de uso se describe en [aceptación del piloto](mvp-pilot-acceptance.md).
+
 Pruebas locales finales: **872 unitarias aprobadas y una omisión FIFO en Windows**,
 **454 de seguridad aprobadas y tres omisiones de servicios/opcionales**, y **206
 frontend aprobadas en 34 archivos**. Incluyen 44 casos nuevos de dominio de archivo,

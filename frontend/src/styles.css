@@ -74,3 +74,12 @@ main { min-width: 0; }.topbar { min-height: 94px; display: flex; align-items: ce
 .onboarding-steps { margin: 0; padding: 1.25rem 1.25rem 0 2.5rem; display: grid; gap: 1rem; color: #bccbd3; line-height: 1.65; }
 .economics-fields select { width: 100%; box-sizing: border-box; padding: 0.6rem; background: #0b1220; color: inherit; border: 1px solid #475569; border-radius: 6px; }
 .evidence-json { margin: 0.75rem 0; max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #bccbd3; font: 0.8rem/1.6 monospace; }
+.finding-picker { grid-column: 1 / -1; display: grid; gap: .75rem; padding: 1rem; border: 1px solid #314653; border-radius: 12px; }
+.finding-picker > p { margin: 0; }
+/* Keep every role's navigation in one scrollable, keyboard-reachable mobile row. */
+@media (max-width: 640px) {
+  .sidebar { height: 70px; }
+  .sidebar nav { display: flex; align-items: stretch; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
+  .sidebar .nav-item { flex: 0 0 84px; min-height: 44px; padding: 6px 5px; white-space: nowrap; }
+  .content { padding-bottom: 102px; }
+}

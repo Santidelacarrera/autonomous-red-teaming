@@ -126,6 +126,16 @@ class InventoryService:
     async def delete_asset(self, organization_id: str, asset_id: UUID) -> bool:
         return await self._store.delete_asset(organization_id, asset_id)
 
+    async def findings(
+        self, organization_id: str, *, asset_id: UUID | None = None,
+        query: str = "", limit: int = 50, offset: int = 0,
+    ) -> dict[str, object]:
+        rows, total = await self._store.findings_page(
+            organization_id, asset_id=asset_id, query=query, limit=limit, offset=offset,
+        )
+        return {"items": [{"finding_id": str(row.finding_id), **row.model_dump(mode="json")} for row in rows],
+                "total": total, "limit": limit, "offset": offset}
+
     async def summary(self, organization_id: str) -> dict[str, object]:
         assets, relationships, findings = await self._store.counts(organization_id)
         return {

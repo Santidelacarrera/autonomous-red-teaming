@@ -42,6 +42,8 @@ services:
       ART_AUTH_MODE: oidc
       ART_OIDC_ISSUER: "https://identity.example.com"
       ART_OIDC_AUDIENCE: "art-sim"
+      ART_OIDC_MFA_CLAIM: "amr"
+      ART_OIDC_MFA_VALUES: "mfa"
       ART_OIDC_JWKS_URL: "https://identity.example.com/.well-known/jwks.json"
       # Tokens must carry this organization claim (or opt into one fixed organization).
       ART_OIDC_ORGANIZATION_CLAIM: "org_id"

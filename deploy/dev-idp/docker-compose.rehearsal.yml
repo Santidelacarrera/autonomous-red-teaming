@@ -1,7 +1,9 @@
+# Legacy overlay retained for reference; use scripts/rehearse_mvp_pilot.py for the
+# owned, isolated and fully generated rehearsal. App/owner credentials stay separate.
 # Go-live rehearsal: the production stack (docker-compose.prod.yml) wired to a REAL OIDC issuer
 # (disposable Keycloak over verified TLS) instead of the placeholder, so /readiness can reach
 # "ready" and real tokens flow end to end. Throw-away secrets, self-signed CA, start-dev Keycloak:
-# verification only, never exposed. Run it with deploy/dev-idp/rehearse.sh (paths below are
+# verification only, never exposed. The current Python harness generates its own config; paths here are
 # relative to the repository root, the compose project directory).
 services:
   keycloak:
@@ -26,14 +28,14 @@ services:
       # Trust only the rehearsal CA (the provider builds its HTTP client from the standard env).
       SSL_CERT_FILE: "/run/idp-ca/cert.pem"
     volumes:
-      - ./deploy/dev-idp/.rehearsal/secrets:/run/secrets:ro
+      - ./deploy/dev-idp/.rehearsal/secrets/app:/run/secrets:ro
       - ./deploy/dev-idp/.rehearsal/certs/cert.pem:/run/idp-ca/cert.pem:ro
 
   worker:
     # Same DSN/broker/approval secrets as the API (throw-away ones), so the queue consumer starts too.
     volumes:
-      - ./deploy/dev-idp/.rehearsal/secrets:/run/secrets:ro
+      - ./deploy/dev-idp/.rehearsal/secrets/app:/run/secrets:ro
 
   migrate:
     volumes:
-      - ./deploy/dev-idp/.rehearsal/secrets:/run/secrets:ro
+      - ./deploy/dev-idp/.rehearsal/secrets/owner:/run/secrets:ro

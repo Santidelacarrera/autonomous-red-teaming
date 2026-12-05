@@ -1007,6 +1007,26 @@ def create_app(
             raise ResultNotAvailableError("Inventory is not configured")
         return await inventory_service.summary(identity.organization_id)
 
+    @app.get("/api/v1/inventory/findings", tags=["inventory"], response_model=None)
+    async def inventory_findings(
+        request: Request,
+        asset_id: UUID | None = None,
+        query: str = Query(default="", max_length=128),
+        limit_items: int = Query(default=50, alias="limit", ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=200_000),
+        identity: Principal = Depends(require(Permission.INVENTORY_READ)),  # noqa: B008
+    ) -> JSONResponse | dict[str, object]:
+        """A bounded, literal-searchable page of the authenticated tenant's finding evidence."""
+        if inventory_service is None:
+            raise ResultNotAvailableError("Inventory is not configured")
+        await limit(request, f"{identity.organization_id}:{identity.subject}",
+                    RateLimitPolicy("analysis", security.analysis_requests_per_minute))
+        try:
+            return await inventory_service.findings(identity.organization_id, asset_id=asset_id,
+                                                    query=query, limit=limit_items, offset=offset)
+        except ValueError:
+            return error(request, 422, "INVALID_FINDING_QUERY", "Finding query must be bounded text without control characters")
+
     @app.get("/api/v1/inventory/priorities", tags=["inventory"])
     async def inventory_priorities(
         request: Request,

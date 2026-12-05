@@ -20,6 +20,9 @@ from art_sim.inventory.models import (
 MAX_ASSETS_PER_ORGANIZATION = 20_000
 MAX_RELATIONSHIPS_PER_ORGANIZATION = 100_000
 MAX_FINDINGS_PER_ORGANIZATION = 200_000
+MAX_FINDING_PAGE = 100
+MAX_FINDING_LOOKUP = 100
+MAX_FINDING_QUERY = 128
 
 _RelationshipKey = tuple[UUID, UUID, str]
 
@@ -52,12 +55,47 @@ class InventoryStore(Protocol):
     async def count_existing_assets(self, organization_id: str, asset_ids: tuple[UUID, ...]) -> int:
         """How many of the (distinct) ``asset_ids`` the organization already holds."""
 
+    async def get_findings(self, organization_id: str, finding_ids: tuple[UUID, ...]) -> dict[UUID, InventoryFinding]:
+        """Resolve at most one telemetry batch's finding IDs without reading the whole inventory."""
+
+    async def findings_page(
+        self, organization_id: str, *, asset_id: UUID | None = None,
+        query: str = "", limit: int = 50, offset: int = 0,
+    ) -> tuple[list[InventoryFinding], int]:
+        """One bounded page and matching total from the same tenant snapshot."""
+
     async def delete_asset(self, organization_id: str, asset_id: UUID) -> bool:
         """Remove an asset with its relationships and findings; ``False`` when it was not held."""
 
 
 def relationship_key(rel: AssetRelationship) -> _RelationshipKey:
     return (rel.source_asset_id, rel.target_asset_id, rel.relationship_type.value)
+
+
+def validate_finding_lookup(finding_ids: tuple[UUID, ...]) -> None:
+    if len(finding_ids) > MAX_FINDING_LOOKUP or any(not isinstance(value, UUID) for value in finding_ids):
+        raise ValueError("Finding lookup requires at most 100 UUIDs")
+
+
+def validate_finding_page(asset_id: UUID | None, query: str, limit: int, offset: int) -> str:
+    if type(limit) is not int or not 1 <= limit <= MAX_FINDING_PAGE or type(offset) is not int or not 0 <= offset <= MAX_FINDINGS_PER_ORGANIZATION:
+        raise ValueError("Finding pagination is outside its bounds")
+    if asset_id is not None and not isinstance(asset_id, UUID):
+        raise ValueError("Finding asset filter requires a UUID")
+    if not isinstance(query, str) or len(query) > MAX_FINDING_QUERY or any(ord(char) < 32 or ord(char) == 127 for char in query):
+        raise ValueError("Finding query must be bounded text without control characters")
+    return query.strip().lower()
+
+
+def finding_matches(finding: InventoryFinding, asset_id: UUID | None, query: str) -> bool:
+    vulnerability = finding.vulnerability
+    return (asset_id is None or vulnerability.affected_asset_id == asset_id) and query in (
+        f"{vulnerability.title} {vulnerability.cve_id or ''} {finding.finding_id}".lower()
+    )
+
+
+def _finding_copies(rows: list[InventoryFinding]) -> list[InventoryFinding]:
+    return [InventoryFinding.model_validate_json(row.model_dump_json()) for row in rows]
 
 
 def check_integrity(
@@ -143,6 +181,28 @@ class InMemoryInventoryStore:
         async with self._lock:
             held = self._assets.get(organization_id, {})
             return sum(1 for asset_id in set(asset_ids) if asset_id in held)
+
+    async def get_findings(self, organization_id: str, finding_ids: tuple[UUID, ...]) -> dict[UUID, InventoryFinding]:
+        validate_finding_lookup(finding_ids)
+        async with self._lock:
+            held = self._findings.get(organization_id, {})
+            captured = [held[identifier] for identifier in sorted(set(finding_ids), key=str) if identifier in held]
+        rows = await asyncio.to_thread(_finding_copies, captured)
+        return {row.finding_id: row for row in rows}
+
+    async def findings_page(
+        self, organization_id: str, *, asset_id: UUID | None = None,
+        query: str = "", limit: int = 50, offset: int = 0,
+    ) -> tuple[list[InventoryFinding], int]:
+        normalized = validate_finding_page(asset_id, query, limit, offset)
+        async with self._lock:
+            captured = tuple(self._findings.get(organization_id, {}).values())
+
+        def page() -> tuple[list[InventoryFinding], int]:
+            matches = sorted((row for row in captured if finding_matches(row, asset_id, normalized)), key=lambda row: str(row.finding_id))
+            return _finding_copies(matches[offset:offset + limit]), len(matches)
+
+        return await asyncio.to_thread(page)
 
     async def delete_asset(self, organization_id: str, asset_id: UUID) -> bool:
         async with self._lock:

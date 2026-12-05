@@ -107,6 +107,40 @@ describe("Security operations", () => {
     expect(methods.incident).toHaveBeenCalledOnce();
   });
 
+  it("removes stale incident actions immediately when refresh starts before its reads finish", async () => {
+    let finish: ((value: OperationsSummary) => void) | undefined;
+    const pending = new Promise<OperationsSummary>((resolve) => { finish = resolve; });
+    const { api, methods } = setup({ summary: vi.fn().mockResolvedValueOnce(summary).mockImplementationOnce(() => pending) });
+    render(<OperationsPage api={api} canIngest={false} canManage canRun />);
+    const oldAction = await screen.findByRole("button", { name: incident.title });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh operations" }));
+    expect(screen.queryByRole("button", { name: incident.title })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh operations" })).toBeDisabled();
+    fireEvent.click(oldAction);
+    expect(methods.incident).not.toHaveBeenCalled();
+    finish!(summary);
+    fireEvent.click(await screen.findByRole("button", { name: incident.title }));
+    await waitFor(() => expect(methods.incident).toHaveBeenCalledExactlyOnceWith(id));
+  });
+
+  it("keeps the investigation readable but blocks mutations while post-update summary refresh owns admission", async () => {
+    let finish: ((value: OperationsSummary) => void) | undefined;
+    const pending = new Promise<OperationsSummary>((resolve) => { finish = resolve; });
+    const { api, methods } = setup({ summary: vi.fn().mockResolvedValueOnce(summary).mockImplementationOnce(() => pending) });
+    render(<OperationsPage api={api} canIngest={false} canManage canRun />);
+    fireEvent.click(await screen.findByRole("button", { name: incident.title }));
+    fireEvent.change(await screen.findByLabelText("Incident update reason"), { target: { value: "Keep this investigation open while refreshing its metrics." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save incident update" }));
+    await waitFor(() => expect(methods.summary).toHaveBeenCalledTimes(2));
+    expect(screen.getByText(/Status: investigating/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run evidence triage" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save incident update" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Run evidence triage" }));
+    expect(methods.playbook).not.toHaveBeenCalled();
+    finish!(summary);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Run evidence triage" })).toBeEnabled());
+  });
+
   it("offers real step-up sign-in after an MFA refusal without retrying the update", async () => {
     const onStepUp = vi.fn();
     const { api, methods } = setup({ update: vi.fn().mockRejectedValue(new ApiClientError("MFA required", 403, "MFA_REQUIRED", "r")) });

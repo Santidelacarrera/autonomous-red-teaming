@@ -22,6 +22,10 @@ recuperación de evidencias del rol ordinario de la API. Para actualizar instala
 ejecutar migraciones y volver a provisionar el rol con `deploy/postgres/app-role.sql`;
 el rol de mantenimiento es opcional, separado y nunca debe usarse en la API.
 
+Siguiente etapa de uso: [aceptación del piloto MVP](docs/mvp-pilot-acceptance.md), con
+selector de hallazgos por activo, recorrido en navegador real y ensayo aislado de la
+composición de producción. Las comprobaciones del entorno real se mantienen separadas.
+
 **Current commercial assessment (2026-12-03):** see [professional and commercial readiness](docs/commercial-readiness.md)
 and [current validation evidence](docs/launch-validation.md). The console now supports inventory import with an advisory
 preview, tenant-wide simulation metrics and explicit unit-economics scenarios. Production operation, customer demand and

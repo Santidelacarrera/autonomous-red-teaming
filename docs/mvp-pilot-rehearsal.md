@@ -1,0 +1,98 @@
+# Isolated MVP pilot acceptance rehearsal
+
+Run the product's production composition with a fresh local PostgreSQL, shared Redis,
+OTLP collector, worker, two API replicas and a real TLS Keycloak fixture. The harness
+generates its credentials, OTP factor, certificate and fictional inventory for each run.
+It accepts no customer database, token, endpoint, cloud account or production IdP input.
+
+From the repository environment, with Docker Compose v2 and OpenSSL available:
+
+```powershell
+$env:PYTHONPATH=(Resolve-Path src).Path
+.\.venv\Scripts\python.exe scripts/rehearse_mvp_pilot.py --output var/pilot-local.json
+```
+
+On Linux with the repository installed:
+
+```bash
+python scripts/rehearse_mvp_pilot.py --output var/pilot-local.json
+# Compatibility entrypoint; arguments are forwarded to the same Python harness.
+bash deploy/dev-idp/rehearse.sh --output var/pilot-local.json
+```
+
+The output parent must exist; omit `--output` to generate a unique receipt under `var/`.
+An existing output file is never overwritten. Exit 0 means the isolated acceptance run
+passed; exit 2 means setup, a check or cleanup failed. Receipts always retain
+`scope=isolated-compose-production-rehearsal` and `customer_production_ready=false`.
+The receipt's checks record what actually ran; a local skip or configuration-only success
+does not become a pilot acceptance claim.
+
+## Isolation and credentials
+
+Each run owns a random Compose project, image tag and private `var/pilot-run-<nonce>`
+directory. It first refuses an existing project footprint. All published ports are
+ephemeral **127.0.0.1** bindings; PostgreSQL, Redis and OTLP publish no host port. Remote
+Docker endpoints and the old `ART_REHEARSAL_EXTERNAL_DSN_FILE` mode are refused. The
+harness never upgrades, writes to or cleans up an existing customer database.
+
+The configuration is cloned from `docker-compose.prod.yml`, preserving production
+startup, read-only filesystems, capability removal, role provisioning, persistence and
+runtime authentication. The external intelligence fetch service is omitted because
+the journey uses explicit fictional data. The API and worker use only a generated
+application-secret mount. The migration service alone receives the schema-owner DSN.
+The two APIs and worker write independent audit files on the run's shared named volume.
+
+Keycloak uses the repository's pinned image and a fresh self-signed lab CA. Real password
+and OTP authentication executions populate AMR; the test does not hardcode a positive
+MFA claim. User passwords, OTP material, app/owner database passwords and approval keys
+are generated for this run. The enclosing host directory is private (POSIX 0700).
+Mount contents are readable by the distinct non-root container UIDs inside their
+read-only mounts, while the host parent remains private. On Windows, operators must
+also protect the checkout's `var/` directory with suitable ACLs; POSIX modes are not
+Windows ACL controls.
+
+## Acceptance evidence
+
+The harness waits for both replicas to report every runtime dependency healthy, then
+executes the production preflight inside the API. The real HTTP journey checks:
+
+- Anonymous/forged credentials and viewer mutations are refused; another tenant cannot
+  see or act on the fictional inventory, finding, incident or simulation.
+- Inventory preview does not write; explicit import and asset-filtered finding selection
+  use the production database and verified identity.
+- The collector sends and resumes with stable event IDs; a replay creates no duplicate
+  incident. An actual case supports a governed playbook, later collector evidence,
+  MFA-protected resolution, CAS conflict refusal, closure and verified evidence export.
+- A queued shadow simulation runs through the real worker; its review requires the
+  generated OTP-backed identity where approval is needed.
+- A session accepted by the second API is refused there after logout on the first API,
+  exercising shared Redis revocation across actual replicas.
+
+The JSON receipt contains fixed check identifiers, results, timings and isolation metadata.
+Public diagnostics never echo process output, configuration, passwords, DSNs, tokens,
+realm contents or arbitrary exception text. Subprocess diagnostics go to a private
+0600 log in the run directory and are not a CI artifact. The CI workflow publishes only
+the redacted receipt. The database backup/restore and governed-retention suites remain
+separate checks; this journey does not claim that it exercised those operations itself.
+
+## Cleanup and retained runs
+
+On ordinary completion or failure, cleanup selects container, network, volume and image
+IDs by **both** this run's nonce and Compose project label, validates their shape, then
+removes only those IDs. It never runs a global prune, fixed-project `down -v` or orphan
+cleanup. Private work deletion additionally requires its original marker and a resolved
+direct child of this checkout's `var/` directory. If cleanup cannot be confirmed, the
+receipt fails and identifies the retained private directory for protected operator review.
+
+`--keep` (or `KEEP=1` with the shell wrapper) explicitly leaves only this generated
+project and private configuration in place. Inspect its receipt and local Compose file
+through protected tooling. Those files contain disposable credentials; do not upload
+them with the receipt. A kept rehearsal is still a local lab and is not a shared
+customer environment. Keep its ports private and remove its labelled resources when
+finished.
+
+The harness bounds individual commands, startup readiness and the HTTP journey. It
+does not configure a customer's domain, browser PKCE client, edge certificate, monitoring
+alerts, backup policy, commercial records or production retention decision. These still
+require deployment-specific verification; a successful fictional journey cannot establish
+revenue, certification or availability commitments.

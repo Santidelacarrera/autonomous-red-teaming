@@ -19,6 +19,7 @@ from typing import Any, ClassVar
 from uuid import UUID
 
 import asyncpg
+from pydantic import ValidationError
 
 from art_sim.adapters.postgres_store import COORDINATOR_SERVER_SETTINGS, DB_ERRORS
 from art_sim.domain.exceptions import DependencyUnavailableError
@@ -36,12 +37,42 @@ from art_sim.inventory.store import (
     MAX_ASSETS_PER_ORGANIZATION,
     MAX_FINDINGS_PER_ORGANIZATION,
     MAX_RELATIONSHIPS_PER_ORGANIZATION,
+    validate_finding_lookup,
+    validate_finding_page,
 )
 from art_sim.platform.sqlite import OperationalStoreError
 
 _SCOPE = (
     "SELECT set_config('app.scope','tenant',true), set_config('app.organization_id',$1,true)"
 )
+
+# One statement gives page and total the same MVCC snapshot even when borrowing a
+# caller's read-committed transaction. NOT MATERIALIZED avoids retaining all payloads
+# just to return one small page; the count never deserializes finding bodies in Python.
+_FINDINGS_PAGE = """WITH matches AS NOT MATERIALIZED (
+    SELECT finding_id,asset_id,payload FROM inventory_findings
+    WHERE organization_id=$1 AND ($2::uuid IS NULL OR asset_id=$2)
+    AND ($3::text='' OR strpos(lower(
+      COALESCE(payload::jsonb->'vulnerability'->>'title','') || ' ' ||
+      COALESCE(payload::jsonb->'vulnerability'->>'cve_id','') || ' ' || finding_id::text
+    ),$3)>0)
+  )
+  SELECT page.finding_id,page.asset_id,page.payload,counted.total
+  FROM (SELECT count(*) AS total FROM matches) AS counted
+  LEFT JOIN LATERAL (SELECT finding_id,asset_id,payload FROM matches
+                    ORDER BY finding_id LIMIT $4 OFFSET $5) AS page ON true"""
+
+
+def _parse_findings(rows: list[Any]) -> list[InventoryFinding]:
+    parsed: list[InventoryFinding] = []
+    for row in rows:
+        if row["finding_id"] is None:
+            continue
+        finding = InventoryFinding.model_validate_json(str(row["payload"]))
+        if finding.finding_id != row["finding_id"] or finding.vulnerability.affected_asset_id != row["asset_id"]:
+            raise ValueError("Inventory finding bindings are inconsistent")
+        parsed.append(finding)
+    return parsed
 
 
 def _parse_snapshot(assets: list[Any], rels: list[Any], findings: list[Any]) -> InventorySnapshot:
@@ -166,6 +197,39 @@ class PostgresInventoryStore:
                         list(set(asset_ids)),
                     )
                 )
+        except DB_ERRORS as exc:
+            raise DependencyUnavailableError("Inventory store is unavailable") from exc
+
+    async def get_findings(self, organization_id: str, finding_ids: tuple[UUID, ...]) -> dict[UUID, InventoryFinding]:
+        validate_finding_lookup(finding_ids)
+        if not finding_ids:
+            return {}
+        try:
+            async with self._connection(organization_id, readonly=True) as conn:
+                rows = await conn.fetch(
+                    "SELECT finding_id,asset_id,payload FROM inventory_findings "
+                    "WHERE organization_id=$1 AND finding_id=ANY($2::uuid[]) ORDER BY finding_id",
+                    organization_id, list(set(finding_ids)),
+                )
+            parsed = await asyncio.to_thread(_parse_findings, rows)
+            return {row.finding_id: row for row in parsed}
+        except (ValueError, ValidationError) as exc:
+            raise DependencyUnavailableError("Inventory finding evidence is invalid") from exc
+        except DB_ERRORS as exc:
+            raise DependencyUnavailableError("Inventory store is unavailable") from exc
+
+    async def findings_page(
+        self, organization_id: str, *, asset_id: UUID | None = None,
+        query: str = "", limit: int = 50, offset: int = 0,
+    ) -> tuple[list[InventoryFinding], int]:
+        normalized = validate_finding_page(asset_id, query, limit, offset)
+        try:
+            async with self._connection(organization_id, readonly=True, repeatable=True) as conn:
+                rows = await conn.fetch(_FINDINGS_PAGE, organization_id, asset_id, normalized, limit, offset)
+            parsed = await asyncio.to_thread(_parse_findings, rows)
+            return parsed, int(rows[0]["total"])
+        except (ValueError, ValidationError) as exc:
+            raise DependencyUnavailableError("Inventory finding evidence is invalid") from exc
         except DB_ERRORS as exc:
             raise DependencyUnavailableError("Inventory store is unavailable") from exc
 

@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### MVP pilot acceptance
+
+- Added asset-filtered finding selection in the console and tenant-scoped SQL pages;
+  vulnerability intake now reads only its referenced findings instead of the full inventory.
+- Added real-browser acceptance with an isolated development API; corrected mobile navigation
+  reachability and refresh/incident admission races exposed by the browser journey.
+- Added a disposable production-composition pilot with generated OTP factors, two API replicas,
+  a real worker and collector, evidence export and shared logout revocation checks.
+- Separated rehearsal app/owner secrets, isolated cleanup by run ownership, supplied the
+  missing production Compose MFA claim contract and shipped operator CLIs in the image.
+- Added an explicit GET-only deployment checker and updated Go OpenTelemetry/crypto pins
+  for three existing advisories; unpatched go-jose/v3 notices remain documented.
+
 ### MVP operational workflow (2026-12-04)
 
 - Guided first use, structured observation preparation and explicit submission, retained

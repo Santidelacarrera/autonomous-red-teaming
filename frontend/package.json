@@ -8,7 +8,9 @@
     "build": "tsc -b && vite build",
     "lint": "eslint src --max-warnings=0",
     "typecheck": "tsc -b --pretty false",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:browser": "node e2e/run.mjs",
+    "typecheck:browser": "tsc -p tsconfig.browser.json --pretty false"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^6.3.0",
@@ -19,8 +21,10 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.65.2",
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/react": "^16.3.3",
+    "@types/node": "24.19.4",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "eslint": "^10.16.0",

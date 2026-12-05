@@ -22,11 +22,22 @@ export interface IncidentChange { expected_version: number; status?: IncidentSta
 export interface OperationsPageData<T> { items: T[]; total: number; limit: number; offset: number; }
 export interface IncidentEvidence { events: StoredObservation[]; detections: Detection[]; verification_candidates: StoredObservation[]; }
 export interface IncidentArchive { format: "art-security-incident-v1"; encoding: "utf-8"; sha256: string; content: string; }
+export interface InventoryFinding {
+  finding_id: string;
+  vulnerability: { vulnerability_id: string; title: string; cve_id: string | null; severity: string; affected_asset_id: string };
+  status: string;
+  evidence_refs: string[];
+}
 
 export class OperationsApi {
   constructor(private readonly client: ApiClient) {}
   summary(): Promise<OperationsSummary> { return this.client.request("/api/v1/operations/summary"); }
   inventoryAssets(): Promise<InventoryGraph> { return this.client.request("/api/v1/inventory/graph"); }
+  inventoryFindings(assetId: string, query = "", offset = 0): Promise<OperationsPageData<InventoryFinding>> {
+    const parameters = new URLSearchParams({ asset_id: assetId, limit: "50", offset: String(offset) });
+    if (query.trim()) parameters.set("query", query.trim());
+    return this.client.request(`/api/v1/inventory/findings?${parameters}`);
+  }
   incidents(status?: IncidentStatus, offset = 0): Promise<OperationsPageData<SecurityIncident>> {
     const query = new URLSearchParams({ limit: "25", offset: String(offset) });
     if (status) query.set("status", status);
