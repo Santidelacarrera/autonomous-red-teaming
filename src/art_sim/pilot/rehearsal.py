@@ -233,6 +233,23 @@ class PilotRehearsal:
                 await asyncio.sleep(2)
         raise RehearsalError("readiness-deadline")
 
+    def worker_signals(self) -> dict[str, int]:
+        """Expose only fixed lifecycle counters, never raw logs or exception text."""
+        try:
+            output = self._compose("logs", "--no-color", "--no-log-prefix", "--tail", "200", "worker", capture=True)
+        except (OSError, ValueError, RehearsalError, subprocess.SubprocessError):
+            return {"diagnostics-unavailable": 1}
+        patterns = {
+            "waiting-approval": r"Job settled: waiting_approval$",
+            "succeeded": r"Job settled: succeeded$",
+            "not-claimed": r"Job settled: not_claimed$",
+            "lease-lost": r"Job settled: lease_lost$",
+            "dependency-unavailable": r"Job failed \(DependencyUnavailableError\) on delivery [0-9]+$",
+            "receive-failure": r"Broker receive failed$",
+            "settlement-failure": r"Could not settle broker delivery$",
+        }
+        return {key: len(re.findall(pattern, output, re.MULTILINE)) for key, pattern in patterns.items()}
+
     def cleanup_resources(self) -> bool:
         """Remove immutable IDs selected only by this run's unguessable ownership label."""
         complete = True
@@ -299,6 +316,8 @@ class PilotRehearsal:
             report["failure_stage"] = error.stage if isinstance(error, RehearsalError) else self.stage
             interrupted = isinstance(error, KeyboardInterrupt)
         finally:
+            if self.started and report.get("status") != "passed" and journey is not None:
+                report["worker_signals"] = await asyncio.to_thread(self.worker_signals)
             if self.started and not self.keep:
                 self.stage = "cleanup"
                 clean = await asyncio.to_thread(self.cleanup_resources)

@@ -67,6 +67,9 @@ executes the production preflight inside the API. The real HTTP journey checks:
   generated OTP-backed identity where approval is needed.
 - A session accepted by the second API is refused there after logout on the first API,
   exercising shared Redis revocation across actual replicas.
+- The GET-only deployment checker validates identity, durable data, security headers and
+  internal readiness against the same live stack before logout; its own report retains
+  the limits of point-in-time observations.
 
 The JSON receipt contains fixed check identifiers, results, timings and isolation metadata.
 Public diagnostics never echo process output, configuration, passwords, DSNs, tokens,

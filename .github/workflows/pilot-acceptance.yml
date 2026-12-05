@@ -50,7 +50,8 @@ jobs:
           checks = {row['check'] for row in receipt['checks'] if row['status'] == 'passed'}
           assert {'real-otp-mfa-identity', 'collector-delivery-resume-replay',
                   'mfa-source-verified-resolution', 'evidence-export',
-                  'real-worker-completed-shadow', 'revocation-across-replicas'} <= checks
+                  'real-worker-completed-shadow', 'get-only-deployment-check',
+                  'revocation-across-replicas'} <= checks
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

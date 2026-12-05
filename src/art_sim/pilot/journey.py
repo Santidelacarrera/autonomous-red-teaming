@@ -20,6 +20,7 @@ import httpx
 from art_sim.collector.checkpoint import deliver
 from art_sim.collector.client import CollectorClient, normalize_origin
 from art_sim.collector.input import prepare_input
+from art_sim.pilot.deployment_check import DeploymentOptions, check_deployment
 from art_sim.pilot.fixtures import PilotCredentials, inventory_fixture, totp
 
 MAX_RESPONSE = 2 * 1024 * 1024
@@ -39,6 +40,7 @@ SAFE_FAILURE_CHECKS = frozenset({
     "worker-queue-create", "worker-create-idempotency", "foreign-simulation-hidden",
     "worker-progress", "real-worker-completion", "shadow-approval-requires-mfa",
     "mfa-shadow-approval", "real-worker-deadline",
+    "get-only-deployment-check",
 })
 
 
@@ -184,6 +186,10 @@ class PilotJourney:
             if hashlib.sha256(archive["content"].encode()).hexdigest() != archive["sha256"] or body["organization_id"] != "acme" or body["incident"]["incident_id"] != identifier:
                 raise PilotCheckError("evidence-export-integrity")
             await self._worker(client, operator, reviewer, foreign)
+            observation = await check_deployment(DeploymentOptions(self.api, "acme", "internal", allow_loopback_http=True), token=viewer)
+            if not observation.all_checks_passed or observation.method != "GET":
+                raise PilotCheckError("get-only-deployment-check")
+            self.checks.append({"check": "get-only-deployment-check", "status": "passed"})
             await request(client, "GET", "/api/v1/identity", 200, "second-replica-session", token=viewer, origin=self.peer)
             await request(client, "POST", "/api/v1/logout", 204, "server-logout", token=viewer)
             await request(client, "GET", "/api/v1/identity", 401, "revocation-across-replicas", token=viewer, origin=self.peer)
@@ -202,8 +208,15 @@ class PilotJourney:
         await self._request(client, "GET", f"/api/v1/simulations/{identifier}", 404, "foreign-simulation-hidden", token=foreign)
         deadline = time.monotonic() + 120
         approved = False
+        previous_status: str | None = None
         while time.monotonic() < deadline:
             run = await self._request(client, "GET", f"/api/v1/simulations/{identifier}", 200, "worker-progress", token=operator)
+            status = run.get("status")
+            if status not in {"created", "running", "waiting_approval", "resuming", "succeeded", "completed", "failed", "cancelled", "rejected"}:
+                raise PilotCheckError("real-worker-completion")
+            if status != previous_status:
+                self.checks.append({"check": "worker-state", "status": "passed", "run_status": status})
+                previous_status = status
             if run["status"] in {"succeeded", "completed"}:
                 self.checks.append({"check": "real-worker-completed-shadow", "status": "passed"})
                 return

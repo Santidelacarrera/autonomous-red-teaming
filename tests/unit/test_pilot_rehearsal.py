@@ -176,6 +176,39 @@ async def test_unknown_journey_exception_and_invalid_check_id_cannot_leak_creden
     assert report["resources_cleaned"] is True
 
 
+def test_worker_diagnostics_publish_only_fixed_counters(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = PilotRehearsal(root=root)
+    logs = (
+        "INFO:art_sim.worker.serve:Job settled: waiting_approval\n"
+        "INFO:art_sim.worker.serve:Job settled: not_claimed\n"
+        "WARNING:art_sim.worker.serve:Job failed (DependencyUnavailableError) on delivery 1\n"
+        "PRIVATE-TOKEN postgresql://private:password@customer.example\n"
+        "Job failed (PRIVATE-FACTOR) on delivery 2"
+    )
+    calls: list[tuple[str, ...]] = []
+
+    def compose(*arguments: str, **kwargs: object) -> str:
+        calls.append(arguments)
+        return logs
+
+    monkeypatch.setattr(runner, "_compose", compose)
+    signals = runner.worker_signals()
+    assert signals["waiting-approval"] == signals["not-claimed"] == signals["dependency-unavailable"] == 1
+    assert signals["succeeded"] == 0
+    assert calls == [("logs", "--no-color", "--no-log-prefix", "--tail", "200", "worker")]
+    assert "PRIVATE" not in json.dumps(signals) and "customer" not in json.dumps(signals)
+
+
+def test_worker_diagnostic_failure_is_redacted(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = PilotRehearsal(root=root)
+
+    def compose(*arguments: str, **kwargs: object) -> str:
+        raise OSError("PRIVATE-TOKEN")
+
+    monkeypatch.setattr(runner, "_compose", compose)
+    assert runner.worker_signals() == {"diagnostics-unavailable": 1}
+
+
 async def test_cleanup_failure_keeps_private_work_and_refuses_success(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runner, _ = fixture_runner(root, monkeypatch)
     monkeypatch.setattr(module, "PilotJourney", SuccessfulJourney)
