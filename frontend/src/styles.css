@@ -81,5 +81,10 @@ main { min-width: 0; }.topbar { min-height: 94px; display: flex; align-items: ce
   .sidebar { height: 70px; }
   .sidebar nav { display: flex; align-items: stretch; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
   .sidebar .nav-item { flex: 0 0 84px; min-height: 44px; padding: 6px 5px; white-space: nowrap; }
+  .topbar { flex-direction: column; align-items: stretch; gap: 10px; }
+  .session-controls { width: 100%; min-width: 0; flex-wrap: wrap; }
+  .identity-chip { min-width: 0; flex: 1 1 120px; }
+  .identity-chip > span:last-child { min-width: 0; }
+  .identity-chip b, .identity-chip small { max-width: 100%; }
   .content { padding-bottom: 102px; }
 }

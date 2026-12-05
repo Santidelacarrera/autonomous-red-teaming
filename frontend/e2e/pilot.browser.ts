@@ -135,7 +135,13 @@ for (const role of ["viewer", "admin"]) {
     await login(page, role, subject("mobile"));
     await page.getByRole("button", { name: "Operations", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Security operations.", exact: true })).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+    await expect(page.getByRole("heading", { name: "Security incidents", exact: true })).toBeVisible();
+    const layout = await page.evaluate(() => ({ width: window.innerWidth, document: document.documentElement.scrollWidth,
+      overflowing: Array.from(document.querySelectorAll("body *")).filter((element) => {
+        const box = element.getBoundingClientRect();
+        return box.width > 0 && box.left >= 0 && box.right > window.innerWidth + 1;
+      }).slice(0, 12).map((element) => element.tagName + "." + element.className) }));
+    expect(layout.document, JSON.stringify(layout)).toBeLessThanOrEqual(layout.width + 1);
     const operations = await page.getByRole("button", { name: "Operations", exact: true }).boundingBox();
     expect(operations).not.toBeNull();
     expect(operations!.y + operations!.height).toBeLessThanOrEqual(844);

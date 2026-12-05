@@ -7,13 +7,14 @@ import os
 import ssl
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import pytest
 import yaml  # type: ignore[import-untyped,unused-ignore]
 
 from art_sim.collector.client import CollectorError
-from art_sim.pilot.fixtures import PilotCredentials, pilot_realm, totp
+from art_sim.pilot.fixtures import PilotCredentials, inventory_fixture, pilot_realm, totp
 from art_sim.pilot.journey import PilotCheckError, PilotJourney
 from art_sim.platform.config import RuntimeEnvironment
 from art_sim.security.config import SecuritySettings
@@ -32,6 +33,15 @@ def test_generated_credentials_are_distinct_and_not_in_repr() -> None:
     assert first != second
     values = [getattr(first, key) for key in first.__dataclass_fields__]
     assert len(set(values)) == len(values) and all(value not in repr(first) for value in values)
+
+
+def test_pilot_inventory_is_schema_valid_fictional_and_has_bound_finding_ids() -> None:
+    asset, finding = uuid4(), uuid4()
+    bundle = inventory_fixture(asset, finding)
+    assert bundle.assets[0].asset_id == asset and bundle.assets[0].environment.value == "shadow"
+    assert bundle.assets[0].provider == "synthetic"
+    assert bundle.findings[0].finding_id == finding and bundle.findings[0].vulnerability.affected_asset_id == asset
+    assert bundle.findings[0].status.value == "detected"
 
 
 def test_realm_mfa_uses_completed_otp_authenticator_not_a_hardcoded_claim() -> None:

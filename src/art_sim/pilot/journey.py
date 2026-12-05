@@ -20,7 +20,7 @@ import httpx
 from art_sim.collector.checkpoint import deliver
 from art_sim.collector.client import CollectorClient, normalize_origin
 from art_sim.collector.input import prepare_input
-from art_sim.pilot.fixtures import PilotCredentials, totp
+from art_sim.pilot.fixtures import PilotCredentials, inventory_fixture, totp
 
 MAX_RESPONSE = 2 * 1024 * 1024
 SAFE_FAILURE_CHECKS = frozenset({
@@ -131,8 +131,7 @@ class PilotJourney:
             await request(client, "GET", "/api/v1/inventory", 401, "anonymous-is-private")
             await request(client, "GET", "/api/v1/inventory", 401, "forged-token-is-private", token=operator + "x")
             asset, finding = str(uuid4()), str(uuid4())
-            bundle = {"assets": [{"asset_id": asset, "name": "Fictional pilot asset", "asset_type": "compute", "environment": "shadow", "provider": "synthetic"}],
-                      "findings": [{"vulnerability": {"vulnerability_id": finding, "title": "Fictional pilot finding", "severity": "critical", "cvss_score": 9.0, "affected_asset_id": asset}, "status": "detected", "evidence_refs": ["fixture:pilot-export"]}]}
+            bundle = inventory_fixture(UUID(asset), UUID(finding)).model_dump(mode="json")
             await request(client, "POST", "/api/v1/inventory/validate", 200, "inventory-preview", token=operator, payload=bundle)
             empty = await request(client, "GET", "/api/v1/inventory", 200, "preview-does-not-import", token=operator)
             if empty["assets"] != 0:

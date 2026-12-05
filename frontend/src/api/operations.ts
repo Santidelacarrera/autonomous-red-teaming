@@ -1,4 +1,4 @@
-import { ApiClient } from "./client";
+import { ApiClient, ApiClientError } from "./client";
 import type { InventoryGraph } from "./types";
 
 export type IncidentStatus = "open" | "investigating" | "resolved" | "closed";
@@ -31,21 +31,32 @@ export interface InventoryFinding {
 
 export class OperationsApi {
   constructor(private readonly client: ApiClient) {}
-  summary(): Promise<OperationsSummary> { return this.client.request("/api/v1/operations/summary"); }
-  inventoryAssets(): Promise<InventoryGraph> { return this.client.request("/api/v1/inventory/graph"); }
+  private async read<T>(path: string, timeoutMs = 10_000): Promise<T> {
+    try { return await this.client.request<T>(path, {}, "json", timeoutMs); }
+    catch (error: unknown) {
+      // A route change can overlap a preceding read's tenant admission. Retry one
+      // rejected GET after its bounded server hint; mutations always remain explicit.
+      if (!(error instanceof ApiClientError) || error.status !== 503 || error.code !== "ANALYSIS_BUSY"
+        || error.retryAfterSeconds === null || error.retryAfterSeconds < 0 || error.retryAfterSeconds > 2) throw error;
+      await new Promise<void>((resolve) => globalThis.setTimeout(resolve, error.retryAfterSeconds! * 1000));
+      return this.client.request<T>(path, {}, "json", timeoutMs);
+    }
+  }
+  summary(): Promise<OperationsSummary> { return this.read("/api/v1/operations/summary"); }
+  inventoryAssets(): Promise<InventoryGraph> { return this.read("/api/v1/inventory/graph"); }
   inventoryFindings(assetId: string, query = "", offset = 0): Promise<OperationsPageData<InventoryFinding>> {
     const parameters = new URLSearchParams({ asset_id: assetId, limit: "50", offset: String(offset) });
     if (query.trim()) parameters.set("query", query.trim());
-    return this.client.request(`/api/v1/inventory/findings?${parameters}`);
+    return this.read(`/api/v1/inventory/findings?${parameters}`);
   }
   incidents(status?: IncidentStatus, offset = 0): Promise<OperationsPageData<SecurityIncident>> {
     const query = new URLSearchParams({ limit: "25", offset: String(offset) });
     if (status) query.set("status", status);
-    return this.client.request(`/api/v1/incidents?${query}`);
+    return this.read(`/api/v1/incidents?${query}`);
   }
-  incident(id: string): Promise<SecurityIncident> { return this.client.request(`/api/v1/incidents/${encodeURIComponent(id)}`); }
-  evidence(id: string): Promise<IncidentEvidence> { return this.client.request(`/api/v1/incidents/${encodeURIComponent(id)}/evidence`); }
-  exportIncident(id: string): Promise<IncidentArchive> { return this.client.request(`/api/v1/incidents/${encodeURIComponent(id)}/export`, {}, "json", 25_000); }
+  incident(id: string): Promise<SecurityIncident> { return this.read(`/api/v1/incidents/${encodeURIComponent(id)}`); }
+  evidence(id: string): Promise<IncidentEvidence> { return this.read(`/api/v1/incidents/${encodeURIComponent(id)}/evidence`); }
+  exportIncident(id: string): Promise<IncidentArchive> { return this.read(`/api/v1/incidents/${encodeURIComponent(id)}/export`, 25_000); }
   update(id: string, change: IncidentChange): Promise<SecurityIncident> {
     return this.client.request(`/api/v1/incidents/${encodeURIComponent(id)}/update`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) });
   }

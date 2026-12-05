@@ -79,10 +79,16 @@ under the ignored run directory. A private failure report is not an independent 
 audit, source authentication or proof of production acceptance.
 
 Local verification after the mobile/admission fixes: **four real Chromium cases passed**,
-plus **217 frontend unit cases across 36 files** (including 17 Operations DOM cases).
+plus **224 frontend unit cases across 36 files** (including 17 Operations DOM cases).
 Browser type checking, frontend lint/build and npm audit passed. The three Node launcher
 files also passed syntax checking; the Python launcher passed Ruff and strict mypy.
 Consult the final commit's CI for authoritative integrated results.
+
+The mobile header wraps identity/session controls without widening the document; mobile
+checks wait for incident data to render, so a fast Linux response cannot hide overflow
+behind an empty loading view. If navigation overlaps another admitted read, Operations
+retries one refused GET after a server hint of at most two seconds. Persistent overload,
+other errors, long waits and every mutation remain explicit failures; no POST is retried.
 
 The fixture uses Playwright's documented [owned web servers](https://playwright.dev/docs/test-webserver)
 and [test configuration](https://playwright.dev/docs/api/class-testconfig); the production

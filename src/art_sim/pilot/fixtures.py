@@ -14,6 +14,10 @@ import secrets
 import struct
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
+
+from art_sim.domain.models import Asset, AssetType, Criticality, Environment, Vulnerability
+from art_sim.inventory.models import InventoryBundle, InventoryFinding
 
 
 @dataclass(frozen=True, repr=False)
@@ -40,6 +44,15 @@ def totp(seed: str, at: float) -> str:
     digest = hmac.new(base64.b32decode(seed), counter, hashlib.sha1).digest()
     offset = digest[-1] & 15
     return f"{(struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7fffffff) % 1_000_000:06d}"
+
+
+def inventory_fixture(asset_id: UUID, finding_id: UUID) -> InventoryBundle:
+    """Build fictional input through the application's authoritative schema."""
+    return InventoryBundle(assets=(Asset(asset_id=asset_id, name="fictional-pilot-asset",
+        asset_type=AssetType.COMPUTE, environment=Environment.SHADOW, provider="synthetic"),),
+        findings=(InventoryFinding(vulnerability=Vulnerability(vulnerability_id=finding_id,
+            title="Fictional pilot finding", severity=Criticality.CRITICAL, cvss_score=9.0,
+            affected_asset_id=asset_id), evidence_refs=("fixture:pilot-export",)),))
 
 
 def pilot_realm(base: dict[str, Any], credentials: PilotCredentials) -> dict[str, Any]:
