@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format is based on
   validation; historical instructions remain archived with their original scope.
 - The Caddy build selects the reviewed upstream certificates JOSE migration and released
   crypto 0.92.1/JOSE v4.1.9, preserving standard modules and existing security pins.
+- Dependabot now includes the console Go module and indirect dependencies, with grouped
+  minor/patch proposals and a bounded queue; updates retain review and CI requirements.
 
 ### MVP pilot acceptance
 

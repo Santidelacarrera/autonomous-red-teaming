@@ -33,6 +33,9 @@ The certificates pin is a temporary pre-release dependency. Replace it with a st
 release containing that migration after repeating build, configuration, runtime and
 image checks; do not float to `master`. Existing OpenTelemetry `1.47.0`, `x/crypto`
 `0.59.0`, `compress` `1.20.2` and `x/net` `0.62.0` security pins remain selected.
+Dependabot now checks this module directory weekly, including indirect dependencies,
+groups minor/patch updates and limits open version-update PRs to five. These are reviewable
+proposals, not automatic merges; the pinned graph and image still need the CI gates.
 Local compilation and module inspection do not substitute for the final image scan
 or prove that all advisories are absent. See the dated
 [security disposition](../../docs/mvp-security-disposition.md).
