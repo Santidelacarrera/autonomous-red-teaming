@@ -146,11 +146,12 @@ def test_chart_refuses_a_read_write_once_audit_claim_while_worker_or_retention_r
 
 def test_go_live_checklist_documents_the_audit_claim_and_the_token_lifetime() -> None:
     checklist = _text("docs/go-live-checklist.md")
-    audit = next(line for line in checklist.splitlines() if line.startswith("| 25 | **Audit volume**"))
+    audit = next(line for line in checklist.splitlines() if line.startswith("| Volumen de auditoría |"))
     assert "Multi-Attach" in audit and "worker" in audit and "retention" in audit
     assert "one replica / `existingClaim`" not in audit
-    token = next(line for line in checklist.splitlines() if line.startswith("| 14 |"))
-    assert "30" in token and "60" in token and "5-minute" in token
+    assert "ReadWriteMany" in audit and "ReadWriteOnce" in audit and "existingClaim" in audit
+    token = next(line for line in checklist.splitlines() if line.startswith("| Tokens OIDC |"))
+    assert "ART_OIDC_MAX_TOKEN_LIFETIME_SECONDS" in token and "3600" in token and "MFA" in token
 
 
 # --- 4. readiness probe timeout must exceed the app's per-check timeout ------------------------

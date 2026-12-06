@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### MVP operator continuity and evidence review
+
+- Incident closure rechecks retained verification under the tenant lock; later or
+  ambiguous contradictory evidence blocks closure. Resolved cases can renew a later
+  attributable verification with the existing MFA and version checks.
+- Incident links retain only their UUID and restore the selected case after reload or
+  MFA; filtered pagination recovers when the last result disappears.
+- OIDC JWT expiry clears local identity/permissions, including on window resume;
+  callbacks from an older credential cannot expire its verified replacement.
+- The current go-live checklist separates customer setup, product gaps and commercial
+  validation; historical instructions remain archived with their original scope.
+- The Caddy build selects the reviewed upstream certificates JOSE migration and released
+  crypto 0.92.1/JOSE v4.1.9, preserving standard modules and existing security pins.
+- Dependabot now includes the console Go module and indirect dependencies, with grouped
+  minor/patch proposals and a bounded queue; updates retain review and CI requirements.
+
 ### MVP pilot acceptance
 
 - Added asset-filtered finding selection in the console and tenant-scoped SQL pages;

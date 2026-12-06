@@ -79,8 +79,8 @@ def _event_hash(event: TelemetryEvent) -> str:
 def _key(rule: str, event: TelemetryEvent, collector_id: str) -> str:
     qualifier = (
         event.subject if rule == RULE_IDS[0]
-        else event.control.value if event.control is not None
-        else str(event.vulnerability_id) if event.vulnerability_id is not None else ""
+        else event.control.value if rule == RULE_IDS[1] and event.control is not None
+        else str(event.vulnerability_id) if rule == RULE_IDS[2] and event.vulnerability_id is not None else ""
     )
     return hashlib.sha256(f"{rule}\x00{collector_id}\x00{event.asset_id}\x00{event.source}\x00{qualifier or ''}".encode()).hexdigest()
 
@@ -131,6 +131,8 @@ class DetectionService:
                     continue
                 if event.occurred_at > now + MAX_CLOCK_SKEW or event.occurred_at < now - MAX_EVENT_AGE:
                     raise DetectionValidationError("Observation timestamp is outside the accepted intake window")
+                if event.category is EventCategory.VERIFICATION and event.control is not None and event.vulnerability_id is not None:
+                    raise DetectionValidationError("Verification must identify one control or one inventory finding")
                 new.append(StoredEvent(event=event, collector_id=actor, received_at=now, content_sha256=digest))
             if not new:
                 return IngestReceipt(accepted=0, duplicates=duplicates, detections_created=0, incidents_created=0, incident_ids=())
@@ -165,7 +167,7 @@ class DetectionService:
     ) -> tuple[Detection, ...]:
         all_records = (*snapshot.events, *new)
         authentication: dict[str, list[TelemetryEvent]] = defaultdict(list)
-        latest_config: dict[str, TelemetryEvent] = {}
+        latest_config: dict[str, datetime] = {}
         for record in all_records:
             event = record.event
             if event.category is EventCategory.AUTHENTICATION and event.outcome is EventOutcome.FAILURE:
@@ -173,8 +175,8 @@ class DetectionService:
             if event.category is EventCategory.CONFIGURATION:
                 key = _key(RULE_IDS[1], event, record.collector_id)
                 existing = latest_config.get(key)
-                if existing is None or (event.occurred_at, str(event.event_id)) > (existing.occurred_at, str(existing.event_id)):
-                    latest_config[key] = event
+                if existing is None or event.occurred_at > existing:
+                    latest_config[key] = event.occurred_at
         for group in authentication.values():
             group.sort(key=lambda event: (event.occurred_at, str(event.event_id)))
         latest_detection: dict[str, datetime] = {}
@@ -201,7 +203,7 @@ class DetectionService:
                 window = [
                     item for item in authentication[key]
                     if event.occurred_at - CORRELATION_WINDOW <= item.occurred_at <= event.occurred_at
-                    and (verified_at is None or item.occurred_at > verified_at)
+                    and (verified_at is None or item.occurred_at >= verified_at)
                 ]
                 if len(window) < AUTH_FAILURE_THRESHOLD:
                     continue
@@ -210,8 +212,8 @@ class DetectionService:
             elif event.category is EventCategory.CONFIGURATION and event.configuration_state is ConfigurationState.INSECURE:
                 rule, title, severity = RULE_IDS[1], "Reported insecure configuration", event.severity
                 key = _key(rule, event, record.collector_id)
-                if latest_config[key].event_id != event.event_id:
-                    continue  # late observations cannot reverse a newer secure observation
+                if latest_config[key] > event.occurred_at:
+                    continue  # only a strictly newer state can supersede this observation
                 proof = [event]
                 basis = "The authorized collector reported an insecure control state; no independent exploitation or remediation was performed."
             elif event.category is EventCategory.VULNERABILITY and event.vulnerability_id in critical:
@@ -223,9 +225,9 @@ class DetectionService:
                 continue
             previous = latest_detection.get(key)
             verified_at = terminal_verified_at.get(key)
-            if verified_at is not None and event.occurred_at <= verified_at:
+            if verified_at is not None and event.occurred_at < verified_at:
                 continue
-            if previous is not None and (verified_at is None or previous > verified_at) and event.occurred_at <= previous + CORRELATION_WINDOW:
+            if previous is not None and (verified_at is None or previous >= verified_at) and event.occurred_at <= previous + CORRELATION_WINDOW:
                 continue  # cooldown also suppresses late arrivals for a previously detected episode
             event_ids = tuple(item.event_id for item in proof)
             detection = Detection(
@@ -354,10 +356,16 @@ class DetectionService:
         """At most 20 recent, fully bound verification observations for operator review."""
         snapshot = await self._store.snapshot(organization_id)
         incident = self._incident(snapshot, incident_id)
+        after = incident.last_observed_at
+        if incident.status is IncidentStatus.RESOLVED:
+            previous = next((row for row in snapshot.events if row.event.event_id == incident.verification_event_id), None)
+            if previous is None:
+                raise DetectionStoreError("The resolved incident is missing its verification evidence")
+            after = max(after, previous.event.occurred_at)
         candidates = sorted((row for row in snapshot.events if
             row.event.category is EventCategory.VERIFICATION
             and row.event.asset_id == incident.asset_id and row.collector_id == incident.collector_id
-            and row.event.source == incident.source and row.event.occurred_at > incident.last_observed_at
+            and row.event.source == incident.source and row.event.occurred_at > after
         ), key=lambda row: row.event.occurred_at, reverse=True)[:20]
         qualified = []
         for row in candidates:
@@ -387,16 +395,34 @@ class DetectionService:
             transitions = {
                 IncidentStatus.OPEN: {IncidentStatus.OPEN, IncidentStatus.INVESTIGATING, IncidentStatus.RESOLVED},
                 IncidentStatus.INVESTIGATING: {IncidentStatus.INVESTIGATING, IncidentStatus.RESOLVED},
-                IncidentStatus.RESOLVED: {IncidentStatus.CLOSED},
+                IncidentStatus.RESOLVED: {IncidentStatus.RESOLVED, IncidentStatus.CLOSED},
                 IncidentStatus.CLOSED: set(),
             }
             if status not in transitions[incident.status]:
                 raise IncidentStateError("Incident state does not permit this transition")
             verification_id = incident.verification_event_id
+            event_ids = incident.event_ids
             if status is IncidentStatus.RESOLVED:
                 verification_id = self._verification(snapshot, incident, change.verification_event_id)
+                if incident.status is IncidentStatus.RESOLVED:
+                    previous = next((row for row in snapshot.events if row.event.event_id == incident.verification_event_id), None)
+                    replacement = next(row for row in snapshot.events if row.event.event_id == verification_id)
+                    if previous is None:
+                        raise DetectionStoreError("The resolved incident is missing its verification evidence")
+                    if replacement.event.occurred_at <= previous.event.occurred_at:
+                        raise IncidentStateError("Renewing resolution requires distinct, strictly later verification evidence")
+                    if previous.event.event_id not in event_ids:
+                        if len(event_ids) >= 500:
+                            raise DetectionLimitError("Incident evidence capacity reached")
+                        # The previous proof remains attributable in the timeline,
+                        # incident reads, exports and retention after replacement.
+                        event_ids = (*event_ids, previous.event.event_id)
             elif change.verification_event_id is not None:
                 raise IncidentStateError("Verification evidence is only accepted when resolving an incident")
+            elif status is IncidentStatus.CLOSED:
+                # New evidence can arrive after resolution. Recheck under the same
+                # tenant lock as the closing write instead of trusting an old UUID.
+                verification_id = self._verification(snapshot, incident, verification_id)
             now = self._now()
             entry = IncidentTimelineEntry(
                 action="source_verified" if status is IncidentStatus.RESOLVED else "incident_updated",
@@ -407,7 +433,7 @@ class DetectionService:
             values = incident.model_dump()
             values.update({
                 "status": status, "assignee": change.assignee if "assignee" in change.model_fields_set else incident.assignee,
-                "verification_event_id": verification_id, "version": incident.version + 1,
+                "verification_event_id": verification_id, "event_ids": event_ids, "version": incident.version + 1,
                 "updated_at": now, "timeline": (*incident.timeline, entry),
             })
             updated = SecurityIncident.model_validate(values)
@@ -427,6 +453,7 @@ class DetectionService:
         }
         if (
             event.category is not EventCategory.VERIFICATION or event.outcome is not EventOutcome.SUCCESS
+            or event.control is not None and event.vulnerability_id is not None
             or event.asset_id != incident.asset_id or event.source != incident.source
             or record.collector_id != incident.collector_id
             or event.occurred_at <= incident.last_observed_at or event.occurred_at > self._now()

@@ -46,6 +46,9 @@ Para verificar ese control, crear otro `event_id`, una fecha posterior al incide
 `source`; omitir `configuration_state`. Enviar desde la **misma identidad autenticada**.
 Cambiar el texto de `source` no suplanta al colector original. La API deriva su identidad
 de issuer y subject verificados, y rechaza campos de tenant, actor o credenciales en el lote.
+Una verificación identifica un control **o** un hallazgo: un envío nuevo con ambos
+calificadores se rechaza con 422. La evidencia antigua continúa legible; una prueba
+positiva ambigua no habilita el cierre y las contradicciones antiguas se consideran.
 
 La observación de verificación sigue siendo una afirmación del colector. El producto no
 afirma haber verificado independientemente un arreglo de producción ni un compromiso.
@@ -119,10 +122,16 @@ Los IDs estables permiten reintentar el mismo lote sin incrementar detecciones o
 Reutilizar un ID con otro contenido o colector produce conflicto y revierte todo el lote.
 La correlación aplica un cooldown de cinco minutos. Una nueva detección posterior a una
 verificación terminal puede abrir un nuevo incidente, manteniendo el historial anterior.
+Un empate temporal no demuestra que el estado inseguro sea anterior: se considera
+en la correlación y en la invalidación de pruebas; no se desempata por el UUID.
 
 Estados: `open → investigating → resolved → closed`; también se permite resolver desde
 open con evidencia válida. Resolved y closed conservan el UUID de verificación. El cierre
-exige estar resuelto. No se resuelve por comentario, ausencia de eventos, ejecución del
+exige estar resuelto y vuelve a validar la prueba contra las contradicciones conocidas,
+bajo el mismo lock y versión de la escritura. Un caso `resolved` puede renovar su
+prueba con `status: "resolved"`, otro `verification_event_id` estrictamente posterior,
+motivo y `expected_version`. La renovación conserva MFA y las pruebas anteriores en
+el historial y la exportación. No se resuelve por comentario, ausencia de eventos, ejecución del
 playbook o desaparición de un hallazgo en un export parcial.
 
 La verificación debe ser una observación exitosa almacenada, posterior al último evento

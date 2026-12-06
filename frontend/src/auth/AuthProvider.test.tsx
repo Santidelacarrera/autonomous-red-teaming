@@ -1,5 +1,5 @@
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import type { Identity } from "../api/types";
@@ -86,5 +86,100 @@ describe("AuthProvider OIDC redirect handling", () => {
     render(<AuthProvider oidcAdapter={adapter}><Probe stepUp /></AuthProvider>);
     fireEvent.click(screen.getByRole("button", { name: "Go" }));
     expect(adapter.authorizeWithPkce).toHaveBeenCalledWith({ stepUp: true });
+  });
+});
+
+describe("AuthProvider credential expiry", () => {
+  afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+  const jwt = (expiry: number) => `header.${btoa(JSON.stringify({ exp: expiry / 1000 }))}.signature`;
+  const verified: Identity = { ...identity, authentication: { ...identity.authentication, method: "oidc" } };
+
+  function SessionProbe({ callbacks }: { readonly callbacks?: Array<() => void> }) {
+    const auth = useAuth();
+    React.useEffect(() => { callbacks?.push(auth.expire); }, [auth.expire, callbacks]);
+    return <><span data-testid="session">{auth.authenticated ? "private" : "signed-out"}</span>
+      <span data-testid="permission">{String(auth.hasPermission("simulation:create"))}</span>
+      <p>{auth.error}</p><button onClick={() => void auth.loginOidc()}>Authenticate</button>
+      <button onClick={() => void auth.logout()}>Sign out</button></>;
+  }
+
+  const setupClock = () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(verified), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  };
+
+  it("clears private identity and permissions at nominal JWT expiry without a request", async () => {
+    const fetchMock = setupClock();
+    const adapter = { providerName: "IdP", authorizeWithPkce: vi.fn().mockResolvedValue(jwt(Date.now() + 60_000)), endSession: vi.fn() };
+    render(<AuthProvider oidcAdapter={adapter}><SessionProbe /></AuthProvider>);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Authenticate" })); });
+    expect(screen.getByTestId("session")).toHaveTextContent("private");
+    await act(async () => { await vi.advanceTimersByTimeAsync(59_999); });
+    expect(screen.getByTestId("session")).toHaveTextContent("private");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(screen.getByTestId("session")).toHaveTextContent("signed-out");
+    expect(screen.getByTestId("permission")).toHaveTextContent("false");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(adapter.endSession).not.toHaveBeenCalled();
+  });
+
+  it("checks expiry immediately when returning to a backgrounded window", async () => {
+    setupClock();
+    const adapter = { providerName: "IdP", authorizeWithPkce: vi.fn().mockResolvedValue(jwt(Date.now() + 60_000)), endSession: vi.fn() };
+    render(<AuthProvider oidcAdapter={adapter}><SessionProbe /></AuthProvider>);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Authenticate" })); });
+    vi.setSystemTime(new Date("2026-01-01T00:05:00Z"));
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(screen.getByTestId("session")).toHaveTextContent("signed-out");
+  });
+
+  it("ignores old expiry callbacks and timers after a newer credential is verified", async () => {
+    setupClock();
+    const callbacks: Array<() => void> = [];
+    const adapter = { providerName: "IdP", authorizeWithPkce: vi.fn()
+      .mockResolvedValueOnce(jwt(Date.now() + 30_000)).mockResolvedValueOnce(jwt(Date.now() + 120_000)), endSession: vi.fn() };
+    render(<AuthProvider oidcAdapter={adapter}><SessionProbe callbacks={callbacks} /></AuthProvider>);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Authenticate" })); });
+    const stale = callbacks.at(-1)!;
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Authenticate" })); });
+    await act(async () => { stale(); await vi.advanceTimersByTimeAsync(30_000); });
+    expect(screen.getByTestId("session")).toHaveTextContent("private");
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+    expect(screen.getByTestId("session")).toHaveTextContent("signed-out");
+  });
+
+  it("does not accept a pending sign-in after the user signs out", async () => {
+    const fetchMock = setupClock();
+    let complete!: (token: string) => void;
+    const pending = new Promise<string>((resolve) => { complete = resolve; });
+    const adapter = { providerName: "IdP", authorizeWithPkce: vi.fn()
+      .mockResolvedValueOnce(jwt(Date.now() + 60_000)).mockReturnValueOnce(pending), endSession: vi.fn() };
+    render(<AuthProvider oidcAdapter={adapter}><SessionProbe /></AuthProvider>);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Authenticate" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Authenticate" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Sign out" })); });
+    await act(async () => { complete(jwt(Date.now() + 120_000)); });
+    expect(screen.getByTestId("session")).toHaveTextContent("signed-out");
+    expect(fetchMock).toHaveBeenCalledTimes(2); // Initial identity and logout; stale token is never verified.
+  });
+
+  it("ignores an older sign-in failure after a newer sign-in has succeeded", async () => {
+    setupClock();
+    let complete!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { complete = resolve; });
+    vi.stubGlobal("fetch", vi.fn().mockReturnValueOnce(pending)
+      .mockImplementation(async () => new Response(JSON.stringify(verified), { status: 200 })));
+    const adapter = { providerName: "IdP", authorizeWithPkce: vi.fn()
+      .mockResolvedValueOnce(jwt(Date.now() + 60_000)).mockResolvedValueOnce(jwt(Date.now() + 120_000)), endSession: vi.fn() };
+    render(<AuthProvider oidcAdapter={adapter}><SessionProbe /></AuthProvider>);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Authenticate" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Authenticate" })); });
+    expect(screen.getByTestId("session")).toHaveTextContent("private");
+    await act(async () => { complete(new Response(JSON.stringify({ error: { code: "UNAUTHORIZED", message: "Older login expired" } }), { status: 401 })); });
+    expect(screen.getByTestId("session")).toHaveTextContent("private");
+    expect(screen.queryByText("Older login expired")).toBeNull();
   });
 });

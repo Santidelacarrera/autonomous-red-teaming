@@ -10,13 +10,16 @@ const headers = (role: string, subject: string, organization?: string) => ({
   Authorization: `Bearer development:${role}:${subject}${organization ? `#${organization}` : ""}`,
 });
 const subject = (role: string) => `browser-${role}-${randomUUID().slice(0, 8)}`;
-const login = async (page: Page, role: string, principal: string) => {
-  await page.goto("/");
+const authenticate = async (page: Page, role: string, principal: string) => {
   await page.getByRole("combobox", { name: "Role", exact: true }).selectOption(role);
   await page.getByLabel("Subject", { exact: true }).fill(principal);
   await page.getByRole("button", { name: "Sign in to development", exact: true }).focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
+};
+const login = async (page: Page, role: string, principal: string) => {
+  await page.goto("/");
+  await authenticate(page, role, principal);
 };
 const investigation = (page: Page) => page.locator("section.panel").filter({ has: page.getByRole("heading", { name: "Incident investigation", exact: true }) });
 const inventoryCount = async (page: Page, principal: string) => {
@@ -89,6 +92,7 @@ test("real inventory preview, explicit observation, triage, verification, closur
   await expect(page.getByRole("button", { name: "Confirm observation submission", exact: true })).toBeDisabled();
   expect(await getEvents()).toBe(initialEvents + 1);
   await page.getByRole("button", { name: "Reported insecure configuration", exact: true }).click();
+  await expect(page).toHaveURL(/#\/operations\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
   let pane = investigation(page);
   await expect(pane.getByText(/Status: open/)).toBeVisible();
   await pane.getByText(/^Source evidence \(/).click();
@@ -121,6 +125,14 @@ test("real inventory preview, explicit observation, triage, verification, closur
   await pane.getByRole("button", { name: "Save incident update", exact: true }).click();
   await expect(pane.getByText(/Status: closed/)).toBeVisible();
   await expect(pane.getByRole("button", { name: "Save incident update", exact: true })).toHaveCount(0);
+
+  const caseRoute = new URL(page.url()).hash;
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Command Center access", exact: true })).toBeVisible();
+  await authenticate(page, "admin", principal);
+  expect(new URL(page.url()).hash).toBe(caseRoute);
+  pane = investigation(page);
+  await expect(pane.getByText(/Status: closed/)).toBeVisible();
 
   const downloadPromise = page.waitForEvent("download");
   await pane.getByRole("button", { name: "Export verified evidence", exact: true }).click();

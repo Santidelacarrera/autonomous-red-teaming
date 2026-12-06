@@ -41,6 +41,9 @@ SAFE_FAILURE_CHECKS = frozenset({
     "worker-progress", "real-worker-completion", "shadow-approval-requires-mfa",
     "mfa-shadow-approval", "real-worker-deadline",
     "get-only-deployment-check",
+    "contradiction-after-resolution", "recurrence-after-resolution", "stale-verification-close-denied",
+    "verification-renewal-requires-mfa", "verification-renewal", "recurrence-resolution", "recurrence-closure",
+    "verification-history-export",
 })
 
 
@@ -179,12 +182,17 @@ class PilotJourney:
             await request(client, "POST", f"/api/v1/incidents/{identifier}/update", 403, "resolution-requires-mfa", token=operator, payload=change)
             incident = await request(client, "POST", f"/api/v1/incidents/{identifier}/update", 200, "mfa-source-verified-resolution", token=reviewer, payload=change)
             await request(client, "POST", f"/api/v1/incidents/{identifier}/update", 409, "stale-version-refused", token=reviewer, payload=change)
+            incident, renewed = await self._renew_verification(client, collector, operator, reviewer, incident, event, verification)
             await request(client, "POST", f"/api/v1/incidents/{identifier}/update", 200, "governed-closure", token=reviewer,
                           payload={"expected_version": incident["version"], "status": "closed", "reason": "Closed after reviewing the isolated pilot evidence."})
             archive = await request(client, "GET", f"/api/v1/incidents/{identifier}/export", 200, "evidence-export", token=viewer)
             body = json.loads(archive["content"])
             if hashlib.sha256(archive["content"].encode()).hexdigest() != archive["sha256"] or body["organization_id"] != "acme" or body["incident"]["incident_id"] != identifier:
                 raise PilotCheckError("evidence-export-integrity")
+            exported_ids = {row["event"]["event_id"] for row in body["events"]}
+            if not {verification["event_id"], renewed["event_id"]} <= exported_ids:
+                raise PilotCheckError("verification-history-export")
+            self.checks.append({"check": "verification-history-export", "status": "passed"})
             await self._worker(client, operator, reviewer, foreign)
             observation = await check_deployment(DeploymentOptions(self.api, "acme", "internal", allow_loopback_http=True), token=viewer)
             if not observation.all_checks_passed or observation.method != "GET":
@@ -196,6 +204,42 @@ class PilotJourney:
         return {"format": "art-pilot-acceptance-v1", "status": "passed", "scope": "isolated-compose-production-rehearsal",
                 "customer_production_ready": False, "elapsed_seconds": round(time.monotonic() - started, 2),
                 "checks": self.checks, "qualification": "Fresh fictional data, local test IdP and generated factors; deployment TLS/IdP/customer acceptance remain separate."}
+
+    async def _renew_verification(
+        self, client: httpx.AsyncClient, collector: str, operator: str, reviewer: str,
+        incident: dict[str, Any], original: dict[str, Any], verification: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        identifier = str(UUID(incident["incident_id"]))
+        contradiction = {**original, "event_id": str(uuid4()), "occurred_at": verification["occurred_at"]}
+        async with CollectorClient(self.api, collector) as intake:
+            source = self.work / "contradiction.json"
+            source.write_text(json.dumps({"events": [contradiction]}), encoding="utf-8")
+            prepared = await asyncio.to_thread(prepare_input, source)
+            result = await intake.send_batch(prepared.batches[0])
+            if result.accepted != 1 or result.incidents_created != 1:
+                raise PilotCheckError("contradiction-after-resolution")
+            self.checks.append({"check": "contradiction-after-resolution", "status": "passed"})
+            await self._request(client, "POST", f"/api/v1/incidents/{identifier}/update", 409, "stale-verification-close-denied", token=reviewer,
+                                payload={"expected_version": incident["version"], "status": "closed", "reason": "Closure must refuse the now contradictory verification."})
+            renewed = {**verification, "event_id": str(uuid4()), "occurred_at": (datetime.now(UTC) - timedelta(milliseconds=100)).isoformat()}
+            source = self.work / "renewed-verification.json"
+            source.write_text(json.dumps({"events": [renewed]}), encoding="utf-8")
+            prepared = await asyncio.to_thread(prepare_input, source)
+            await intake.send_batch(prepared.batches[0])
+        change = {"expected_version": incident["version"], "status": "resolved", "reason": "Reviewed fresh source verification after the late contradiction.", "verification_event_id": renewed["event_id"]}
+        await self._request(client, "POST", f"/api/v1/incidents/{identifier}/update", 403, "verification-renewal-requires-mfa", token=operator, payload=change)
+        incident = await self._request(client, "POST", f"/api/v1/incidents/{identifier}/update", 200, "verification-renewal", token=reviewer, payload=change)
+        page = await self._request(client, "GET", "/api/v1/incidents?status=open", 200, "recurrence-after-resolution", token=operator)
+        recurrences = [row for row in page["items"] if row["asset_id"] == original["asset_id"] and row["incident_id"] != identifier]
+        if len(recurrences) != 1:
+            raise PilotCheckError("recurrence-after-resolution")
+        recurring = recurrences[0]
+        recurrence_id = str(UUID(recurring["incident_id"]))
+        recurring = await self._request(client, "POST", f"/api/v1/incidents/{recurrence_id}/update", 200, "recurrence-resolution", token=reviewer,
+            payload={**change, "expected_version": recurring["version"]})
+        await self._request(client, "POST", f"/api/v1/incidents/{recurrence_id}/update", 200, "recurrence-closure", token=reviewer,
+            payload={"expected_version": recurring["version"], "status": "closed", "reason": "Closed the recurring episode after reviewing its later source verification."})
+        return incident, renewed
 
     async def _worker(self, client: httpx.AsyncClient, operator: str, reviewer: str, foreign: str) -> None:
         key = str(uuid4())

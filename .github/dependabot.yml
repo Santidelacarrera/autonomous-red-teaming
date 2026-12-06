@@ -27,6 +27,19 @@ updates:
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
 
+  # The custom Caddy binary has its own locked Go graph, including security pins.
+  - package-ecosystem: gomod
+    directory: "/deploy/console"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    allow:
+      - dependency-type: all
+    groups:
+      go-minor-patch:
+        update-types: ["minor", "patch"]
+    labels: ["dependencies", "container", "security"]
+
   # GitHub Actions (keeps the commit-pinned actions patched)
   - package-ecosystem: github-actions
     directory: "/"

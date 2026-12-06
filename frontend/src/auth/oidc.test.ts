@@ -88,12 +88,13 @@ describe("createBrowserOidcAdapter", () => {
     await expect(createBrowserOidcAdapter(config, vi.fn()).authorizeWithPkce()).rejects.toThrow(/HTTPS/);
   });
 
-  it("exchanges the code, validates the nonce, strips the URL and consumes the stored values", async () => {
-    window.history.replaceState(null, "", "/#/simulations");
+  it.each(["#/simulations", "#/operations/abcdef12-0000-4000-8000-000000000001"])("exchanges a single-use code and restores the protected route %s", async (hash) => {
+    window.history.replaceState(null, "", `/${hash}`);
     const fetchMock = fetchStub();
     vi.stubGlobal("fetch", fetchMock);
-    const { adapter, url, key, entry } = await startAuthorization();
-    expect(entry?.hash).toBe("#/simulations");
+    const { adapter, url, key, entry } = await startAuthorization(hash.startsWith("#/operations/"));
+    expect(entry?.hash).toBe(hash);
+    if (hash.startsWith("#/operations/")) expect(url.searchParams.get("max_age")).toBe("0");
     window.history.replaceState(null, "", `/?code=the-code&state=${url.searchParams.get("state")}&keep=1`);
     fetchMock.mockImplementation((input: RequestInfo | URL) => Promise.resolve(String(input).endsWith("/token")
       ? json({ access_token: "access-1", token_type: "Bearer", id_token: idTokenWith(entry?.nonce ?? "") })
@@ -107,7 +108,7 @@ describe("createBrowserOidcAdapter", () => {
     const form = new URLSearchParams(String(tokenCall?.[1]?.body));
     expect(Object.fromEntries(form)).toMatchObject({ grant_type: "authorization_code", code: "the-code", client_id: "console", redirect_uri: "https://app.example.com/", code_verifier: entry?.verifier });
     expect(window.location.search).toBe("?keep=1");
-    expect(window.location.hash).toBe("#/simulations");
+    expect(window.location.hash).toBe(hash);
     expect(sessionStorage.getItem(key ?? "")).toBeNull();
     expect(localStorage.length).toBe(0);
   });

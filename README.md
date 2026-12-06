@@ -1,6 +1,7 @@
 # Autonomous Red Teaming & Attack Graph Simulator
 
-**Estado integrado (2026-12-04):** [veinte ciclos del MVP](docs/mvp-20-cycle-review.md),
+**Estado integrado (2026-12-05):** [revisión operativa del MVP](docs/mvp-operator-review.md),
+[qué falta para clientes](docs/go-live-checklist.md), [veinte ciclos del MVP](docs/mvp-20-cycle-review.md),
 [matriz de capacidades y brechas](PROJECT_STATUS.md),
 [arquitectura](ARCHITECTURE.md) y [tracker de entrega](IMPLEMENTATION_TRACKER.md).
 La consola incorpora [operaciones de seguridad](docs/detection-and-playbooks.md): observaciones

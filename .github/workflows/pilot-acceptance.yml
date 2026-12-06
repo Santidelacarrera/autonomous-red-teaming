@@ -50,6 +50,8 @@ jobs:
           checks = {row['check'] for row in receipt['checks'] if row['status'] == 'passed'}
           assert {'real-otp-mfa-identity', 'collector-delivery-resume-replay',
                   'mfa-source-verified-resolution', 'evidence-export',
+                  'stale-verification-close-denied', 'verification-renewal',
+                  'verification-history-export', 'recurrence-closure',
                   'real-worker-completed-shadow', 'get-only-deployment-check',
                   'revocation-across-replicas'} <= checks
           PY
