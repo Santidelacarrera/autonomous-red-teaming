@@ -30,6 +30,12 @@ con `--organization` antes de consultar datos privados. Inventario y operaciones
 declarar persistencia durable. Se validan forma y coherencia de los contadores, headers
 de seguridad y `no-store` en respuestas privadas.
 
+Las directivas repetidas de CSP o HSTS se rechazan como `unsafe-headers`, incluso
+si una copia parece restrictiva: el checker no debe aceptar una política ambigua
+que el navegador interpreta de otra manera. Referencias:
+[CSP, análisis de directivas](https://www.w3.org/TR/CSP3/#parse-serialized-policy) y
+[HSTS, requisitos de sintaxis](https://www.rfc-editor.org/rfc/rfc6797#section-6.1).
+
 `--surface edge` exige que `/readiness` permanezca privado (404); `--surface internal`
 comprueba readiness y sus dependencias. Elegir la superficie que corresponda al punto
 de acceso real, sin publicar la ruta interna para superar el checker.

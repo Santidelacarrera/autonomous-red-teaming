@@ -1,10 +1,15 @@
 # Autonomous Red Teaming: estado comprobable
 
-Fecha de corte: **2026-12-05**, America/Santiago. Documento rector de estado; los informes
+Fecha de corte: **2026-12-07**, America/Santiago. Documento rector de estado; los informes
 históricos conservan sus fechas. Arquitectura: [ARCHITECTURE.md](ARCHITECTURE.md).
 Ejecución y aceptación: [IMPLEMENTATION_TRACKER.md](IMPLEMENTATION_TRACKER.md).
 
-Revisión actual: [operación del MVP](docs/mvp-operator-review.md), con cierre revalidado,
+Revisión actual: [continuación del MVP](docs/mvp-followup-2026-12-07.md), con aislamiento
+del contexto de importación y rechazo de políticas de seguridad ambiguas en el checker.
+La PR #66 se fusionó sin CI por autorización expresa; los jobs alojados no llegaron a
+iniciarse por facturación/límite de gasto. Esta entrega no acredita esos ensayos.
+
+La [revisión de operación del MVP](docs/mvp-operator-review.md) incorporó cierre revalidado,
 renovación de evidencia, continuidad del caso al volver de MFA y caducidad local de
 sesión. [Qué falta para clientes](docs/go-live-checklist.md) distingue infraestructura,
 capacidades pendientes y validación comercial; no afirma que todo trabajo de código

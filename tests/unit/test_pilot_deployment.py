@@ -197,6 +197,27 @@ async def test_private_api_responses_require_no_store_and_api_csp(header: str, v
     assert report.checks[1].reason == "unsafe-headers" and report.requests_attempted == 2
 
 
+@pytest.mark.parametrize("header,value,stage", [
+    ("Strict-Transport-Security", "max-age=0; max-age=31536000; includeSubDomains", "health"),
+    ("Strict-Transport-Security", "max-age=31536000; MAX-AGE=0; includeSubDomains", "health"),
+    ("Content-Security-Policy", "default-src *; default-src 'none'; frame-ancestors 'none'", "identity"),
+    ("Content-Security-Policy", "frame-ancestors *; FRAME-ANCESTORS 'none'; default-src 'none'", "identity"),
+])
+async def test_ambiguous_security_directives_cannot_pass_deployment_check(header: str, value: str, stage: str) -> None:
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        overrides = {header: value} if request.url.path == module._PATHS[stage] else {}
+        return httpx.Response(200, headers={**HEADERS, **overrides}, json=payload(request.url.path))
+
+    report = await check_deployment(OPTIONS, token=TOKEN, transport=httpx.MockTransport(handle))
+    assert not report.all_checks_passed
+    failed = next(check for check in report.checks if check.status == "failed")
+    assert (failed.check, failed.reason) == (stage, "unsafe-headers")
+    assert len(requests) == (1 if stage == "health" else 2)
+
+
 @pytest.mark.parametrize("scenario", ["malformed-identity", "development-identity", "memory-inventory", "memory-operations", "capacity", "inconsistent-counts", "missing-readiness-check", "degraded-telemetry"])
 async def test_false_readiness_and_invalid_private_shapes_cannot_pass(scenario: str) -> None:
     def handle(request: httpx.Request) -> httpx.Response:

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SimulationApi } from "../api/simulations";
 import { InventoryImport } from "./InventoryImport";
@@ -78,11 +78,46 @@ describe("Inventory import", () => {
     fireEvent.click(screen.getByRole("button", { name: "Use fictional example" }));
     fireEvent.click(screen.getByRole("button", { name: "Validate and preview" }));
     rerender(<InventoryImport api={second as unknown as SimulationApi} onImported={onImported} />);
-    finish(preview);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Validate and preview" })).toBeEnabled());
+    await act(async () => finish(preview));
+    expect(screen.getByLabelText("Inventory JSON")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Validate and preview" })).toBeDisabled();
     expect(screen.queryByRole("region", { name: "Import preview" })).not.toBeInTheDocument(); expect(onImported).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Use fictional example" }));
     fireEvent.click(screen.getByRole("button", { name: "Validate and preview" }));
     expect(await screen.findByRole("region", { name: "Import preview" })).toBeInTheDocument();
     expect(second.validateInventory).toHaveBeenCalledOnce();
+  });
+
+  it("requires a fresh preview after credentials change instead of importing the previous context", async () => {
+    const first = { validateInventory: vi.fn().mockResolvedValue(preview), importInventory: vi.fn() };
+    const second = { validateInventory: vi.fn().mockResolvedValue(preview), importInventory: vi.fn() };
+    const onImported = vi.fn();
+    const view = render(<InventoryImport api={first as unknown as SimulationApi} onImported={onImported} />);
+    fireEvent.click(screen.getByRole("button", { name: "Use fictional example" }));
+    fireEvent.click(screen.getByRole("button", { name: "Validate and preview" }));
+    await screen.findByRole("region", { name: "Import preview" });
+    view.rerender(<InventoryImport api={second as unknown as SimulationApi} onImported={onImported} />);
+    expect(screen.queryByRole("button", { name: "Confirm inventory import" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Inventory JSON")).toHaveValue("");
+    expect(second.importInventory).not.toHaveBeenCalled();
+    view.rerender(<InventoryImport api={first as unknown as SimulationApi} onImported={onImported} />);
+    expect(screen.queryByRole("region", { name: "Import preview" })).not.toBeInTheDocument();
+  });
+
+  it("does not restore a pending import or its receipt when revisiting a previous credential context", async () => {
+    let finish!: (value: typeof receipt) => void;
+    const first = { validateInventory: vi.fn().mockResolvedValue(preview), importInventory: vi.fn().mockReturnValue(new Promise((resolve) => { finish = resolve; })) };
+    const second = { validateInventory: vi.fn(), importInventory: vi.fn() };
+    const onImported = vi.fn();
+    const view = render(<InventoryImport api={first as unknown as SimulationApi} onImported={onImported} />);
+    fireEvent.click(screen.getByRole("button", { name: "Use fictional example" }));
+    fireEvent.click(screen.getByRole("button", { name: "Validate and preview" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm inventory import" }));
+    view.rerender(<InventoryImport api={second as unknown as SimulationApi} onImported={onImported} />);
+    view.rerender(<InventoryImport api={first as unknown as SimulationApi} onImported={onImported} />);
+    expect(screen.getByRole("button", { name: "Use fictional example" })).toBeEnabled();
+    await act(async () => finish(receipt));
+    expect(screen.queryByText(/Import saved/)).not.toBeInTheDocument();
+    expect(onImported).not.toHaveBeenCalled();
   });
 });

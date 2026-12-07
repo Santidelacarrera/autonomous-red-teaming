@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### MVP import context and deployment checks
+
+- Inventory import clears drafts, previews, receipts and pending state when its API
+  context changes; obsolete responses cannot authorize a subsequent import.
+- The deployment checker rejects duplicate CSP/HSTS directives rather than accepting
+  contradictory policies as safe.
+- Follow-up scope, local checks and the explicitly authorized delivery without hosted
+  CI are recorded in `docs/mvp-followup-2026-12-07.md`.
+
 ### Ten-pass MVP review
 
 - Verification candidates are context-filtered before their limit; incomplete or
