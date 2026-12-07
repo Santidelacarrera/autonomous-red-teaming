@@ -53,3 +53,12 @@ def test_missing_and_oversized_reports_fail_closed(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(module, "MAX_BYTES", 128)
     (tmp_path / "result.sarif").write_bytes(b" " * 129)
     assert module.check_directory(tmp_path).status == "failed"
+
+
+@pytest.mark.parametrize("raw", [
+    '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"CodeQL"}},"results":[{"ruleId":"hidden"}],"results":[]}]}',
+    '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"CodeQL"}},"results":[],"metric":NaN}]}',
+], ids=["duplicate-results-hide-findings", "nonfinite-json"])
+def test_ambiguous_json_cannot_be_reported_as_a_clean_analysis(tmp_path: Path, raw: str) -> None:
+    (tmp_path / "result.sarif").write_text(raw, encoding="utf-8")
+    assert module.check_directory(tmp_path).reason == "missing-or-invalid-report"

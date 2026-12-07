@@ -21,6 +21,7 @@ from art_sim.detection import (
 )
 from art_sim.detection.models import IncidentStatus, IncidentUpdate, SecurityIncident, StoredEvent
 from art_sim.detection.service import DetectionValidationError, IncidentStateError
+from art_sim.detection.store import DetectionStoreError
 from art_sim.domain.models import Asset, AssetType, Criticality, Environment, Vulnerability
 from art_sim.inventory import InMemoryInventoryStore, InventoryBundle
 from art_sim.inventory.models import InventoryFinding
@@ -299,3 +300,34 @@ async def test_legacy_ambiguous_success_is_not_eligible_but_can_be_replaced(lab:
         verification_event_id=replacement.event_id, reason="Replace legacy ambiguity with attributable proof.",
     ), "reviewer")
     assert renewed.verification_event_id == replacement.event_id
+
+
+@pytest.mark.parametrize("noise", ["other-control", "unknown-outcome", "future"])
+async def test_relevant_verification_is_not_buried_by_twenty_ineligible_observations(lab: Lab, noise: str) -> None:
+    case, _ = await resolved(lab, "configuration")
+    proof = verification(lab, "configuration", NEWER)
+    overrides: dict[str, object] = {"control": "transport_security"} if noise == "other-control" else {"outcome": "unknown"} if noise == "unknown-outcome" else {}
+    at = NOW + timedelta(seconds=30) if noise == "future" else NOW - timedelta(seconds=30)
+    distractions = tuple(verification(lab, "configuration", at, **overrides) for _ in range(21))
+    await lab.service.ingest("acme", EventBatch(events=(proof, *distractions)), "collector-a")
+    assert [row.event.event_id for row in await lab.service.verification_candidates("acme", case.incident_id)] == [proof.event_id]
+
+
+@pytest.mark.parametrize("missing", ["detection", "source-event", "collector-binding"])
+async def test_incomplete_verification_context_cannot_authorize_closure(lab: Lab, missing: str) -> None:
+    case, _ = await resolved(lab, "configuration")
+    if missing == "detection":
+        lab.store._detections["acme"].pop(case.detection_ids[0])
+    elif missing == "source-event":
+        lab.store._events["acme"].pop(case.event_ids[0])
+    else:
+        record = lab.store._events["acme"][case.event_ids[0]]
+        lab.store._events["acme"][case.event_ids[0]] = record.model_copy(update={"collector_id": "another-collector"})
+    before = await lab.store.snapshot("acme")
+    with pytest.raises(DetectionStoreError, match="verification context"):
+        await lab.service.update_incident("acme", case.incident_id, IncidentUpdate(
+            expected_version=case.version, status=IncidentStatus.CLOSED, reason="Missing context cannot authorize closure.",
+        ), "reviewer")
+    assert await lab.store.snapshot("acme") == before
+    with pytest.raises(DetectionStoreError, match="verification context"):
+        await lab.service.verification_candidates("acme", case.incident_id)

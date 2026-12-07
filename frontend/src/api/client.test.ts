@@ -44,7 +44,7 @@ describe("ApiClient", () => {
 
   it("maps a response body that fails to parse to a typed API error", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("<html>gateway</html>", { status: 200 })));
-    await expect(new ApiClient("", () => null).request("/api/v1/a")).rejects.toMatchObject({ name: "Error", status: 0, code: "NETWORK_UNAVAILABLE" });
+    await expect(new ApiClient("", () => null).request("/api/v1/a")).rejects.toMatchObject({ name: "Error", status: 200, code: "INVALID_API_RESPONSE" });
   });
 
   it("preserves Headers instances and blocks session credential overrides", async () => {
@@ -78,5 +78,37 @@ describe("ApiClient", () => {
     const request = new ApiClient("", () => null).request("/api/v1/scenarios", { signal: caller.signal });
     caller.abort();
     await expect(request).rejects.toMatchObject({ code: "REQUEST_CANCELLED" });
+  });
+
+  it.each(["/api/v1/../../health", "/api/v1/%2e%2e/identity", "/api/v1/.%2e/admin", "/api/v1/x%2fy", "/api/v1/x%5cy", "/api/v1/x#fragment", "/api/v1/%00", "/api/v1/%invalid"])("rejects ambiguous or normalized path %s before reading credentials", async (path) => {
+    const fetchMock = vi.fn(); const token = vi.fn(() => "private");
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(new ApiClient("", token).request(path)).rejects.toMatchObject({ code: "INVALID_API_PATH" });
+    expect(fetchMock).not.toHaveBeenCalled(); expect(token).not.toHaveBeenCalled();
+  });
+
+  it("allows properly encoded query data without treating it as a route", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}")); vi.stubGlobal("fetch", fetchMock);
+    const path = `/api/v1/inventory/findings?${new URLSearchParams({ query: "../CVE #1 https://example.invalid/a b" })}`;
+    await expect(new ApiClient("", () => "private").request(path)).resolves.toEqual({});
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("expires a 401 session before its error body finishes", async () => {
+    let finish!: (value: unknown) => void;
+    const pending = new Promise<unknown>((resolve) => { finish = resolve; });
+    const expired = vi.fn();
+    const correlated = vi.fn();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 401, headers: new Headers({ "X-Request-ID": "header-id" }), json: () => pending }));
+    const request = new ApiClient("", () => "private", correlated, expired).request("/api/v1/identity");
+    await vi.waitFor(() => expect(expired).toHaveBeenCalledOnce());
+    expect(correlated).toHaveBeenCalledExactlyOnceWith("header-id");
+    finish({ error: { message: "Expired", code: "AUTHENTICATION_REQUIRED" } });
+    await expect(request).rejects.toMatchObject({ status: 401, requestId: "header-id" });
+  });
+
+  it("uses safe fallback strings for structurally invalid error fields", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: {}, message: [], request_id: 3 } }), { status: 503 })));
+    await expect(new ApiClient("", () => null).request("/api/v1/incidents")).rejects.toMatchObject({ status: 503, code: "API_REQUEST_FAILED", message: "The API request could not be completed.", requestId: null });
   });
 });

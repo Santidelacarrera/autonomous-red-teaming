@@ -356,7 +356,9 @@ class DetectionService:
         """At most 20 recent, fully bound verification observations for operator review."""
         snapshot = await self._store.snapshot(organization_id)
         incident = self._incident(snapshot, incident_id)
+        related = self._verification_detections(snapshot, incident)
         after = incident.last_observed_at
+        now = self._now()
         if incident.status is IncidentStatus.RESOLVED:
             previous = next((row for row in snapshot.events if row.event.event_id == incident.verification_event_id), None)
             if previous is None:
@@ -364,8 +366,11 @@ class DetectionService:
             after = max(after, previous.event.occurred_at)
         candidates = sorted((row for row in snapshot.events if
             row.event.category is EventCategory.VERIFICATION
+            and row.event.outcome is EventOutcome.SUCCESS
+            and not (row.event.control is not None and row.event.vulnerability_id is not None)
             and row.event.asset_id == incident.asset_id and row.collector_id == incident.collector_id
-            and row.event.source == incident.source and row.event.occurred_at > after
+            and row.event.source == incident.source and after < row.event.occurred_at <= now
+            and any(_key(item.rule_id, row.event, row.collector_id) == incident.correlation_key for item in related)
         ), key=lambda row: row.event.occurred_at, reverse=True)[:20]
         qualified = []
         for row in candidates:
@@ -445,7 +450,7 @@ class DetectionService:
         if record is None:
             raise IncidentStateError("Resolution requires a stored verification observation")
         event = record.event
-        related = [detection for detection in snapshot.detections if detection.detection_id in incident.detection_ids]
+        related = self._verification_detections(snapshot, incident)
         auth_rule = any(item.rule_id == RULE_IDS[0] for item in related)
         auth_subjects = {
             item.event.subject for item in snapshot.events
@@ -486,6 +491,29 @@ class DetectionService:
             ):
                 raise IncidentStateError("A later contradictory observation requires newer verification evidence")
         return event.event_id
+
+    @staticmethod
+    def _verification_detections(snapshot: DetectionSnapshot, incident: SecurityIncident) -> list[Detection]:
+        """Missing or inconsistent rule context cannot authorize a lifecycle decision."""
+        identifiers = set(incident.detection_ids)
+        related = [row for row in snapshot.detections if row.detection_id in identifiers]
+        events = {row.event.event_id: row for row in snapshot.events}
+        if identifiers != {row.detection_id for row in related} or any(
+            row.rule_id not in _RULE_CATEGORIES or row.asset_id != incident.asset_id
+            or row.source != incident.source or row.collector_id != incident.collector_id
+            or row.correlation_key != incident.correlation_key
+            or not set(row.event_ids) <= set(incident.event_ids)
+            or any(identifier not in events for identifier in row.event_ids)
+            or any(
+                events[identifier].event.asset_id != incident.asset_id
+                or events[identifier].event.source != incident.source
+                or events[identifier].collector_id != incident.collector_id
+                for identifier in row.event_ids if identifier in events
+            )
+            for row in related
+        ):
+            raise DetectionStoreError("Incident verification context is incomplete or inconsistent")
+        return related
 
     async def append_playbook(
         self, organization_id: str, incident_id: UUID, expected_version: int, run: PlaybookRun, actor: str,
