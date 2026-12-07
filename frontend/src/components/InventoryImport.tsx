@@ -21,6 +21,12 @@ const EXAMPLE = {
 };
 
 export function InventoryImport({ api, onImported }: { readonly api: SimulationApi; readonly onImported: () => void }) {
+  const [context, setContext] = useState({ api, generation: 0 });
+  if (context.api !== api) setContext({ api, generation: context.generation + 1 });
+  return <InventoryImportForm key={context.generation} api={api} onImported={onImported} />;
+}
+
+function InventoryImportForm({ api, onImported }: { readonly api: SimulationApi; readonly onImported: () => void }) {
   const [text, setText] = useState("");
   const [preview, setPreview] = useState<InventoryImportPreview | null>(null);
   const [receipt, setReceipt] = useState<InventoryImportReceipt | null>(null);

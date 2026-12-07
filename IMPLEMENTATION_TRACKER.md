@@ -1,5 +1,10 @@
 # Tracker de implementación
 
+Revisión 2026-12-07: [continuación del MVP](docs/mvp-followup-2026-12-07.md).
+La PR #66 se fusionó por autorización expresa sin CI alojado. Esta continuación
+corrige el contexto de importación y las políticas CSP/HSTS ambiguas del checker;
+los resultados locales y la validación alojada pendiente constan en la PR.
+
 Revisión 2026-12-05: [operación del MVP](docs/mvp-operator-review.md). Se corrigen
 contradicciones tardías al cerrar casos, continuidad de sesión/MFA y navegación, y se
 revisa la dependencia Go pendiente. La [checklist vigente](docs/go-live-checklist.md)

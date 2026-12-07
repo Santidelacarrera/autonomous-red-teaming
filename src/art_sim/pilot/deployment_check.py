@@ -192,12 +192,23 @@ def _headers_valid(headers: httpx.Headers, *, private: bool, https: bool) -> boo
         return False
     if private:
         cache = {part.strip().lower() for part in headers.get("Cache-Control", "").split(",")}
-        csp = {" ".join(part.lower().split()) for part in headers.get("Content-Security-Policy", "").split(";")}
+        csp_parts = [" ".join(part.lower().split()) for part in headers.get("Content-Security-Policy", "").split(";") if part.strip()]
+        csp_names = [part.split(" ", 1)[0] for part in csp_parts]
+        if len(csp_names) != len(set(csp_names)):
+            return False
+        csp = set(csp_parts)
         if "no-store" not in cache or not {"default-src 'none'", "frame-ancestors 'none'"} <= csp:
             return False
     if https:
-        directives = {parts[0].strip().lower(): parts[1].strip().strip('"') if len(parts) > 1 else ""
-                      for part in headers.get("Strict-Transport-Security", "").split(";") if (parts := part.split("=", 1))}
+        directives: dict[str, str] = {}
+        for part in headers.get("Strict-Transport-Security", "").split(";"):
+            if not part.strip():
+                continue
+            name, separator, value = part.partition("=")
+            name = name.strip().lower()
+            if name in directives:
+                return False
+            directives[name] = value.strip().strip('"') if separator else ""
         age = directives.get("max-age", "")
         if not age.isascii() or not age.isdecimal() or len(age) > 10 or int(age) < 31_536_000 or "includesubdomains" not in directives:
             return False
