@@ -200,6 +200,8 @@ def _headers_valid(headers: httpx.Headers, *, private: bool, https: bool) -> boo
         if "no-store" not in cache or not {"default-src 'none'", "frame-ancestors 'none'"} <= csp:
             return False
     if https:
+        if len(headers.get_list("Strict-Transport-Security")) != 1:
+            return False
         directives: dict[str, str] = {}
         for part in headers.get("Strict-Transport-Security", "").split(";"):
             if not part.strip():
@@ -208,9 +210,13 @@ def _headers_valid(headers: httpx.Headers, *, private: bool, https: bool) -> boo
             name = name.strip().lower()
             if name in directives:
                 return False
-            directives[name] = value.strip().strip('"') if separator else ""
+            if name == "includesubdomains" and separator:
+                return False
+            directives[name] = value.strip() if separator else ""
         age = directives.get("max-age", "")
-        if not age.isascii() or not age.isdecimal() or len(age) > 10 or int(age) < 31_536_000 or "includesubdomains" not in directives:
+        if re.fullmatch(r'(?:[0-9]{1,10}|"[0-9]{1,10}")', age) is None:
+            return False
+        if int(age.strip('"')) < 31_536_000 or "includesubdomains" not in directives:
             return False
     return True
 

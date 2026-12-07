@@ -1,5 +1,11 @@
 # Tracker de implementación
 
+Segunda revisión 2026-12-07: [diez pasadas adicionales](docs/mvp-review-ten-more-2026-12-07.md).
+Se corrigen cinco áreas con regresiones: exposición, escenarios económicos,
+checkpoint del colector, configuración de planes y sintaxis HSTS. Las otras cinco
+áreas revisadas no produjeron un defecto nuevo reproducible. La PR registra el
+commit y sus comprobaciones; los pendientes de instalación y negocio siguen abiertos.
+
 Revisión 2026-12-07: [continuación del MVP](docs/mvp-followup-2026-12-07.md).
 La PR #66 se fusionó por autorización expresa sin CI alojado. Esta continuación
 corrige el contexto de importación y las políticas CSP/HSTS ambiguas del checker;

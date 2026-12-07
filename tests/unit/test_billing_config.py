@@ -141,3 +141,58 @@ def test_environment_requires_both_files_or_neither(tmp_path: Path, monkeypatch:
     monkeypatch.setenv("ART_BILLING_SUBSCRIPTIONS_PATH", str(_write(tmp_path / "s.json", {"subscriptions": [SUB]})))
     loaded = billing_files_from_environment()
     assert loaded is not None and loaded[0][0].plan_id == "team" and loaded[1][0].organization_id == "acme"
+
+
+@pytest.mark.parametrize("field,value", [("plan_id", 42), ("name", None), ("currency", ["USD"]), ("name", "   ")])
+def test_plan_identity_and_currency_fields_are_not_coerced(tmp_path: Path, field: str, value: object) -> None:
+    with pytest.raises(ConfigurationError):
+        load_plans(_write(tmp_path / "p.json", {"plans": [PLAN | {field: value}]}))
+
+
+@pytest.mark.parametrize("field,value", [("organization_id", 42), ("organization_id", ""), ("plan_id", True), ("period_anchor", 20261101)])
+def test_subscription_identity_fields_are_not_coerced(tmp_path: Path, field: str, value: object) -> None:
+    plans = load_plans(_write(tmp_path / "p.json", {"plans": [PLAN]}))
+    with pytest.raises(ConfigurationError):
+        load_subscriptions(_write(tmp_path / "s.json", {"subscriptions": [SUB | {field: value}]}), plans)
+
+
+@pytest.mark.parametrize("raw", [
+    '{"plans":[{"plan_id":"team","name":"Team","limits":{"simulation_run":1,"simulation_run":null}}]}',
+    '{"plans":[{"plan_id":"team","name":"Team","limits":{},"monthly_price":"199","monthly_price":"0"}]}',
+    '{"plans":[{"plan_id":"team","name":NaN,"limits":{}}]}',
+    '{"plans":[{"plan_id":"team","name":Infinity,"limits":{}}]}',
+    '{"plans":' + '[' * 20000 + '0' + ']' * 20000 + '}',
+], ids=["duplicate-limit", "duplicate-price", "nan", "infinity", "excessive-depth"])
+def test_ambiguous_nonstandard_and_deep_json_fail_with_safe_configuration_error(tmp_path: Path, raw: str) -> None:
+    path = tmp_path / "p.json"
+    path.write_text(raw, encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="not valid JSON"):
+        load_plans(path)
+
+
+def test_subscription_duplicate_identity_cannot_silently_change_tenant(tmp_path: Path) -> None:
+    plans = load_plans(_write(tmp_path / "p.json", {"plans": [PLAN]}))
+    path = tmp_path / "s.json"
+    path.write_text('{"subscriptions":[{"organization_id":"first","organization_id":"second",'
+                    '"plan_id":"team","period_anchor":"2026-11-01T00:00:00+00:00"}]}', encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="not valid JSON"):
+        load_subscriptions(path, plans)
+
+
+@pytest.mark.parametrize("tiers", [[{"up_to": None, "unit_price": "8", "discount": "50"}], {}, ""])
+def test_tier_configuration_has_an_explicit_list_and_exact_fields(tmp_path: Path, tiers: object) -> None:
+    plan = {k: v for k, v in PLAN.items() if k != "monthly_price"} | {"asset_price_tiers": tiers}
+    with pytest.raises(ConfigurationError):
+        load_plans(_write(tmp_path / "p.json", {"plans": [plan]}))
+
+
+def test_invalid_enum_and_unknown_fields_do_not_echo_supplied_configuration_values(tmp_path: Path) -> None:
+    marker = "CONFIDENTIAL-DO-NOT-PRINT"
+    for mutation in ({"limits": {marker: 5}}, {marker: "private-value"}):
+        with pytest.raises(ConfigurationError) as error:
+            load_plans(_write(tmp_path / "p.json", {"plans": [PLAN | mutation]}))
+        assert marker not in str(error.value)
+    plans = load_plans(_write(tmp_path / "p.json", {"plans": [PLAN]}))
+    with pytest.raises(ConfigurationError) as error:
+        load_subscriptions(_write(tmp_path / "s.json", {"subscriptions": [SUB | {"status": marker}]}), plans)
+    assert marker not in str(error.value)

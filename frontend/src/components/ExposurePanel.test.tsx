@@ -1,5 +1,5 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiClientError } from "../api/client";
 import type { SimulationApi } from "../api/simulations";
 import type { ExposureReport } from "../api/types";
@@ -98,5 +98,30 @@ describe("ExposurePanel", () => {
     render(<ExposurePanel api={apiWith(() => Promise.resolve(report))} runId="r1" />);
     expect(await screen.findByText("#3")).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it.each(["run", "api"])("immediately hides the prior report when the %s context changes", async (context) => {
+    const pending = new Promise<ExposureReport>(() => {});
+    const first = apiWith(vi.fn().mockResolvedValueOnce(report).mockReturnValue(pending));
+    const second = apiWith(() => pending);
+    const view = render(<ExposurePanel api={first} runId="r1" />);
+    await screen.findByText("api-gateway", { selector: "strong" });
+    view.rerender(<ExposurePanel api={context === "api" ? second : first} runId={context === "run" ? "r2" : "r1"} />);
+    expect(screen.queryByText("api-gateway", { selector: "strong" })).not.toBeInTheDocument();
+    view.rerender(<ExposurePanel api={first} runId="r1" />);
+    expect(screen.queryByText("api-gateway", { selector: "strong" })).not.toBeInTheDocument();
+  });
+
+  it("ignores the previous run's late report after the current run finishes", async () => {
+    let finish!: (value: ExposureReport) => void;
+    const api = apiWith(vi.fn().mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValue({ ...report, methodology: "Current run methodology" }));
+    const view = render(<ExposurePanel api={api} runId="r1" />);
+    await waitFor(() => expect(api.exposure).toHaveBeenCalledWith("r1"));
+    view.rerender(<ExposurePanel api={api} runId="r2" />);
+    await screen.findByText("Current run methodology");
+    await act(async () => finish(report));
+    expect(screen.getByText("Current run methodology")).toBeInTheDocument();
+    expect(screen.queryByText(report.methodology)).not.toBeInTheDocument();
   });
 });

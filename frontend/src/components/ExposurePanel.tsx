@@ -5,11 +5,18 @@ import { formatCost, formatPercent } from "../utils/exposure";
 import { ErrorState, LoadingState } from "./States";
 
 export function ExposurePanel({ api, runId }: { readonly api: SimulationApi; readonly runId: string }) {
+  const [context, setContext] = useState({ api, runId, generation: 0 });
+  if (context.api !== api || context.runId !== runId) setContext({ api, runId, generation: context.generation + 1 });
+  return <ExposureLoader key={context.generation} api={api} runId={runId} />;
+}
+
+function ExposureLoader({ api, runId }: { readonly api: SimulationApi; readonly runId: string }) {
   const [state, setState] = useState<{ readonly loading: boolean; readonly error: unknown; readonly data: ExposureReport | null }>({ loading: true, error: null, data: null });
   useEffect(() => {
     let active = true;
     void Promise.resolve().then(async () => {
-      if (active) setState({ loading: true, error: null, data: null });
+      if (!active) return;
+      setState({ loading: true, error: null, data: null });
       const data = await api.exposure(runId);
       if (active) setState({ loading: false, error: null, data });
     }).catch((error: unknown) => { if (active) setState({ loading: false, error, data: null }); });

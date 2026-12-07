@@ -25,6 +25,12 @@ const COUNTS = new Set(["runs_per_customer", "paying_customers"]);
 const usd = (value: string | null) => value === null ? "Unknown" : `$${value}`;
 
 export function UnitEconomics({ api }: { readonly api: SimulationApi }) {
+  const [context, setContext] = useState({ api, generation: 0 });
+  if (context.api !== api) setContext({ api, generation: context.generation + 1 });
+  return <UnitEconomicsForm key={context.generation} api={api} />;
+}
+
+function UnitEconomicsForm({ api }: { readonly api: SimulationApi }) {
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(FIELDS.map(([key, , initial]) => [key, initial])));
   const [report, setReport] = useState<UnitEconomicsReport | null>(null);
   const [busy, setBusy] = useState(false);

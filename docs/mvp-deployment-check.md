@@ -35,6 +35,9 @@ si una copia parece restrictiva: el checker no debe aceptar una política ambigu
 que el navegador interpreta de otra manera. Referencias:
 [CSP, análisis de directivas](https://www.w3.org/TR/CSP3/#parse-serialized-policy) y
 [HSTS, requisitos de sintaxis](https://www.rfc-editor.org/rfc/rfc6797#section-6.1).
+HSTS también exige un único campo, `max-age` decimal sin comillas o con un único
+par de comillas, y `includeSubDomains` sin valor. `preload` y las comillas válidas
+siguen admitidos; comillas incompletas o `includeSubDomains=false` se rechazan.
 
 `--surface edge` exige que `/readiness` permanezca privado (404); `--surface internal`
 comprueba readiness y sus dependencias. Elegir la superficie que corresponda al punto

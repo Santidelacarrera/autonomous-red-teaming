@@ -180,12 +180,33 @@ async def test_malformed_or_over_budget_responses_fail_without_contents(body: by
 
 @pytest.mark.parametrize("header,value", [("X-Content-Type-Options", "unsafe"), ("X-Frame-Options", "SAMEORIGIN"),
     ("Referrer-Policy", "unsafe-url"), ("Strict-Transport-Security", "max-age=0"),
-    ("Strict-Transport-Security", "max-age=31536000")])
+    ("Strict-Transport-Security", "max-age=31536000"),
+    ("Strict-Transport-Security", 'max-age=""31536000""; includeSubDomains'),
+    ("Strict-Transport-Security", 'max-age=31536000"; includeSubDomains'),
+    ("Strict-Transport-Security", "max-age=31536000; includeSubDomains=false")])
 async def test_https_security_header_failures_are_explicit(header: str, value: str) -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, headers={**HEADERS, header: value}, json=payload(request.url.path))
     report = await check_deployment(OPTIONS, token=TOKEN, transport=httpx.MockTransport(handle))
     assert report.checks[0].reason == "unsafe-headers"
+
+
+@pytest.mark.parametrize("hsts", ['max-age="31536000"; includeSubDomains', "MAX-AGE=31536000; includeSubDomains; preload"])
+async def test_valid_quoted_or_extended_hsts_remains_accepted(hsts: str) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404 if request.url.path == "/readiness" else 200,
+                              headers={**HEADERS, "Strict-Transport-Security": hsts}, json=payload(request.url.path))
+
+    assert (await check_deployment(OPTIONS, token=TOKEN, transport=httpx.MockTransport(handle))).all_checks_passed
+
+
+async def test_multiple_hsts_fields_are_not_merged_into_an_apparent_safe_policy() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        headers = list(HEADERS.items()) + [("Strict-Transport-Security", "preload")]
+        return httpx.Response(200, headers=headers, json=payload(request.url.path))
+
+    report = await check_deployment(OPTIONS, token=TOKEN, transport=httpx.MockTransport(handle))
+    assert report.checks[0].reason == "unsafe-headers" and report.requests_attempted == 1
 
 
 @pytest.mark.parametrize("header,value", [("Cache-Control", "public, max-age=600"), ("Content-Security-Policy", "default-src *")])

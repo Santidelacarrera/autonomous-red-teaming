@@ -240,6 +240,24 @@ def test_lock_refuses_concurrent_delivery_without_overwriting_state(tmp_path: Pa
     assert not checkpoint.with_name(checkpoint.name + ".lock").exists()
 
 
+@pytest.mark.parametrize("fault", ["cursor", "identity"])
+def test_checkpoint_rejects_ambiguous_json_without_overwriting_confirmed_state(tmp_path: Path, fault: str) -> None:
+    prepared = prepare_input(input_file(tmp_path))
+    checkpoint = tmp_path / "progress.json"
+    identity = CollectorIdentity(**IDENTITY)
+    state = load_checkpoint(checkpoint, prepared, "https://api.example.com", identity)
+    encoded = state.model_dump_json()
+    if fault == "cursor":
+        encoded = encoded.replace('"next_batch":0', '"next_batch":1,"next_batch":0')
+    else:
+        encoded = encoded.replace('"organization_id":"acme"', '"organization_id":"foreign","organization_id":"acme"')
+    checkpoint.write_text(encoded, encoding="utf-8")
+    original = checkpoint.read_bytes()
+    with pytest.raises(CollectorError, match="invalid; it was not overwritten"):
+        load_checkpoint(checkpoint, prepared, "https://api.example.com", identity)
+    assert checkpoint.read_bytes() == original
+
+
 async def test_run_timeout_leaves_confirmed_cursor_and_releases_lock(tmp_path: Path) -> None:
     checkpoint = tmp_path / "progress.json"
 
