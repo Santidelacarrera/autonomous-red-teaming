@@ -77,6 +77,7 @@ services:
       ART_SECRETS_DIR: "/run/secrets"
       ART_RATE_LIMIT_ENDPOINT: "redis://redis:6379/0"
       ART_OTLP_ENDPOINT: "http://otel-collector:4318"
+      ART_OTLP_HEALTH_URL: "http://otel-collector:13133"
       ART_AUDIT_PATH: "/app/var/audit/security.jsonl"
       # Threat-intelligence feeds refreshed by the intel-fetch service (read-only here).
       ART_INTEL_KEV_PATH: "/app/var/intel/kev.json"

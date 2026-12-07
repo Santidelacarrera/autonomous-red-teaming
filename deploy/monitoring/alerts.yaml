@@ -1,0 +1,34 @@
+# Load into the operator's existing Prometheus. Scrape the collector on its private
+# network at otel-collector:8889. These are initial operational alerts, not an SLA.
+groups:
+  - name: art-sim-operations
+    rules:
+      - alert: ArtCollectorScrapeUnavailable
+        expr: up{job="art-sim-collector"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The ART collector cannot be scraped"
+          description: "Check the collector, private networking and telemetry delivery. Do not bypass readiness."
+      - alert: ArtResultPersistenceFailure
+        expr: increase(result_persistence_failures_total[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Simulation results could not be persisted"
+          description: "Preserve messages and evidence; investigate the database and result store before retrying."
+      - alert: ArtBrokerOrDatabaseFailure
+        expr: (increase(broker_failures_total[5m]) > 0) or (increase(database_failures_total[5m]) > 0)
+        labels:
+          severity: critical
+        annotations:
+          summary: "The broker or database reported an operation failure"
+          description: "Follow the broker/database outage runbook and verify recovery before resuming."
+      - alert: ArtPoisonJobDetected
+        expr: increase(poison_jobs_total[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A worker quarantined a job"
+          description: "Inspect safe DLQ metadata and preserve its stable message identity."

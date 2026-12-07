@@ -1,5 +1,12 @@
 # Tracker de implementación
 
+Preparación de cliente 2026-12-07: [entrega y comprobación](docs/customer-readiness-execution-2026-12-07.md).
+Alta offline de archivos, Checkout exclusivamente test/verificación de firma, evaluador
+de aceptación y exportación privada de métricas implementados. La restauración local
+real pasó con esquema 0011, RLS y checksums. La PR registra las suites y el piloto.
+No se declaran habilitados el cobro real, el control plane de identidades, la recepción
+de alertas por el operador ni la aceptación comercial.
+
 Segunda revisión 2026-12-07: [diez pasadas adicionales](docs/mvp-review-ten-more-2026-12-07.md).
 Se corrigen cinco áreas con regresiones: exposición, escenarios económicos,
 checkpoint del colector, configuración de planes y sintaxis HSTS. Las otras cinco
