@@ -26,7 +26,7 @@ export class ApiClient {
   async request<T>(path: string, init: RequestInit = {}, parse: "json" | "blob" = "json", timeoutMs = 10_000): Promise<T> {
     // Only the configured API is a credential destination. A protocol-relative path
     // could otherwise turn an accidentally untrusted identifier into a token leak.
-    if (!path.startsWith("/api/v1/") || path.includes("\\") || /[\r\n]/.test(path)) {
+    if (!isApiPath(path)) {
       throw new ApiClientError("Invalid API path.", 0, "INVALID_API_PATH", null);
     }
     const controller = new AbortController();
@@ -53,14 +53,18 @@ export class ApiClient {
         referrerPolicy: "no-referrer",
       });
       if (!response.ok) {
-        const payload = await response.json().catch(() => null) as ApiEnvelopeError | null;
-        const responseRequestId = response.headers.get("X-Request-ID") ?? payload?.error?.request_id ?? null;
-        this.onRequestId?.(responseRequestId);
+        const headerRequestId = response.headers.get("X-Request-ID");
+        if (headerRequestId !== null) this.onRequestId?.(headerRequestId);
+        // Authentication is decided by the status, even if the body is delayed or malformed.
         if (response.status === 401) this.onAuthenticationFailure?.();
+        const payload = await response.json().catch(() => null) as ApiEnvelopeError | null;
+        const field = (value: unknown): string | null => typeof value === "string" && value.length <= 4096 ? value : null;
+        const responseRequestId = headerRequestId ?? field(payload?.error?.request_id);
+        if (headerRequestId === null) this.onRequestId?.(responseRequestId);
         throw new ApiClientError(
-          payload?.error?.message ?? "The API request could not be completed.",
+          field(payload?.error?.message) ?? "The API request could not be completed.",
           response.status,
-          payload?.error?.code ?? "API_REQUEST_FAILED",
+          field(payload?.error?.code) ?? "API_REQUEST_FAILED",
           responseRequestId,
           parseRetryAfter(response.headers.get("Retry-After")),
         );
@@ -68,7 +72,12 @@ export class ApiClient {
       this.onRequestId?.(response.headers.get("X-Request-ID"));
       if (response.status === 204) return undefined as T;
       // await inside the try so a body-parse failure is mapped below and the timeout covers the body read.
-      return await (parse === "blob" ? response.blob() : response.json()) as T;
+      if (parse === "blob") return await response.blob() as T;
+      try { return await response.json() as T; }
+      catch (error: unknown) {
+        if (controller.signal.aborted) throw error;
+        throw new ApiClientError("The API returned an unreadable response.", response.status, "INVALID_API_RESPONSE", response.headers.get("X-Request-ID"));
+      }
     } catch (error: unknown) {
       if (error instanceof ApiClientError) throw error;
       const code = controller.signal.aborted
@@ -80,6 +89,17 @@ export class ApiClient {
       init.signal?.removeEventListener("abort", abortFromCaller);
     }
   }
+}
+
+function isApiPath(path: string): boolean {
+  const hasControls = (value: string) => Array.from(value).some((character) => character.charCodeAt(0) <= 32 || character.charCodeAt(0) === 127);
+  if (!path.startsWith("/api/v1/") || path.includes("\\") || path.includes("#") || hasControls(path)) return false;
+  try {
+    return path.split("?", 1)[0].split("/").every((segment) => {
+      const decoded = decodeURIComponent(segment);
+      return decoded !== "." && decoded !== ".." && !decoded.includes("\\") && !decoded.includes("/") && !hasControls(decoded);
+    });
+  } catch { return false; }
 }
 
 function parseRetryAfter(value: string | null): number | null {

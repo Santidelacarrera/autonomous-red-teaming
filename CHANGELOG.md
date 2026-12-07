@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Ten-pass MVP review
+
+- Verification candidates are context-filtered before their limit; incomplete or
+  misbound detection evidence cannot authorize incident resolution or closure.
+- API paths reject namespace escapes; 401 clears authentication before reading error
+  bodies, and malformed responses use safe typed errors.
+- Export state follows the active case/session and ignores obsolete downloads.
+- SARIF validation rejects duplicate JSON fields and nonfinite numbers.
+- Ten review passes and remaining deployment/product gaps are recorded in
+  `docs/mvp-ten-pass-review.md`.
+
 ### MVP operator continuity and evidence review
 
 - Incident closure rechecks retained verification under the tenant lock; later or

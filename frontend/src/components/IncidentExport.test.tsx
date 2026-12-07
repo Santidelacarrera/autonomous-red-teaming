@@ -55,4 +55,28 @@ describe("Incident evidence exports", () => {
     await act(async () => { resolve(result); await new Promise<void>((done) => setTimeout(done, 10)); });
     expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
+
+  it("allows a new case export while an old case request remains pending", async () => {
+    let complete!: (value: IncidentArchive) => void;
+    const oldApi = api(vi.fn(() => new Promise<IncidentArchive>((resolve) => { complete = resolve; })));
+    const newId = "00000000-0000-4000-8000-000000000002";
+    const newApi = api(vi.fn().mockResolvedValue(await archive(newId)));
+    const page = render(<IncidentExport api={oldApi} incidentId={id} />);
+    fireEvent.click(screen.getByRole("button", { name: "Export verified evidence" }));
+    page.rerender(<IncidentExport api={newApi} incidentId={newId} />);
+    expect(screen.getByRole("button", { name: "Export verified evidence" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Export verified evidence" }));
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledOnce());
+    await act(async () => { complete(await archive()); await new Promise<void>((resolve) => setTimeout(resolve, 10)); });
+    expect(URL.createObjectURL).toHaveBeenCalledOnce();
+  });
+
+  it("does not restore an abandoned busy state when returning to the original case", () => {
+    const pendingApi = api(vi.fn(() => new Promise<IncidentArchive>(() => undefined)));
+    const page = render(<IncidentExport api={pendingApi} incidentId={id} />);
+    fireEvent.click(screen.getByRole("button", { name: /Export verified evidence/ }));
+    page.rerender(<IncidentExport api={pendingApi} incidentId="00000000-0000-4000-8000-000000000002" />);
+    page.rerender(<IncidentExport api={pendingApi} incidentId={id} />);
+    expect(screen.getByRole("button", { name: "Export verified evidence" })).toBeEnabled();
+  });
 });

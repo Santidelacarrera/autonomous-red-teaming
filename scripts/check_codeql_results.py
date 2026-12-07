@@ -8,9 +8,22 @@ import os
 import stat
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Never
 
 MAX_BYTES = 32 * 1024 * 1024
+
+
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields: dict[str, object] = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("Duplicate SARIF field")
+        fields[key] = value
+    return fields
+
+
+def _invalid_number(value: str) -> Never:
+    raise ValueError("Nonfinite SARIF number")
 
 
 @dataclass(frozen=True)
@@ -39,7 +52,7 @@ def check_directory(directory: Path) -> GateResult:
                 encoded = stream.read(MAX_BYTES + 1)
             if len(encoded) > MAX_BYTES:
                 raise ValueError("Report bytes")
-            report = json.loads(encoded)
+            report = json.loads(encoded, object_pairs_hook=_unique_fields, parse_constant=_invalid_number)
             if not isinstance(report, dict) or report.get("version") != "2.1.0":
                 raise ValueError("SARIF version")
             runs = report.get("runs")
