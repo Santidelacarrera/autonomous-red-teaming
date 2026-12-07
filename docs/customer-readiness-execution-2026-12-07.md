@@ -28,6 +28,15 @@ estos cambios habilita ataques contra activos ni concede permisos por una URL de
 
 ## Comprobación posterior
 
+El escaneo local detectó 27 coincidencias altas corregibles en tres paquetes OpenSSL
+de una capa antigua. Se exige la revisión Debian `3.5.10-1~deb13u1` o posterior,
+se invalida la caché de la etapa runtime en CI y se desactiva la caché de build en
+los recorridos Compose/piloto. Las instrucciones de construcción manual refrescan
+esa etapa. La corrección se contrasta con
+[el tracker Debian](https://security-tracker.debian.org/tracker/CVE-2026-124709);
+los resultados de reconstrucción y reescaneo constan en la PR. No se añadieron
+excepciones a advisories ni se redujo la severidad del gate.
+
 Los resultados locales y sus omisiones, el ensayo de restauración y el piloto se
 registran en la PR de entrega. El evaluador se ejecuta también sin manifiesto:
 debe devolver todas las evidencias como `not_run`, con `production_ready=false`.

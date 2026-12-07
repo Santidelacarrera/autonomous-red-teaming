@@ -21,6 +21,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.console
+      no_cache: true
       args:
         VITE_OIDC_ISSUER: ${VITE_OIDC_ISSUER:?set VITE_OIDC_ISSUER to the OIDC issuer the console signs in against}
         VITE_OIDC_CLIENT_ID: ${VITE_OIDC_CLIENT_ID:?set VITE_OIDC_CLIENT_ID to the console's public OIDC client id}

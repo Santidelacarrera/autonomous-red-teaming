@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format is based on
 
 ### Customer pilot preparation and acceptance
 
+- Runtime image builds refresh distribution patches instead of reusing stale upgrade
+  layers; the API enforces the reviewed OpenSSL 3.5.10 Debian security floor.
+
 - Added private no-overwrite onboarding bundles from validated operator plans, without
   mutating production configuration or inventing prices.
 - Added opt-in Stripe test Checkout, stable idempotency and exact-body webhook signature

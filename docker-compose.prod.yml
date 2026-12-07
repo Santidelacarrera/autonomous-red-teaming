@@ -28,6 +28,7 @@ services:
   api:
     build:
       context: .
+      no_cache: true
     image: art-sim:local
     command: ["python", "-m", "art_sim.api.serve"]
     depends_on:

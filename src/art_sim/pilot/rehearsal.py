@@ -135,7 +135,8 @@ def compose_configuration(root: Path, work: Path, credentials: PilotCredentials,
         services[name]["image"] = image
         services[name]["restart"] = "no"
         services[name].pop("ports", None)
-    services["api"]["build"] = {"context": str(root), "labels": {LABEL: run_id, "com.docker.compose.project": "art-pilot-" + run_id}}
+    services["api"]["build"] = {"context": str(root), "no_cache": True,
+                                "labels": {LABEL: run_id, "com.docker.compose.project": "art-pilot-" + run_id}}
     for name in ("api", "worker"):
         service = services[name]
         service["environment"].update({
