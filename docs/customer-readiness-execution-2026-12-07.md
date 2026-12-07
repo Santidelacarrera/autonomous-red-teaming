@@ -37,6 +37,11 @@ esa etapa. La corrección se contrasta con
 los resultados de reconstrucción y reescaneo constan en la PR. No se añadieron
 excepciones a advisories ni se redujo la severidad del gate.
 
+El reescaneo pasó para API y consola sin altas/críticas corregibles. Permanecen
+nueve coincidencias CPython de otras severidades bajo esa política; su alcance y
+las publicaciones upstream se revisan en [la disposición de seguridad](mvp-security-disposition.md).
+No se declara que estén corregidas ni se usa una prerelease para ocultarlas.
+
 Los resultados locales y sus omisiones, el ensayo de restauración y el piloto se
 registran en la PR de entrega. El evaluador se ejecuta también sin manifiesto:
 debe devolver todas las evidencias como `not_run`, con `production_ready=false`.

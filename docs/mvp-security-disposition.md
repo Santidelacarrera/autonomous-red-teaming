@@ -1,5 +1,44 @@
 # Avisos de dependencias en la revisión del piloto
 
+## Revisión 2026-12-07: imágenes reconstruidas y avisos CPython
+
+Grype `0.119.0`, con base del 7 de diciembre, detectó 27 coincidencias altas
+corregibles de OpenSSL en una capa anterior de la API. La reconstrucción instala
+Debian `3.5.10-1~deb13u1`; el Dockerfile exige esa versión mínima. CI refresca la
+etapa runtime y Compose/piloto no reutilizan las capas de actualización del sistema.
+El [tracker Debian](https://security-tracker.debian.org/tracker/CVE-2026-124709)
+identifica la versión corregida. No se añadieron excepciones a `.grype.yaml`.
+
+El reescaneo bajo la misma política de altas/críticas corregibles pasó para API y
+consola. La consola no reportó coincidencias; la API conserva nueve coincidencias
+CPython: seis medias, dos bajas y una negligible. Esto no es un inventario de todas
+las vulnerabilidades posibles ni una declaración de riesgo cero.
+
+El [índice oficial](https://www.python.org/downloads/source/) sigue ofreciendo
+[3.13.18](https://www.python.org/downloads/release/python-31318/), del 25 de octubre,
+como última publicación estable 3.13 comprobada en esta revisión. No se encontró
+3.13.19 publicada. Un commit de backport no corrige el intérprete ya instalado;
+las referencias del escáner a versiones 3.16/alpha no justifican cambiar producción
+a una prerelease. Se conservan los matches y el seguimiento, sin ignorarlos.
+
+| Aviso | Triaje y pendiente |
+|---|---|
+| [CVE-2026-107784](https://mail.python.org/archives/list/security-announce@python.org/thread/ANUOLPP6MFFJ45RT6XG2BRGZPFHMGDAS/) | PSF describe el comportamiento de rutas de `tarfile` en Windows; el contexto de la imagen Linux difiere. Se documenta la distinción sin borrar el match. |
+| [CVE-2025-15367](https://github.com/python/cpython/pull/143924) | No se declara falso positivo: el backport se retiró por compatibilidad y el código de `poplib` del tag 3.13.18 conserva el comportamiento. |
+| [CVE-2026-124249](https://github.com/python/cpython/pull/161581) | Existe backport 3.13 posterior a la publicación instalada; requiere una release corregida o una revisión separada de un runtime propio. |
+| [CVE-2026-116566](https://mail.python.org/archives/list/security-announce@python.org/thread/HCHE62VYTPYI6WOPJQDWUBR4CINBPSM7/) | Anuncio sobre NUL en `getaddrinfo`, posterior a la release instalada; sigue abierto. |
+| [CVE-2026-115559](https://mail.python.org/archives/list/security-announce@python.org/thread/LVAGFOFG26QVXEM6VXXPRMMOZBHM4CVB/) | PSF identifica 3.14.0 como primera versión afectada y 3.13.13 como no afectada: se registra esa discrepancia de alcance frente al match amplio. |
+| [CVE-2026-115791](https://mail.python.org/archives/list/security-announce@python.org/thread/ZKKA4Q7B35JEHSDIJNZ6TYKRDQJUHDAG/) | Aviso sobre CLI de compresión/archivos; no se afirma una corrección publicada para la rama instalada. |
+| [CVE-2026-16052](https://mail.python.org/archives/list/security-announce@python.org/thread/IZL4QUFV7PKGT2JYSU2DCBMLTWYJDGKZ/) | Aviso de `http.cookies.Morsel`, mantenido en seguimiento. |
+| [CVE-2026-103995](https://github.com/python/cpython/pull/150752) | El backport 3.13 de framing HTTP es posterior a 3.13.18; no se atribuye a la imagen una corrección no instalada. |
+| [CVE-2026-19552](https://mail.python.org/archives/list/security-announce@python.org/thread/SXBD6BGHDBTGM4KSUMQEWYIQ5RO4BQ76/) | Aviso de identidad en `ssl.get_server_certificate`, mantenido en seguimiento. |
+
+Revisar su aplicabilidad en la instalación y actualizar a una publicación estable
+corregida cuando exista, o validar una migración de intérprete por separado. El
+piloto aislado pasa, pero estos avisos y la revisión independiente siguen siendo
+parte de la aceptación de seguridad del cliente. La PR conserva los resultados
+locales; GitHub no inició los jobs alojados por facturación/límite de gasto.
+
 ## Revisión 2026-12-05: migración de JOSE en el grafo de consola
 
 La revisión nueva mantiene Caddy `2.11.9` y sus módulos estándar, y selecciona el
