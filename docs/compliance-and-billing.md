@@ -132,6 +132,11 @@ two JSON files you write from your own commercial records. The Helm chart mounts
 Validation is strict and nothing is coerced: unknown keys, JSON numbers for money (prices are decimal strings),
 negative or boolean limits, unknown metrics, naive timestamps, an anchor day above 28, a subscription that
 names an unknown plan, duplicate ids, or a file over 1 MiB all stop the process at start-up.
+The reader stops at 1 MiB plus one byte. Repeated JSON keys, nonstandard numeric
+constants and excessively nested JSON are rejected. IDs, names, currency and anchor
+dates must be actual nonempty strings; each asset tier must contain exactly
+`up_to` and `unit_price`. Correct the operator files before restarting after an
+upgrade; previously tolerated ambiguous configuration is now refused.
 
 With the files present, usage goes to `PostgresUsageLedger` (migration `0005`, forced row-level security, the store
 narrows its connection to one tenant per statement). Quota enforcement is **atomic across replicas**: the

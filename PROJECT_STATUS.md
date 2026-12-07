@@ -4,7 +4,11 @@ Fecha de corte: **2026-12-07**, America/Santiago. Documento rector de estado; lo
 históricos conservan sus fechas. Arquitectura: [ARCHITECTURE.md](ARCHITECTURE.md).
 Ejecución y aceptación: [IMPLEMENTATION_TRACKER.md](IMPLEMENTATION_TRACKER.md).
 
-Revisión actual: [continuación del MVP](docs/mvp-followup-2026-12-07.md), con aislamiento
+Revisión actual: [diez pasadas adicionales](docs/mvp-review-ten-more-2026-12-07.md),
+con aislamiento de informes de exposición y costes, checkpoints y planes JSON
+estrictos y cabeceras HSTS verificadas sin normalizar valores mal formados.
+
+La [continuación anterior](docs/mvp-followup-2026-12-07.md) añadió aislamiento
 del contexto de importación y rechazo de políticas de seguridad ambiguas en el checker.
 La PR #66 se fusionó sin CI por autorización expresa; los jobs alojados no llegaron a
 iniciarse por facturación/límite de gasto. Esta entrega no acredita esos ensayos.

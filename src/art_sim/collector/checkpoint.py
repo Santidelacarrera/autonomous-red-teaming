@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic
-from typing import Literal
+from typing import Literal, Never
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -87,6 +87,19 @@ def write_checkpoint(path: Path, state: DeliveryCheckpoint) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate checkpoint field")
+        result[key] = value
+    return result
+
+
+def _nonfinite(_: str) -> Never:
+    raise ValueError("Nonfinite checkpoint number")
+
+
 def load_checkpoint(path: Path, prepared: PreparedInput, target: str, identity: CollectorIdentity) -> DeliveryCheckpoint:
     _regular_checkpoint(path)
     if not path.exists():
@@ -97,8 +110,9 @@ def load_checkpoint(path: Path, prepared: PreparedInput, target: str, identity: 
             encoded = stream.read(MAX_CHECKPOINT_BYTES + 1)
         if len(encoded) > MAX_CHECKPOINT_BYTES:
             raise ValueError("Checkpoint byte budget exceeded")
-        state = DeliveryCheckpoint.model_validate_json(encoded)
-    except (OSError, ValueError, ValidationError) as exc:
+        parsed = json.loads(encoded.decode("utf-8"), object_pairs_hook=_unique_object, parse_constant=_nonfinite)
+        state = DeliveryCheckpoint.model_validate(parsed)
+    except (OSError, ValueError, RecursionError, ValidationError) as exc:
         raise CollectorError("Checkpoint is unavailable or invalid; it was not overwritten") from exc
     if (
         state.source_sha256 != prepared.source_sha256 or state.manifest_sha256 != prepared.manifest_sha256

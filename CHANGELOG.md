@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Ten additional MVP review passes
+
+- Exposure reports and private cost scenarios reset when their API context changes;
+  obsolete async responses cannot populate a replacement context.
+- Collector resume state rejects ambiguous JSON without overwriting confirmed cursors.
+- Operator billing files use bounded reads and reject duplicate keys, coerced identity
+  fields and ambiguous tier structures.
+- Deployment HSTS checks reject malformed quoting, valued includeSubDomains and
+  multiple header fields while retaining valid quoted max-age and preload.
+- Scope and remaining gaps are recorded in `docs/mvp-review-ten-more-2026-12-07.md`.
+
 ### MVP import context and deployment checks
 
 - Inventory import clears drafts, previews, receipts and pending state when its API
