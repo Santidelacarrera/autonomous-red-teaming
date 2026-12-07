@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-import time
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import ClassVar
@@ -154,9 +154,13 @@ async def test_in_memory_store_expires_entries_and_stays_bounded(monkeypatch: py
 async def test_exposure_analysis_runs_off_the_event_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     app = await _app(tmp_path, None)
     headers = {"Authorization": "Bearer tok-a"}
+    entered = threading.Event()
+    release = threading.Event()
 
     def slow_analyse(self: ExposureService, scenario_id: str) -> dict[str, object]:
-        time.sleep(0.5)  # a blocking, CPU-like computation
+        entered.set()
+        if not release.wait(timeout=10):
+            raise RuntimeError("The event loop could not release the analysis")
         return {"data_source": "test"}
 
     monkeypatch.setattr(ExposureService, "analyse", slow_analyse)
@@ -164,27 +168,18 @@ async def test_exposure_analysis_runs_off_the_event_loop(tmp_path: Path, monkeyp
         run_id = (
             await client.post("/api/v1/simulations", headers=headers, json={"scenario_id": "shadow-demo"})
         ).json()["run_id"]
-        gaps: list[float] = []
-        stop = asyncio.Event()
-
-        async def heartbeat() -> None:
-            # Ticks every 10 ms while the analysis runs; a blocked event loop shows up as a long gap.
-            last = time.perf_counter()
-            while not stop.is_set():
-                await asyncio.sleep(0.01)
-                now = time.perf_counter()
-                gaps.append(now - last)
-                last = now
-
-        ticker = asyncio.create_task(heartbeat())
-        started = time.perf_counter()
-        response = await client.get(f"/api/v1/simulations/{run_id}/exposure", headers=headers)
-        total = time.perf_counter() - started
-        stop.set()
-        await ticker
+        analysis = asyncio.create_task(client.get(f"/api/v1/simulations/{run_id}/exposure", headers=headers))
+        try:
+            assert await asyncio.wait_for(asyncio.to_thread(entered.wait, 10), timeout=15)
+            assert not analysis.done()
+            # Health must respond while the analysis is still blocked in its worker.
+            health = await asyncio.wait_for(client.get("/health"), timeout=5)
+            assert health.status_code == 200
+            assert not analysis.done()
+        finally:
+            release.set()
+        response = await asyncio.wait_for(analysis, timeout=15)
     assert response.status_code == 200
-    assert total >= 0.5  # the analysis really was slow...
-    assert max(gaps) < 0.25  # ...and the event loop kept running meanwhile (a blocked loop shows a ~0.5 s gap)
 
 
 async def test_analysis_has_its_own_per_user_rate_policy(tmp_path: Path) -> None:
