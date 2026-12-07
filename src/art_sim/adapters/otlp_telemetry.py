@@ -57,9 +57,12 @@ async def _http_probe(url: str) -> None:
     import httpx
 
     try:
-        async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT_SECONDS) as client:
-            response = await client.get(url)
-            response.raise_for_status()
+        async with (
+            httpx.AsyncClient(timeout=_PROBE_TIMEOUT_SECONDS, trust_env=False, follow_redirects=False) as client,
+            client.stream("GET", url) as response,
+        ):
+            if response.status_code != 200:
+                raise DependencyUnavailableError("Telemetry backend is unavailable")
     except httpx.HTTPError as error:
         raise DependencyUnavailableError("Telemetry backend is unavailable") from error
 

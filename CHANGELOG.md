@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Customer pilot preparation and acceptance
+
+- Runtime image builds refresh distribution patches instead of reusing stale upgrade
+  layers; the API enforces the reviewed OpenSSL 3.5.10 Debian security floor.
+
+- Added private no-overwrite onboarding bundles from validated operator plans, without
+  mutating production configuration or inventing prices.
+- Added opt-in Stripe test Checkout, stable idempotency and exact-body webhook signature
+  verification; live keys and entitlement changes remain disabled.
+- Added an offline acceptance evaluator bound to revision, target, freshness and artifact
+  hashes, with strict customer evidence contracts and explicit missing-evidence results.
+- The private OTLP collector now exposes Prometheus metrics and HTTP health; initial
+  operational alert rules are supplied. Health probes avoid proxies, redirects and bodies.
+- All three operator entrypoints ship in the runtime image.
+
 ### Ten additional MVP review passes
 
 - Exposure reports and private cost scenarios reset when their API context changes;

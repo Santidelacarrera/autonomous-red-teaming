@@ -41,9 +41,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # reachable (e.g. an egress-restricted sandbox). Such an image has NOT been patched and must never
 # be released or pushed: CI and release builds always use the default (true).
 ARG OS_UPGRADE=true
+ARG OPENSSL_MIN_VERSION=3.5.10-1~deb13u1
 RUN if [ "$OS_UPGRADE" = "true" ]; then \
         apt-get update \
         && apt-get upgrade -y --no-install-recommends \
+        && for package in libssl3t64 openssl openssl-provider-legacy; do \
+            dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge "$OPENSSL_MIN_VERSION" || exit 1; \
+        done \
         && apt-get clean \
         && rm -rf /var/lib/apt/lists/*; \
     fi
@@ -63,6 +67,7 @@ COPY --from=builder /install /usr/local
 COPY alembic.ini ./alembic.ini
 COPY migrations ./migrations
 COPY scripts/run_migrations.py scripts/run_retention_job.py scripts/verify_audit_log.py scripts/fetch_intel_feeds.py scripts/fetch_attack_catalog.py scripts/check_mvp_readiness.py scripts/check_pilot_deployment.py scripts/ingest_security_events.py scripts/manage_security_retention.py ./scripts/
+COPY scripts/prepare_customer_onboarding.py scripts/manage_test_payments.py scripts/check_customer_acceptance.py ./scripts/
 
 USER appuser
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

@@ -1,6 +1,6 @@
 # Qué falta para empezar con clientes
 
-Revisión: **2026-12-05**, America/Santiago. El alcance actual es un MVP defensivo
+Revisión: **2026-12-07**, America/Santiago. El alcance actual es un MVP defensivo
 para un piloto controlado: inventario importado, observaciones atribuibles, tres
 reglas deterministas, dos playbooks de investigación y simulaciones shadow gobernadas.
 La aceptación de laboratorio está descrita en [el piloto MVP](mvp-pilot-acceptance.md).
@@ -40,14 +40,19 @@ local aislada y tampoco acepta un DSN de una instalación existente.
 | Pendiente | Qué falta comprobar o implementar |
 |---|---|
 | Oferta y precio | Definir alcance, unidad de cobro, soporte y precio con un piloto real. El cálculo de [escenarios económicos](compliance-and-billing.md) no demuestra margen: introducir costes observados de infraestructura, almacenamiento, soporte y adquisición. |
-| Cobros y suscripciones | El producto tiene planes, cuotas, ledger y vistas previas. No hay proveedor de pagos ni cobro real. Elegir proveedor y reglas comerciales; implementar y verificar webhooks autenticados/idempotentes, conciliación y cambios de suscripción antes de anunciar cobro automático. |
-| Incorporación de clientes | La organización procede del IdP; no existe un control plane completo de organizaciones, equipos e invitaciones. Documentar un alta manual operable para el piloto y decidir cuándo automatizarla. |
+| Cobros y suscripciones | Planes, cuotas, ledger y vistas previas, más [Checkout y verificación de firma exclusivamente de prueba](test-payment-integration.md). Faltan cuenta/transacción del operador, endpoint y deduplicación persistente de webhooks, conciliación, derechos de suscripción, devoluciones e impuestos. No hay cobro real habilitado. |
+| Incorporación de clientes | El [preparador de alta](customer-onboarding.md) genera archivos privados y validados con planes del operador. No instala configuración ni provisiona el IdP. Faltan organización/usuarios/equipos/invitaciones como control plane y la aceptación de ese alta en la instalación. |
 | Servicio y capacidad | Medir latencia, consumo, recuperación y concurrencia con la carga esperada del cliente; definir objetivos de servicio, alertas, soporte y responsabilidades a partir de esas mediciones. Una duración del ensayo no es un SLA. |
 | Evidencia organizacional | Formalizar responsabilidades, tratamiento de datos, conservación y compromisos de servicio aplicables. Los reportes del producto no conceden certificaciones ni sustituyen una revisión independiente. |
 
 La cuenta del proveedor, sus secretos, las decisiones comerciales y la aceptación
 del operador no se inventan desde el repositorio. Implementar estos conectores con
 fixtures y contratos locales es posible, pero no acredita su conexión o uso real.
+
+El [evaluador de aceptación](customer-acceptance.md) comprueba evidencia por revisión,
+destino, fecha y hash, y mantiene los renglones ausentes abiertos. La
+[monitorización del piloto](mvp-monitoring.md) incluye exporter privado y reglas
+iniciales; requiere conectar y ensayar la recepción de alertas del operador.
 
 ## Ampliaciones según lo que pida el piloto
 

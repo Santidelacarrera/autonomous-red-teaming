@@ -4,7 +4,12 @@ Fecha de corte: **2026-12-07**, America/Santiago. Documento rector de estado; lo
 históricos conservan sus fechas. Arquitectura: [ARCHITECTURE.md](ARCHITECTURE.md).
 Ejecución y aceptación: [IMPLEMENTATION_TRACKER.md](IMPLEMENTATION_TRACKER.md).
 
-Revisión actual: [diez pasadas adicionales](docs/mvp-review-ten-more-2026-12-07.md),
+Revisión actual: [preparación de cliente y comprobación de entrega](docs/customer-readiness-execution-2026-12-07.md),
+con bundles privados de alta, pagos exclusivamente de prueba, evaluación de evidencias
+por revisión/destino y métricas privadas con reglas iniciales. No equivale a alta del
+IdP, cobro real, aceptación del cliente ni rentabilidad. La PR registra los ensayos.
+
+La [revisión de diez pasadas](docs/mvp-review-ten-more-2026-12-07.md) añadió
 con aislamiento de informes de exposición y costes, checkpoints y planes JSON
 estrictos y cabeceras HSTS verificadas sin normalizar valores mal formados.
 

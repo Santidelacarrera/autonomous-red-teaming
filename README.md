@@ -532,6 +532,12 @@ Adapter implementation is supported by local and integration tests, with dated c
 Production vendor services, deployment-specific recovery/security checks, payment processing and paid-customer
 validation remain necessary. See [commercial readiness](docs/commercial-readiness.md) for acceptance criteria.
 
+Operator tooling now includes [private onboarding bundles](docs/customer-onboarding.md),
+[test-only Checkout/signature verification](docs/test-payment-integration.md),
+[private metrics and initial alert rules](docs/mvp-monitoring.md) and a
+[revision-bound customer evidence checker](docs/customer-acceptance.md).
+These tools do not provision a customer IdP, collect real payments or replace customer acceptance.
+
 **Historical update 2026-11-05 (application adapter coverage).** The database
 now enforces the tenant boundary itself (forced row-level security, migration `0003`; the BAS
 finding `DS-RLS-POSTURE` flips to `blocked`), the runtime image can run its own migrations and
