@@ -1,3 +1,13 @@
+{{- $stripeMode := default "off" .Values.config.ART_STRIPE_MODE -}}
+{{- if not (has $stripeMode (list "off" "test" "live")) -}}
+{{- fail "ART_STRIPE_MODE must be off, test or live" -}}
+{{- end -}}
+{{- if and (ne $stripeMode "off") (not .Values.billing.enabled) -}}
+{{- fail "billing.enabled is required for Stripe reconciliation" -}}
+{{- end -}}
+{{- if and (eq $stripeMode "live") (ne .Values.config.ART_STRIPE_ALLOW_LIVE "true") -}}
+{{- fail "ART_STRIPE_ALLOW_LIVE=true is required for live mode" -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -124,6 +134,10 @@ spec:
               - {key: {{ .Values.secrets.approvalSecretName | quote }}, path: {{ .Values.secrets.approvalSecretName | quote }}}
               - {key: {{ .Values.secrets.databaseDsnSecretName | quote }}, path: {{ .Values.secrets.databaseDsnSecretName | quote }}}
               - {key: {{ .Values.secrets.brokerCredentialSecretName | quote }}, path: {{ .Values.secrets.brokerCredentialSecretName | quote }}}
+              {{- if ne $stripeMode "off" }}
+              - {key: {{ required "Stripe API key secret reference is required" .Values.config.ART_STRIPE_API_KEY_SECRET_NAME | quote }}, path: {{ .Values.config.ART_STRIPE_API_KEY_SECRET_NAME | quote }}}
+              - {key: {{ required "Stripe webhook secret reference is required" .Values.config.ART_STRIPE_WEBHOOK_SECRET_NAME | quote }}, path: {{ .Values.config.ART_STRIPE_WEBHOOK_SECRET_NAME | quote }}}
+              {{- end }}
         {{- end }}
         - name: tmp
           emptyDir:

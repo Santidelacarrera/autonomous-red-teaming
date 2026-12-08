@@ -107,6 +107,10 @@ async def test_upgrade_head_creates_expected_tables(migration_dsn: str) -> None:
         "simulation_results",
         "simulation_reviews",
         "alembic_version",
+        "control_plane_records",
+        "billing_accounts",
+        "billing_event_receipts",
+        "automation_jobs",
     } <= tables
 
 
@@ -168,7 +172,7 @@ async def test_upgrade_is_idempotent_against_an_already_initialized_database(
         version = await conn.fetchval("SELECT version_num FROM alembic_version")
     finally:
         await conn.close()
-    assert version == "0011"
+    assert version == "0014"
 
 
 async def test_upgrade_head_enables_forced_row_level_security_everywhere(
@@ -187,7 +191,8 @@ async def test_upgrade_head_enables_forced_row_level_security_everywhere(
         policies = {r["tablename"] for r in await conn.fetch("SELECT tablename FROM pg_policies")}
     finally:
         await conn.close()
-    assert len(rows) == 18  # 7 operational + 3 inventory + usage + 2 mesh + 3 security + 2 archival
+    assert len(rows) == 22  # 18 existing + administration + 2 billing + automation
+    assert {"control_plane_records", "billing_accounts", "billing_event_receipts", "automation_jobs"} <= {r["relname"] for r in rows}
     assert {"security_events", "security_detections", "security_incidents", "security_replay_tombstones", "security_retention_receipts"} <= {r["relname"] for r in rows}
     assert all(r["relrowsecurity"] and r["relforcerowsecurity"] for r in rows)
     assert policies == {r["relname"] for r in rows}

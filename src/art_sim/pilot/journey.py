@@ -44,14 +44,17 @@ SAFE_FAILURE_CHECKS = frozenset({
     "contradiction-after-resolution", "recurrence-after-resolution", "stale-verification-close-denied",
     "verification-renewal-requires-mfa", "verification-renewal", "recurrence-resolution", "recurrence-closure",
     "verification-history-export",
+    "schedule-viewer-denied", "schedule-mfa-required", "schedule-created", "schedule-peer-persistence",
+    "schedule-foreign-isolation", "schedule-disabled", "schedule-stale-version",
 })
 
 
 class PilotCheckError(Exception):
     """Only a fixed check identifier may reach operator diagnostics."""
 
-    def __init__(self, check: str) -> None:
+    def __init__(self, check: str, *, status_code: int | None = None) -> None:
         self.check_id = check if check in SAFE_FAILURE_CHECKS else "pilot-contract"
+        self.status_code = status_code if type(status_code) is int and 100 <= status_code <= 599 else None
         super().__init__(self.check_id)
 
 
@@ -77,7 +80,7 @@ class PilotJourney:
             headers["Authorization"] = f"Bearer {token}"
         async with client.stream(method, (origin or self.api) + path, json=payload, headers=headers) as response:
             if response.status_code != expected:
-                raise PilotCheckError(check)
+                raise PilotCheckError(check, status_code=response.status_code)
             content = bytearray()
             async for chunk in response.aiter_bytes():
                 content.extend(chunk)
@@ -194,6 +197,7 @@ class PilotJourney:
                 raise PilotCheckError("verification-history-export")
             self.checks.append({"check": "verification-history-export", "status": "passed"})
             await self._worker(client, operator, reviewer, foreign)
+            await self._automation(client, operator, reviewer, viewer, foreign)
             observation = await check_deployment(DeploymentOptions(self.api, "acme", "internal", allow_loopback_http=True), token=viewer)
             if not observation.all_checks_passed or observation.method != "GET":
                 raise PilotCheckError("get-only-deployment-check")
@@ -240,6 +244,23 @@ class PilotJourney:
         await self._request(client, "POST", f"/api/v1/incidents/{recurrence_id}/update", 200, "recurrence-closure", token=reviewer,
             payload={"expected_version": recurring["version"], "status": "closed", "reason": "Closed the recurring episode after reviewing its later source verification."})
         return incident, renewed
+
+    async def _automation(self, client: httpx.AsyncClient, operator: str, reviewer: str, viewer: str, foreign: str) -> None:
+        payload = {"scenario_id": "shadow-demo", "interval_minutes": 60,
+                   "next_due": (datetime.now(UTC) + timedelta(days=1)).isoformat()}
+        await self._request(client, "POST", "/api/v1/automation/schedules", 403, "schedule-viewer-denied", token=viewer, payload=payload)
+        await self._request(client, "POST", "/api/v1/automation/schedules", 403, "schedule-mfa-required", token=operator, payload=payload)
+        created = await self._request(client, "POST", "/api/v1/automation/schedules", 201, "schedule-created", token=reviewer, payload=payload)
+        identifier = str(UUID(created["job_id"]))
+        page = await self._request(client, "GET", "/api/v1/automation/schedules", 200, "schedule-peer-persistence", token=operator, origin=self.peer)
+        if page.get("durable") is not True or not any(row["job_id"] == identifier for row in page["items"]):
+            raise PilotCheckError("schedule-peer-persistence")
+        other = await self._request(client, "GET", "/api/v1/automation/schedules", 200, "schedule-foreign-isolation", token=foreign)
+        if other["items"]:
+            raise PilotCheckError("schedule-foreign-isolation")
+        change = {"expected_version": created["version"], "enabled": False}
+        await self._request(client, "PATCH", f"/api/v1/automation/schedules/{identifier}", 200, "schedule-disabled", token=reviewer, payload=change)
+        await self._request(client, "PATCH", f"/api/v1/automation/schedules/{identifier}", 409, "schedule-stale-version", token=reviewer, payload=change)
 
     async def _worker(self, client: httpx.AsyncClient, operator: str, reviewer: str, foreign: str) -> None:
         key = str(uuid4())

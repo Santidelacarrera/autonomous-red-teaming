@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict
 
+from art_sim.billing.reconciliation import strict_json
 from art_sim.domain.exceptions import ConfigurationError
 from art_sim.platform.config import RuntimeEnvironment, approval_ttl_from_environment
 from art_sim.platform.production_config import ProductionDependencySettings
@@ -97,7 +98,7 @@ def _mounted_files_valid() -> bool:
         base = Path(os.environ["ART_SECRETS_DIR"]).resolve(strict=True)
         if not base.is_dir():
             return False
-        for setting in _SECRET_REFS:
+        for setting in (*_SECRET_REFS, *(_STRIPE_REFS if os.getenv("ART_STRIPE_MODE", "off") != "off" else ())):
             name = os.getenv(setting)
             if not name:
                 continue
@@ -114,6 +115,21 @@ def _mounted_files_valid() -> bool:
                 return False
         return True
     except (KeyError, OSError, RuntimeError, ValueError):
+        return False
+
+
+_STRIPE_REFS = ("ART_STRIPE_API_KEY_SECRET_NAME", "ART_STRIPE_WEBHOOK_SECRET_NAME")
+
+
+def _stripe_configuration_valid() -> bool:
+    try:
+        mapping = strict_json(os.getenv("ART_STRIPE_PRICE_PLAN_MAP", "").encode())
+        return bool(mapping) and len(mapping) <= 1000 and all(
+            re.fullmatch(r"price_[A-Za-z0-9]{1,128}", key) is not None
+            and isinstance(plan, str) and 1 <= len(plan) <= 128 for key, plan in mapping.items()
+        ) and all(bool(os.getenv(name, "").strip()) for name in (*_STRIPE_REFS,
+            "ART_BILLING_PLANS_PATH", "ART_BILLING_SUBSCRIPTIONS_PATH"))
+    except (ValueError, TypeError):
         return False
 
 
@@ -193,6 +209,16 @@ def inspect_mvp_configuration(
             "Optional plans and subscriptions paths must be configured together; their JSON "
             "and customer/price correctness remain startup and operator checks.",
             ("ART_BILLING_PLANS_PATH", "ART_BILLING_SUBSCRIPTIONS_PATH"))
+        stripe_mode = os.getenv("ART_STRIPE_MODE", "off")
+        add("stripe-mode", stripe_mode in {"off", "test", "live"}
+            and (stripe_mode != "live" or os.getenv("ART_STRIPE_ALLOW_LIVE") == "true"),
+            "Provider reconciliation is opt-in; live mode also requires explicit live authorization.",
+            ("ART_STRIPE_MODE", "ART_STRIPE_ALLOW_LIVE"))
+        if stripe_mode != "off":
+            add("stripe-reconciliation-config", _stripe_configuration_valid(),
+                "Configure both billing files, provider secret references and a nonempty price-to-plan map; "
+                "actual provider ownership, payment and webhook delivery remain unverified.",
+                (*_STRIPE_REFS, "ART_STRIPE_PRICE_PLAN_MAP", "ART_BILLING_PLANS_PATH", "ART_BILLING_SUBSCRIPTIONS_PATH"))
         for name, schemes, credentials in (
             ("ART_OIDC_ISSUER", {"https"}, False),
             ("ART_OIDC_JWKS_URL", {"https"}, False),

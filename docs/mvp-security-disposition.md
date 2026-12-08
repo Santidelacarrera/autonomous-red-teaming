@@ -1,5 +1,18 @@
 # Avisos de dependencias en la revisión del piloto
 
+## Evaluación adicional 2026-12-08
+
+Se probó el builder con Python 3.15.2, versión estable publicada según
+[Python.org](https://www.python.org/downloads/release/python-3152/). El lock actual
+no construye directamente en esa imagen: `zstandard==0.25.0` cae a distribución
+fuente y falla por ausencia de `gcc`; también hay dependencias que necesitan
+preparar metadatos de compilación. No se cambió el runtime productivo ni se atribuyen
+correcciones de los avisos CPython a este experimento. La imagen de producción
+exige ahora wheels con `--only-binary=:all:` para sus dependencias de runtime:
+una rueda ausente detiene la construcción en vez de descargar herramientas de
+build implícitas. Para actualizar Python falta resolver wheels/build reproducible,
+regenerar locks donde corresponda y ejecutar regresiones y escaneo del nuevo runtime.
+
 ## Revisión 2026-12-07: imágenes reconstruidas y avisos CPython
 
 Grype `0.119.0`, con base del 7 de diciembre, detectó 27 coincidencias altas

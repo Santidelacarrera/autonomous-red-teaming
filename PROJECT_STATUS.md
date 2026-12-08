@@ -103,7 +103,7 @@ ignorados por Git y no equivalen a attestations de CI alojado.
 | Validación BAS/autorización | IMPLEMENTED en laboratorio sintético | VERIFIED local previo | No es pentesting de producción; `bas/authorization.py`, `bas/runner.py`, `tests/security/` |
 | Evaluación autónoma ofensiva sobre activos reales | NOT STARTED | BLOCKED: faltan conectores, alcance y validación | No habilitar exploración o explotación genérica por esta solicitud |
 | Lifecycle de simulación, aprobación y recuperación | IMPLEMENTED | VERIFIED local previo | Contratos y workers durables, leases/fencing y checkpoints; `platform/`, `worker/` |
-| Programación periódica de evaluaciones | NOT STARTED como scheduler de producto | Sin evidencia | Hay reconciliación de workers y tareas operativas, no calendario de assessments por tenant |
+| Programación periódica de evaluaciones | IMPLEMENTED para escenarios shadow por tenant | TESTED local | PostgreSQL, leases/fencing y claves por ocurrencia; requiere procesador OIDC activo; `automation/`, migración `0014` |
 | Observabilidad de la plataforma | IMPLEMENTED | VERIFIED local previo | OTLP exporta métricas/trazas del producto; no ingiere telemetría de seguridad de clientes; `adapters/otlp_telemetry.py` |
 | Ingesta de eventos de seguridad | IMPLEMENTED para observaciones estructuradas | TESTED API y PostgreSQL local | `detection/`, `api/operations.py`, migración 0010; identidad de colector autenticada, replay atómico, límites explícitos; sin conectores EDR activos |
 | Detección y correlación | IMPLEMENTED para tres reglas versionadas | TESTED ventanas, replays, concurrencia y aislamiento | Autenticación, configuración y hallazgos críticos; no es un SIEM/EDR general ni confirma compromiso |
@@ -119,9 +119,11 @@ ignorados por Git y no equivalen a attestations de CI alojado.
 | Reporting y compliance evidence | IMPLEMENTED JSON/Markdown/PDF según módulo | TESTED | No certifica SOC 2/ISO; reporte de plataforma restringido; `compliance/`, `mesh/report.py` |
 | Retención, backups y recuperación | IMPLEMENTED tooling | VERIFIED en ensayos históricos | RPO/RTO y restauración del despliegue final siguen pendientes; `retention/`, `scripts/backup_restore_drill.sh` |
 | SaaS/self-hosted y despliegue | IMPLEMENTED artefactos Compose/Helm | TESTED/VERIFIED local previo | No hay servicio público de producción aprobado; `deploy/`, `Dockerfile*` |
-| Planes, cuotas y metering | IMPLEMENTED | VERIFIED ledger PostgreSQL local | Configuración por ficheros, no portal contractual completo; `billing/`, migración `0005` |
-| Rentabilidad y cobros | IMPLEMENTED cálculo de escenarios; cobro NOT STARTED | TESTED aritmética | Sin clientes, pagos, churn o soporte medidos; `billing/economics.py`; no cobrar sin configuración autorizada |
-| Integraciones GitHub/SIEM/secret managers | IMPLEMENTED contratos y adapters acotados | TESTED; algunos servicios reales/emulados locales | GitHub produce propuestas; SIEM forward no es detección entrante; secrets AWS no es descubrimiento AWS |
+| Planes, cuotas y metering | IMPLEMENTED | VERIFIED ledger PostgreSQL local | Derechos consultados en estado compartido, conciliación con caducidad y mapa de precios del operador; no portal contractual/fiscal completo |
+| Rentabilidad y cobros | IMPLEMENTED escenarios y verificación Stripe opt-in | TESTED con proveedor simulado y PostgreSQL | Checkout sigue test-only; integración live no validada con cuenta real; sin clientes, pagos, churn o soporte medidos |
+| Organizaciones, equipos e invitaciones | IMPLEMENTED | TESTED local | Membresía atenúa permisos OIDC, tokens de invitación hasheados, MFA y control de versiones; no provisiona cuentas IdP |
+| Notificaciones | IMPLEMENTED bandeja durable y entrega firmada | TESTED local | Destinos del operador, deduplicación y reintentos acotados; cola explícita, falta validar receptor real |
+| Integraciones GitHub/SIEM/secret managers | IMPLEMENTED contratos y adapters acotados | TESTED; algunos servicios reales/emulados locales | GitHub produce propuestas; forward de auditoría e importador ECS offline de autenticación; secrets AWS no es descubrimiento AWS |
 | Jira, ServiceNow, Slack, Teams, GitLab, EDR | NOT STARTED como conectores del producto | BLOCKED: sin integración ni credenciales | No anunciar conectividad; el ciclo no autoriza enviar mensajes a terceros |
 | SARIF, STIX/TAXII, OCSF, syslog | NOT STARTED como ingesta/intercambio general | Sin evidencia | Incorporar formatos por casos reales; no declarar compatibilidad por aceptar JSON |
 | Seguridad del producto y supply chain | IMPLEMENTED múltiples controles | TESTED; escaneos locales previos | Revisión independiente, CI hospedado y posture del deployment pendientes; `SECURITY.md`, `.github/workflows/` |
@@ -164,7 +166,9 @@ El flujo integrado tiene pruebas propias y de regresión con alcance registrado 
 El lifecycle conservador de retención/archivo por tenant está implementado desde la PR #56.
 Antes de una ingesta sostenida faltan benchmarks representativos del despliegue y su operación.
 La exportación completa de un caso y los listados/contadores SQL ya están implementados;
-correlación y revisión de candidatos aún usan snapshots acotadas. También quedan controles
-de administración de organizaciones/proyectos y credenciales restringidas, conectores reales,
-un scheduler y validación del despliegue final. La rentabilidad exige pilotos y costes medidos.
+correlación y revisión de candidatos aún usan snapshots acotadas. La administración de
+organizaciones y el scheduler shadow están implementados; quedan proyectos separados,
+credenciales de automatización restringidas con renovación, conectores productivos y
+validación del despliegue final. El importador ECS es offline y acotado a autenticación.
+La rentabilidad exige pilotos y costes medidos. Véase [operación SaaS](docs/saas-operations.md).
 Las fases completas conservan sus brechas en [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md).

@@ -64,6 +64,28 @@ describe("App routing and access control", () => {
     expect(screen.queryByText("Security posture")).not.toBeInTheDocument();
   });
 
+  it("hides administration and rejects its direct route without organization:manage", async () => {
+    const identity = makeIdentity("viewer", ["simulation:read"]);
+    await signIn(identity, "/administration");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/do not have permission/);
+    expect(screen.queryByRole("button", { name: /Administration$/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Organization administration")).not.toBeInTheDocument();
+  });
+
+  it("offers administration only to its explicit permission and keeps invitation acceptance available", async () => {
+    await signIn(makeIdentity("admin", ["simulation:read", "organization:manage"]));
+    expect(screen.getByRole("button", { name: /Administration$/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Accept invitation$/ }));
+    expect(await screen.findByLabelText("Invitation token")).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/join");
+  });
+
+  it("lets an authenticated viewer open token acceptance without administrative reads", async () => {
+    await signIn(makeIdentity("viewer", []), "/join");
+    expect(await screen.findByLabelText("Invitation token")).toBeInTheDocument();
+    expect(screen.queryByText("Organization administration")).not.toBeInTheDocument();
+  });
+
   it("denies the new-simulation form without simulation:create", async () => {
     await signIn(makeIdentity("viewer", ["simulation:read"]), "/new-simulation");
     expect(await screen.findByRole("alert")).toHaveTextContent(/do not have permission/);

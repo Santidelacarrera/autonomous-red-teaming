@@ -21,6 +21,9 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.cors import CORSMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from art_sim.api.automation import install_automation_routes
+from art_sim.api.billing_live import install_billing_routes
+from art_sim.api.control_plane import install_control_plane_routes
 from art_sim.api.operations import install_operations_routes
 from art_sim.api.security import Authenticator, Principal
 from art_sim.api.services import (
@@ -33,8 +36,11 @@ from art_sim.api.services import (
     SimulationReviewService,
     SimulationService,
 )
+from art_sim.automation.service import AutomationService
 from art_sim.billing import EntitlementService, FeatureNotInPlanError, Metric, QuotaExceededError
 from art_sim.billing.economics import UnitEconomicsScenario, unit_economics
+from art_sim.billing.reconciliation import BillingService
+from art_sim.control_plane import ControlPlaneService
 from art_sim.detection import DetectionService
 from art_sim.domain.exceptions import (
     ApprovalExpiredError,
@@ -229,12 +235,21 @@ def create_app(
     attack_source: FileAttackSource | None = None,
     max_request_bytes: int = MAX_REQUEST_BODY_BYTES,
     detection_service: DetectionService | None = None,
+    control_plane: ControlPlaneService | None = None,
+    billing_service: BillingService | None = None,
+    automation_service: AutomationService | None = None,
 ) -> FastAPI:
     """Compose the HTTP layer entirely from injected application services."""
     security = security_settings or SecuritySettings()
     if getattr(authenticator, "provider_kind", None) != security.authentication_provider.value:
         raise ConfigurationError("Configured authentication provider does not match its adapter")
     if security.environment is RuntimeEnvironment.PRODUCTION:
+        if control_plane is not None and not control_plane.durable:
+            raise ConfigurationError("Production requires durable administration storage")
+        if billing_service is not None and not billing_service.durable:
+            raise ConfigurationError("Production requires durable billing reconciliation")
+        if automation_service is not None and not automation_service.durable:
+            raise ConfigurationError("Production requires durable automation storage")
         if detection_service is not None and not detection_service.durable:
             raise ConfigurationError("Production requires durable security evidence storage")
         if (
@@ -262,7 +277,7 @@ def create_app(
             CORSMiddleware,
             allow_origins=list(security.cors_allowed_origins),
             allow_credentials=False,
-            allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID"],
             expose_headers=["X-Request-ID", "X-Response-Time-Ms", "Retry-After"],
             max_age=600,
@@ -591,6 +606,8 @@ def create_app(
     def require(permission: Permission) -> Callable[..., Awaitable[Principal]]:
         async def dependency(request: Request, identity: Principal = Depends(principal)) -> Principal:  # noqa: B008
             try:
+                if control_plane is not None and permission not in {Permission.ORGANIZATION_MANAGE, Permission.COMPLIANCE_READ}:
+                    identity = await control_plane.attenuate(identity)
                 authorize(identity, permission)
             except AuthorizationError:
                 metrics.increment("authorization_denied_total")
@@ -599,6 +616,26 @@ def create_app(
             return identity
         return dependency
 
+    install_control_plane_routes(
+        app, control_plane, require=require, principal=principal, throttle=limit,
+        record=emit, error=error, audit_ready=audit_ready, committed=emit_committed,
+        mfa_required=security.mfa_required_for_sensitive_actions,
+    )
+    async def provider_committed(request: Request, org: str, result: str) -> None:
+        try:
+            await audit.append(SecurityAuditEvent(event_type=SecurityEventType.BILLING_CHANGED,
+                organization_id=org, subject="stripe-webhook", issuer="https://api.stripe.com",
+                request_id=request.state.request_id, source="api", result="succeeded" if result == "succeeded" else "failed"))
+        except Exception:  # noqa: BLE001 - state already committed; the provider must not be told it was rolled back
+            metrics.increment("audit_append_failed_total")
+            _LOGGER.error("Committed billing update audit append failed")
+
+    install_billing_routes(app, billing_service, require=require, throttle=limit, record=emit,
+        error=error, audit_ready=audit_ready, committed=emit_committed,
+        mfa_required=security.mfa_required_for_sensitive_actions, provider_committed=provider_committed)
+    install_automation_routes(app, automation_service, require=require, throttle=limit, record=emit,
+        error=error, audit_ready=audit_ready, committed=emit_committed,
+        mfa_required=security.mfa_required_for_sensitive_actions)
     install_operations_routes(
         app, detection_service, inventory_service,
         require=require, throttle=limit, record=emit, error=error,
@@ -637,14 +674,22 @@ def create_app(
 
     @app.get("/api/v1/identity", tags=["identity"])
     async def current_identity(
-        identity: Principal = Depends(require(Permission.SIMULATION_READ)),  # noqa: B008
+        identity: Principal = Depends(principal),  # noqa: B008
     ) -> dict[str, object]:
+        if control_plane is not None:
+            original = identity.permissions
+            try:
+                identity = await control_plane.attenuate(identity)
+            except AuthorizationError:
+                identity = identity.model_copy(update={"permissions": frozenset()})
+            if Permission.ORGANIZATION_MANAGE.value in original:
+                identity = identity.model_copy(update={"permissions": identity.permissions | {Permission.ORGANIZATION_MANAGE.value}})
         return identity.model_dump(mode="json")
 
     @app.post("/api/v1/logout", status_code=204, tags=["identity"])
     async def logout(
         request: Request,
-        identity: Principal = Depends(require(Permission.SIMULATION_READ)),  # noqa: B008
+        identity: Principal = Depends(principal),  # noqa: B008
     ) -> Response:
         await sessions.logout(identity)
         await emit_committed(request, SecurityEventType.LOGOUT, "succeeded", identity)
@@ -893,7 +938,7 @@ def create_app(
             RateLimitPolicy("analysis", security.analysis_requests_per_minute),
         )
         if entitlements is not None:
-            entitlements.require_feature(identity.organization_id, "choke_points")
+            await entitlements.require_feature_current(identity.organization_id, "choke_points")
             # Counted once per run: re-opening the tab replays the same event and is not charged.
             await entitlements.consume(identity.organization_id, Metric.EXPOSURE_ANALYSIS, f"exposure:{run.run_id}")
         # CPU-bound graph analysis: run it off the event loop so health checks and every other

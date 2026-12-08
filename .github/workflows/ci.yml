@@ -286,7 +286,7 @@ jobs:
         run: docker run --rm art-sim:${{ github.sha }} python -c "import art_sim.api.serve, art_sim.worker.serve, alembic"
       - name: Operator tools are present in the scanned image
         run: |
-          for tool in check_mvp_readiness.py check_pilot_deployment.py ingest_security_events.py manage_security_retention.py prepare_customer_onboarding.py manage_test_payments.py check_customer_acceptance.py; do
+          for tool in check_mvp_readiness.py check_pilot_deployment.py ingest_security_events.py manage_security_retention.py prepare_customer_onboarding.py manage_test_payments.py check_customer_acceptance.py run_automation.py import_ecs_events.py; do
             docker run --rm --network none --entrypoint python art-sim:${{ github.sha }} "scripts/$tool" --help >/dev/null
           done
       - name: Build the console image (smoke; deployments build it with real VITE_OIDC_* values)
@@ -301,7 +301,7 @@ jobs:
             --security-opt no-new-privileges --read-only --tmpfs /config --tmpfs /data \
             art-sim-console:${{ github.sha }} caddy run --config /etc/caddy/Caddyfile.static --adapter caddyfile
           code=000
-          for i in $(seq 1 20); do
+          for _ in $(seq 1 20); do
             code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/ || true)"
             [ "$code" = "200" ] && break
             sleep 1

@@ -369,6 +369,8 @@ class PilotRehearsal:
             report["checks"] = [{"check": "runtime-preflight", "status": "passed"}, *journey.checks]
         except PilotCheckError as error:
             report.update({"failure_stage": "journey", "failed_check": error.check_id})
+            if error.status_code is not None:
+                report["response_status"] = error.status_code
             if journey is not None:
                 report["checks"] = journey.checks
         except (Exception, KeyboardInterrupt) as error:  # noqa: BLE001
