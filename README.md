@@ -5,6 +5,8 @@
 [qué falta para clientes](docs/go-live-checklist.md), [veinte ciclos del MVP](docs/mvp-20-cycle-review.md),
 [matriz de capacidades y brechas](PROJECT_STATUS.md),
 [arquitectura](ARCHITECTURE.md) y [tracker de entrega](IMPLEMENTATION_TRACKER.md).
+La [validación local de operaciones SaaS](docs/saas-validation-2026-12-08.md) registra
+los resultados y las limitaciones de esta entrega.
 La consola incorpora [operaciones de seguridad](docs/detection-and-playbooks.md): observaciones
 autenticadas, tres reglas explicables, incidentes, playbooks sobre el inventario compartido
 y resolución con evidencia posterior. Producción usa PostgreSQL y la migración 0014;
