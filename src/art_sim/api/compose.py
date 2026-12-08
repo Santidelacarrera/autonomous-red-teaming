@@ -19,6 +19,9 @@ from fastapi import FastAPI
 
 from art_sim.adapters.jsonl_audit_sink import JsonlDurableSecurityAuditSink
 from art_sim.adapters.otlp_telemetry import OtlpTelemetrySink
+from art_sim.adapters.postgres_automation import PostgresAutomationStore
+from art_sim.adapters.postgres_billing import PostgresBillingStore
+from art_sim.adapters.postgres_control_plane import PostgresControlPlaneStore
 from art_sim.adapters.postgres_detection import PostgresDetectionStore
 from art_sim.adapters.postgres_inventory import PostgresInventoryStore
 from art_sim.adapters.postgres_mesh import PostgresMeshStore
@@ -29,8 +32,16 @@ from art_sim.adapters.redis_streams_broker import RedisStreamsBrokerTransport, R
 from art_sim.adapters.redis_token_revocation import RedisTokenRevocationStore
 from art_sim.adapters.secret_provider_factory import secret_provider_from_environment
 from art_sim.api.production import create_production_app
-from art_sim.api.services import compliance_service_from_environment
+from art_sim.api.saas_composition import build_automation, stripe_mode
+from art_sim.api.services import (
+    ScenarioCatalog,
+    SimulationService,
+    compliance_service_from_environment,
+)
 from art_sim.billing import EntitlementService, SubscriptionRegistry, billing_files_from_environment
+from art_sim.billing.reconciliation import BillingService, strict_json
+from art_sim.billing.stripe_provider import StripeBillingProvider
+from art_sim.control_plane import ControlPlaneService
 from art_sim.detection import DetectionService
 from art_sim.domain.exceptions import ConfigurationError
 from art_sim.intel.attack_catalog import attack_source_from_environment
@@ -127,12 +138,32 @@ async def build_production_app() -> FastAPI:
     # Metering is optional: both billing files or neither. With them, usage is recorded in the durable,
     # cap-safe PostgreSQL ledger (a process-local ledger would let every replica overshoot a quota).
     billing = billing_files_from_environment()
+    billing_service = None
+    mode = stripe_mode()
+    if mode != "off":
+        if billing is None:
+            raise ConfigurationError("Stripe reconciliation requires operator billing plans")
+        key = (await secret_provider.get_secret(_required_env("ART_STRIPE_API_KEY_SECRET_NAME"))).get_secret_value()
+        webhook = (await secret_provider.get_secret(_required_env("ART_STRIPE_WEBHOOK_SECRET_NAME"))).get_secret_value()
+        configured_prices = strict_json(_required_env("ART_STRIPE_PRICE_PLAN_MAP").encode())
+        if not all(isinstance(value, str) for value in configured_prices.values()):
+            raise ConfigurationError("Stripe price mapping must contain plan identifiers")
+        price_plans = {key: str(value) for key, value in configured_prices.items()}
+        billing_service = BillingService(PostgresBillingStore(pool), StripeBillingProvider(key, livemode=mode == "live"),
+            billing[0], webhook, price_plans=price_plans, livemode=mode == "live")
     usage_ledger = PostgresUsageLedger(pool) if billing is not None else None
     entitlements = (
-        EntitlementService(billing[0], SubscriptionRegistry(billing[1]), usage_ledger)
+        EntitlementService(billing[0], SubscriptionRegistry(billing[1]), usage_ledger,
+            subscription_loader=billing_service.subscription_loader if billing_service is not None else None)
         if billing is not None and usage_ledger is not None
         else None
     )
+    control_store = PostgresControlPlaneStore(pool)
+    control_plane = ControlPlaneService(control_store)
+    detection = DetectionService(detection_store, inventory_store)
+    automation = build_automation(PostgresAutomationStore(pool),
+        SimulationService(store, ScenarioCatalog(scenario_ids), dispatcher=dispatcher), scenario_ids,
+        entitlements, detection, control_plane)
     return create_production_app(
         authenticator=authenticator,
         rate_limiter=rate_limiter,
@@ -148,12 +179,16 @@ async def build_production_app() -> FastAPI:
         scenario_ids=scenario_ids,
         inventory_service=InventoryService(inventory_store, intel_source_from_environment(), entitlements),
         inventory_health=inventory_store.health_check,
-        detection_service=DetectionService(detection_store, inventory_store),
+        detection_service=detection,
         detection_health=detection_store.health_check,
         attack_source=attack_source,
         mesh_service=MeshService(mesh_store, lambda _org: None, "none (no connector configured)", attack_source),
         mesh_health=mesh_store.health_check,
         entitlements=entitlements,
+        control_plane=control_plane,
+        control_plane_health=control_store.health_check,
+        billing_service=billing_service,
+        automation_service=automation,
         entitlements_health=usage_ledger.health_check if usage_ledger is not None else None,
         # No checkout fallback in production: the image ships no docs/tests to inspect.
         compliance_service=compliance_service_from_environment(),

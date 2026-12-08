@@ -47,6 +47,22 @@ def test_valid_configuration_is_never_reported_as_live_readiness(production: Non
     }
 
 
+def test_stripe_is_opt_in_and_live_requires_additional_authorization(production: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ART_STRIPE_MODE", "live")
+    assert {"stripe-mode", "stripe-reconciliation-config"} <= _failed_codes()
+    monkeypatch.setenv("ART_STRIPE_ALLOW_LIVE", "true")
+    monkeypatch.setenv("ART_STRIPE_API_KEY_SECRET_NAME", "private-key-reference")
+    monkeypatch.setenv("ART_STRIPE_WEBHOOK_SECRET_NAME", "private-hook-reference")
+    monkeypatch.setenv("ART_BILLING_PLANS_PATH", "/private/plans.json")
+    monkeypatch.setenv("ART_BILLING_SUBSCRIPTIONS_PATH", "/private/subscriptions.json")
+    monkeypatch.setenv("ART_STRIPE_PRICE_PLAN_MAP", '{"price_fixture":"paid"}')
+    report = inspect_mvp_configuration()
+    assert report.configuration_valid and not report.network_checked
+    assert "private-key-reference" not in report.model_dump_json()
+    monkeypatch.setenv("ART_STRIPE_PRICE_PLAN_MAP", '{"price_fixture":"paid","price_fixture":"enterprise"}')
+    assert "stripe-reconciliation-config" in _failed_codes()
+
+
 def test_default_has_no_file_reads_or_network(
     production: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

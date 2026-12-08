@@ -20,7 +20,10 @@ from art_sim.api.services import (
     SimulationReviewService,
     SimulationService,
 )
+from art_sim.automation.service import AutomationService
 from art_sim.billing import EntitlementService
+from art_sim.billing.reconciliation import BillingService
+from art_sim.control_plane import ControlPlaneService
 from art_sim.detection import DetectionService
 from art_sim.domain.exceptions import ConfigurationError
 from art_sim.intel.attack_catalog import FileAttackSource
@@ -84,6 +87,10 @@ def create_production_app(
     compliance_service: ComplianceService | None = None,
     detection_service: DetectionService | None = None,
     detection_health: Callable[[], Awaitable[None]] | None = None,
+    control_plane: ControlPlaneService | None = None,
+    control_plane_health: Callable[[], Awaitable[None]] | None = None,
+    billing_service: BillingService | None = None,
+    automation_service: AutomationService | None = None,
 ) -> FastAPI:
     """Compose production from explicit real adapters and validate them before serving.
 
@@ -184,6 +191,9 @@ def create_production_app(
             **({"mesh": mesh_health} if mesh_health is not None else {}),
             **({"detection": detection_health} if detection_health is not None else {}),
             **({"billing_ledger": entitlements_health} if entitlements_health is not None else {}),
+            **({"administration": control_plane_health} if control_plane_health is not None else {}),
+            **({"billing_reconciliation": billing_service.store.health_check} if billing_service is not None else {}),
+            **({"automation": automation_service.health_check} if automation_service is not None else {}),
         },
         optional=frozenset({"telemetry"}),
     )
@@ -249,6 +259,9 @@ def create_production_app(
         inventory_service=inventory_service,
         mesh_service=mesh_service,
         detection_service=detection_service,
+        control_plane=control_plane,
+        billing_service=billing_service,
+        automation_service=automation_service,
         attack_source=attack_source,
         entitlements=entitlements,
         compliance_service=compliance_service,

@@ -11,6 +11,7 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from art_sim.api.app import create_app
+from art_sim.api.saas_composition import build_automation
 from art_sim.api.security import DevelopmentHeaderAuthenticator
 from art_sim.api.services import (
     ApprovalService,
@@ -23,6 +24,7 @@ from art_sim.api.services import (
     SimulationService,
     compliance_service_from_environment,
 )
+from art_sim.automation.store import InMemoryAutomationStore
 from art_sim.billing import (
     EntitlementService,
     InMemoryUsageLedger,
@@ -30,6 +32,7 @@ from art_sim.billing import (
     Plan,
     SubscriptionRegistry,
 )
+from art_sim.control_plane import ControlPlaneService, InMemoryControlPlaneStore
 from art_sim.detection import DetectionService, InMemoryDetectionStore
 from art_sim.domain.exceptions import ConfigurationError
 from art_sim.intel.attack_catalog import attack_source_from_environment
@@ -128,6 +131,10 @@ def create_local_app() -> FastAPI:
         InMemoryUsageLedger(),
     )
     inventory_store = InMemoryInventoryStore()
+    control_plane = ControlPlaneService(InMemoryControlPlaneStore())
+    detection = DetectionService(InMemoryDetectionStore(), inventory_store)
+    automation = build_automation(InMemoryAutomationStore(), SimulationService(store, catalog, dispatcher=dispatcher),
+        tuple(item.scenario_id for item in configured_scenarios), entitlements, detection, control_plane)
     return create_app(
         SimulationService(
             store,
@@ -149,8 +156,10 @@ def create_local_app() -> FastAPI:
         # Development only: an unlimited, unpriced plan for every organization and an in-memory
         # (non-durable) usage ledger. Production composition leaves billing unconfigured.
         entitlements=entitlements,
+        control_plane=control_plane,
+        automation_service=automation,
         inventory_service=InventoryService(inventory_store, intel_source_from_environment(), entitlements),
-        detection_service=DetectionService(InMemoryDetectionStore(), inventory_store),
+        detection_service=detection,
         compliance_service=_compliance_service(),
         # Development only: synthetic lab asset per organization (art_sim.mesh.lab); never real infrastructure.
         attack_source=attack_source,

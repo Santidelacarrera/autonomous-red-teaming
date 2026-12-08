@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { ApiClientError } from "../api/client";
 import type { SimulationApi } from "../api/simulations";
+import type { BillingApi } from "../api/billing";
+import { BillingReconciliationPanel } from "./BillingReconciliationPanel";
 import type { BillingUsage, ComplianceReport } from "../api/types";
 import { MetricCard, Panel } from "../components/Panel";
 import { ErrorState, LoadingState } from "../components/States";
@@ -31,11 +33,12 @@ function NotConfigured({ what, error }: { readonly what: string; readonly error:
   return <ErrorState error={error} />;
 }
 
-export function GovernancePage({ api, canCompliance, canBilling }: { readonly api: SimulationApi; readonly canCompliance: boolean; readonly canBilling: boolean }) {
+export function GovernancePage({ api, canCompliance, canBilling, billingApi, canManageBilling = false, onStepUp }: { readonly api: SimulationApi; readonly canCompliance: boolean; readonly canBilling: boolean; readonly billingApi?: BillingApi; readonly canManageBilling?: boolean; readonly onStepUp?: () => void }) {
   return <>
     <section className="page-hero compact"><div><span className="eyebrow">ADMINISTRATIVE READ-ONLY VIEW</span><h2>Governance</h2><p>Plan usage for your organization and, for platform operators, control-evidence availability for the platform. Nothing here is an audit opinion, a certification or an invoice.</p></div></section>
     {canCompliance ? <CompliancePanel api={api} /> : null}
     {canBilling ? <BillingPanel api={api} /> : null}
+    {canBilling && billingApi ? <BillingReconciliationPanel api={billingApi} canManage={canManageBilling} onStepUp={onStepUp} /> : null}
     {canBilling ? <UnitEconomics api={api} /> : null}
   </>;
 }

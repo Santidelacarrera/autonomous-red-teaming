@@ -1,6 +1,6 @@
 import type { Identity } from "../api/types";
 
-export type AppView = "dashboard" | "simulations" | "new-simulation" | "detail" | "security" | "governance" | "priorities" | "mesh" | "operations";
+export type AppView = "dashboard" | "simulations" | "new-simulation" | "detail" | "security" | "governance" | "priorities" | "mesh" | "operations" | "administration" | "join" | "automation";
 
 interface AppShellProps {
   readonly children: React.ReactNode;
@@ -30,6 +30,9 @@ export function AppShell({ children, view, apiStatus, lastRequestId, onNavigate,
     ...(identity.permissions.includes("incident:read") ? [{ key: "operations" as const, label: "Operations", glyph: "◎" }] : []),
     ...(admin ? [{ key: "security" as const, label: "Security", glyph: "⌾" }] : []),
     ...(governance ? [{ key: "governance" as const, label: "Governance", glyph: "▤" }] : []),
+    ...(identity.permissions.includes("simulation:read") ? [{ key: "automation" as const, label: "Automation", glyph: "◷" }] : []),
+    ...(identity.permissions.includes("organization:manage") ? [{ key: "administration" as const, label: "Administration", glyph: "▦" }] : []),
+    { key: "join" as const, label: "Accept invitation", glyph: "↪" },
   ];
   return <div className="app-shell">
     <aside className="sidebar" aria-label="Primary navigation">

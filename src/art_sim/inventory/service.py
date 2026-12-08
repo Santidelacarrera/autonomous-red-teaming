@@ -77,11 +77,11 @@ class InventoryService:
         held = await self._store.asset_count(organization_id)
         existing = await self._store.count_existing_assets(organization_id, bundle_ids)
         prospective = held + len(bundle_ids) - existing
-        cap = self._entitlements.require_asset_count(organization_id, prospective).limit  # fast refusal on counts
+        cap = (await self._entitlements.require_asset_count_current(organization_id, prospective)).limit  # fast refusal on counts
         try:  # the store re-enforces the cap inside its write, so concurrent imports cannot overshoot it
             return await self._store.merge(organization_id, bundle, max_assets=cap)
         except PlanAssetLimitError as exc:
-            self._entitlements.require_asset_count(organization_id, exc.count)  # raises the same quota error
+            await self._entitlements.require_asset_count_current(organization_id, exc.count)  # raises the same quota error
             raise
 
     async def preview_import(self, organization_id: str, bundle: InventoryBundle) -> dict[str, object]:
@@ -104,7 +104,7 @@ class InventoryService:
         if prospective > MAX_ASSETS_PER_ORGANIZATION:
             raise InventoryLimitError("Import exceeds inventory size limit")
         if self._entitlements is not None:
-            self._entitlements.require_asset_count(organization_id, prospective)
+            await self._entitlements.require_asset_count_current(organization_id, prospective)
         warnings: list[str] = []
         if not any(a.asset_type.value == "internet" for a in bundle.assets):
             warnings.append("No internet entry point in this file; attack-route analysis needs one in the inventory.")

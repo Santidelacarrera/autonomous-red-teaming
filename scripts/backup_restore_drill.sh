@@ -158,6 +158,18 @@ INSERT INTO mesh_audit (organization_id, seq, hash, body) VALUES ('dr-org', 0, '
 INSERT INTO inventory_assets (organization_id, asset_id, payload) VALUES ('dr-org', :run_id, '{}');
 INSERT INTO inventory_findings (organization_id, finding_id, asset_id, payload)
 VALUES ('dr-org', gen_random_uuid(), :run_id, '{}');
+INSERT INTO control_plane_records (organization_id,kind,entity_id,version,body)
+VALUES ('dr-org','organization',:run_id,1,
+  '{"organization_id":"dr-org","display_name":"Recovery fixture","enabled":true,"enforce_membership":false,"version":1}');
+INSERT INTO billing_accounts (organization_id,livemode,customer_id,subscription_id,body)
+VALUES ('dr-org',false,'cus_drill','sub_drill',
+  '{"binding":{"customer_id":"cus_drill","subscription_id":"sub_drill","price_id":"price_drill","plan_id":"fixture","period_anchor":"2026-12-01T00:00:00Z","interval":"monthly"},"livemode":false,"version":1,"status":"suspended","reason":"binding-awaits-verification","hold":false}');
+INSERT INTO billing_event_receipts (organization_id,event_id,content_sha256,event_type,received_at)
+VALUES ('dr-org','evt_drill',repeat('a',64),'invoice.paid',now());
+INSERT INTO automation_jobs (organization_id,job_id,kind,due,enabled,version,body)
+VALUES ('dr-org',:run_id,'schedule',now(),true,1,
+  jsonb_build_object('job_id',:run_id,'kind','schedule','scenario_id','shadow-demo',
+    'interval_minutes',60,'next_due',now(),'enabled',true,'version',1));
 SQL
 
 log "step 4/9: recording pre-failure evidence (row counts + backup checksum)"

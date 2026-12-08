@@ -15,7 +15,7 @@ COPY requirements-runtime.lock ./
 # Without the secret this step behaves exactly as before. TLS verification is never disabled.
 RUN --mount=type=secret,id=ca_bundle,required=false \
     if [ -s /run/secrets/ca_bundle ]; then export PIP_CERT=/run/secrets/ca_bundle; fi \
-    && python -m pip install --prefix=/install --no-compile --require-hashes -r requirements-runtime.lock
+    && python -m pip install --prefix=/install --no-compile --only-binary=:all: --require-hashes -r requirements-runtime.lock
 
 # The build backend (hatchling) comes from a hash-locked file and the project is built with
 # --no-build-isolation, so no unpinned/unhashed package is fetched while building the wheel.
@@ -68,6 +68,7 @@ COPY alembic.ini ./alembic.ini
 COPY migrations ./migrations
 COPY scripts/run_migrations.py scripts/run_retention_job.py scripts/verify_audit_log.py scripts/fetch_intel_feeds.py scripts/fetch_attack_catalog.py scripts/check_mvp_readiness.py scripts/check_pilot_deployment.py scripts/ingest_security_events.py scripts/manage_security_retention.py ./scripts/
 COPY scripts/prepare_customer_onboarding.py scripts/manage_test_payments.py scripts/check_customer_acceptance.py ./scripts/
+COPY scripts/run_automation.py scripts/import_ecs_events.py ./scripts/
 
 USER appuser
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

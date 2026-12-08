@@ -73,6 +73,12 @@ main { min-width: 0; }.topbar { min-height: 94px; display: flex; align-items: ce
 .operations-toolbar select { padding: 0.5rem; background: #0b1220; color: inherit; border: 1px solid #475569; border-radius: 6px; }
 .onboarding-steps { margin: 0; padding: 1.25rem 1.25rem 0 2.5rem; display: grid; gap: 1rem; color: #bccbd3; line-height: 1.65; }
 .economics-fields select { width: 100%; box-sizing: border-box; padding: 0.6rem; background: #0b1220; color: inherit; border: 1px solid #475569; border-radius: 6px; }
+.administration form, .administration fieldset { min-width: 0; display: grid; gap: .75rem; }
+.administration fieldset { border: 0; margin: 0; padding: 0; }
+.administration input:not([type="checkbox"]), .administration select { width: 100%; min-width: 0; box-sizing: border-box; padding: .65rem; color: inherit; background: #0b1220; border: 1px solid #475569; border-radius: 6px; }
+.administration label { line-height: 1.6; }
+.administration [aria-label="New invitation token"] { display: grid; gap: .75rem; padding: 1rem; border: 1px solid #475569; border-radius: 8px; }
+.sidebar nav { min-height: 0; overflow-y: auto; }
 .evidence-json { margin: 0.75rem 0; max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #bccbd3; font: 0.8rem/1.6 monospace; }
 .finding-picker { grid-column: 1 / -1; display: grid; gap: .75rem; padding: 1rem; border: 1px solid #314653; border-radius: 12px; }
 .finding-picker > p { margin: 0; }

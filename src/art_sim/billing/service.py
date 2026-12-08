@@ -169,7 +169,9 @@ class EntitlementService:
         subscriptions: SubscriptionRegistry,
         ledger: UsageLedger,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        *, subscription_loader: Callable[[str], Awaitable[Subscription | None]] | None = None,
     ) -> None:
+        self._subscription_loader = subscription_loader
         self._plans = {p.plan_id: p for p in plans}
         self._subscriptions = subscriptions
         self._ledger = ledger
@@ -183,8 +185,17 @@ class EntitlementService:
     # ------------------------------------------------------------------ decisions
     def _gate(self, organization_id: str, metric: Metric, quantity: int) -> _Gate:
         """Everything that does not need the ledger: subscription, plan, period and cap."""
-        sub = self._subscriptions.get(organization_id)
+        sub = self._subscriptions.get(organization_id) if self._subscription_loader is None else None
+        return self._gate_for_subscription(organization_id, metric, quantity, sub)
 
+    async def _current_subscription(self, organization_id: str) -> Subscription | None:
+        return (await self._subscription_loader(organization_id) if self._subscription_loader is not None
+                else self._subscriptions.get(organization_id))
+
+    async def _current_gate(self, organization_id: str, metric: Metric, quantity: int) -> _Gate:
+        return self._gate_for_subscription(organization_id, metric, quantity, await self._current_subscription(organization_id))
+
+    def _gate_for_subscription(self, organization_id: str, metric: Metric, quantity: int, sub: Subscription | None) -> _Gate:
         def deny(reason: DecisionReason, window: tuple[datetime, datetime] | None = None) -> _Gate:
             return _Gate(
                 deny=EntitlementDecision(
@@ -210,7 +221,7 @@ class EntitlementService:
         """Return the decision without recording anything. Unknown or inactive → denied."""
         if quantity <= 0:
             raise ValueError("quantity must be positive")
-        gate = self._gate(organization_id, metric, quantity)
+        gate = await self._current_gate(organization_id, metric, quantity)
         if gate.deny is not None:
             return gate.deny
         window = gate.period()
@@ -227,7 +238,10 @@ class EntitlementService:
         return decision
 
     def feature_enabled(self, organization_id: str, feature: str) -> bool:
-        sub = self._subscriptions.get(organization_id)
+        sub = self._subscriptions.get(organization_id) if self._subscription_loader is None else None
+        return self._feature_for_subscription(sub, feature)
+
+    def _feature_for_subscription(self, sub: Subscription | None, feature: str) -> bool:
         plan = self._plans.get(sub.plan_id) if sub else None
         return bool(
             sub and plan and sub.status is SubscriptionStatus.ACTIVE
@@ -237,6 +251,13 @@ class EntitlementService:
     def require_feature(self, organization_id: str, feature: str) -> None:
         """Raise :class:`FeatureNotInPlanError` unless an active plan includes ``feature``."""
         if not self.feature_enabled(organization_id, feature):
+            raise FeatureNotInPlanError(feature)
+
+    async def feature_enabled_current(self, organization_id: str, feature: str) -> bool:
+        return self._feature_for_subscription(await self._current_subscription(organization_id), feature)
+
+    async def require_feature_current(self, organization_id: str, feature: str) -> None:
+        if not await self.feature_enabled_current(organization_id, feature):
             raise FeatureNotInPlanError(feature)
 
     # ------------------------------------------------------------------ assets gauge
@@ -251,7 +272,7 @@ class EntitlementService:
     async def check_assets(self, organization_id: str) -> EntitlementDecision | None:
         """Compare the measured asset count with the plan cap; ``None`` when it is not measured."""
         count = await self.assets_monitored(organization_id)
-        return None if count is None else self._decide_assets(organization_id, count)
+        return None if count is None else await self._decide_assets_current(organization_id, count)
 
     def require_asset_count(self, organization_id: str, count: int) -> EntitlementDecision:
         """Raise :class:`QuotaExceededError` unless holding ``count`` assets fits the plan."""
@@ -262,8 +283,21 @@ class EntitlementService:
             raise QuotaExceededError(decision)
         return decision
 
+    async def require_asset_count_current(self, organization_id: str, count: int) -> EntitlementDecision:
+        if count < 0:
+            raise ValueError("asset count must not be negative")
+        decision = await self._decide_assets_current(organization_id, count)
+        if not decision.allowed:
+            raise QuotaExceededError(decision)
+        return decision
+
+    async def _decide_assets_current(self, organization_id: str, count: int) -> EntitlementDecision:
+        return self._assets_decision(count, await self._current_gate(organization_id, Metric.ASSETS_MONITORED, 1))
+
     def _decide_assets(self, organization_id: str, count: int) -> EntitlementDecision:
-        gate = self._gate(organization_id, Metric.ASSETS_MONITORED, 1)
+        return self._assets_decision(count, self._gate(organization_id, Metric.ASSETS_MONITORED, 1))
+
+    def _assets_decision(self, count: int, gate: _Gate) -> EntitlementDecision:
         if gate.deny is not None:
             return gate.deny
         window = gate.period()
@@ -282,9 +316,11 @@ class EntitlementService:
         """Check and record as one atomic step; a replayed ``event_id`` is neither charged nor refused."""
         if quantity <= 0:
             raise ValueError("quantity must be positive")
+        gate = await self._current_gate(organization_id, metric, quantity)
+        if self._subscription_loader is not None and gate.deny is not None:
+            raise QuotaExceededError(gate.deny)
         if await self._ledger.contains(organization_id, event_id):
             return False  # idempotent replay, answered even if the quota is now exhausted
-        gate = self._gate(organization_id, metric, quantity)
         if gate.deny is not None:
             raise QuotaExceededError(gate.deny)
         window = gate.period()
@@ -309,6 +345,10 @@ class EntitlementService:
         Returns how many were newly charged. The block pre-flight means a batch that cannot fit burns
         nothing; each ``consume`` stays atomic, so concurrent requests can never over-admit.
         """
+        if self._subscription_loader is not None:
+            gate = await self._current_gate(organization_id, metric, 1)
+            if gate.deny is not None:
+                raise QuotaExceededError(gate.deny)
         fresh = [e for e in dict.fromkeys(event_ids) if not await self._ledger.contains(organization_id, e)]
         if fresh:
             await self.require(organization_id, metric, len(fresh))
@@ -325,12 +365,12 @@ class EntitlementService:
     # ------------------------------------------------------------------ reporting
     async def summary(self, organization_id: str) -> dict[str, object]:
         """Usage, limits and a non-binding invoice preview for the current period."""
-        sub = self._subscriptions.get(organization_id)
+        sub = await self._current_subscription(organization_id)
         if sub is None:
             return {"organization_id": organization_id, "subscription": None,
                     "note": "No subscription: every metered action is denied."}
         plan = self._plans.get(sub.plan_id)
-        window = self._period(organization_id)
+        window = None if self._clock() < sub.period_anchor else billing_period(sub.period_anchor, self._clock())
         assets = await self.assets_monitored(organization_id)
         usage: dict[str, dict[str, int | None]] = {}  # used is None for an unmeasured gauge
         if plan and window:

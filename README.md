@@ -1,12 +1,13 @@
 # Autonomous Red Teaming & Attack Graph Simulator
 
-**Estado integrado (2026-12-05):** [revisión operativa del MVP](docs/mvp-operator-review.md),
+**Estado integrado (2026-12-08):** [administración, pagos y automatización](docs/saas-operations.md),
+[revisión operativa del MVP](docs/mvp-operator-review.md),
 [qué falta para clientes](docs/go-live-checklist.md), [veinte ciclos del MVP](docs/mvp-20-cycle-review.md),
 [matriz de capacidades y brechas](PROJECT_STATUS.md),
 [arquitectura](ARCHITECTURE.md) y [tracker de entrega](IMPLEMENTATION_TRACKER.md).
 La consola incorpora [operaciones de seguridad](docs/detection-and-playbooks.md): observaciones
 autenticadas, tres reglas explicables, incidentes, playbooks sobre el inventario compartido
-y resolución con evidencia posterior. Producción usa PostgreSQL y la migración 0011;
+y resolución con evidencia posterior. Producción usa PostgreSQL y la migración 0014;
 desarrollo declara su persistencia en memoria. [Validación de este ciclo](docs/enterprise-cycle-2026-12-03.md).
 
 Actualización: [tres ciclos de revisión y entrega](docs/three-pass-review.md), incluyendo

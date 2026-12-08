@@ -46,6 +46,10 @@ SELECT format('REVOKE INSERT, UPDATE, DELETE ON security_replay_tombstones, secu
 WHERE to_regclass('security_replay_tombstones') IS NOT NULL AND to_regclass('security_retention_receipts') IS NOT NULL \gexec
 
 -- Tables created by later migrations (run by the owner) inherit the same grants.
+-- Migration 0013: provider event receipts are append-only, reinforced independently of RLS.
+SELECT format('REVOKE UPDATE, DELETE ON billing_event_receipts FROM %I', :'app_role')
+WHERE to_regclass('billing_event_receipts') IS NOT NULL \gexec
+
 SELECT format('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I', :'app_role') \gexec
 SELECT format('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO %I', :'app_role') \gexec
 

@@ -27,6 +27,7 @@ class Permission(StrEnum):
     SECURITY_ADMIN = "security:admin"
     IDENTITY_ADMIN = "identity:admin"
     BILLING_READ = "billing:read"
+    ORGANIZATION_MANAGE = "organization:manage"
     COMPLIANCE_READ = "compliance:read"
     INVENTORY_READ = "inventory:read"
     INVENTORY_WRITE = "inventory:write"
@@ -79,6 +80,7 @@ ROLE_PERMISSIONS: dict[ApiRole, frozenset[Permission]] = {
             Permission.SECURITY_ADMIN,
             Permission.IDENTITY_ADMIN,
             Permission.BILLING_READ,
+            Permission.ORGANIZATION_MANAGE,
             Permission.TELEMETRY_INGEST,
         }
     ),

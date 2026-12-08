@@ -73,6 +73,12 @@ services:
       ART_CHECKPOINT_RETENTION_DAYS: "30"
       ART_DEAD_LETTER_RETENTION_DAYS: "30"
       ART_TELEMETRY_RETENTION_DAYS: "30"
+      # Provider reconciliation is opt-in. Add the referenced files to the private app secret mount.
+      ART_STRIPE_MODE: "off"
+      ART_STRIPE_ALLOW_LIVE: "false"
+      ART_STRIPE_API_KEY_SECRET_NAME: "ART_STRIPE_API_KEY"
+      ART_STRIPE_WEBHOOK_SECRET_NAME: "ART_STRIPE_WEBHOOK_SECRET"
+      ART_STRIPE_PRICE_PLAN_MAP: "{}"
       ART_TLS_TERMINATED_UPSTREAM: "true"
       ART_TRUSTED_PROXY_HOPS: "1"
       ART_SECRETS_DIR: "/run/secrets"
