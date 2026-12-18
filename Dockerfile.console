@@ -36,7 +36,7 @@ RUN for v in VITE_OIDC_ISSUER VITE_OIDC_CLIENT_ID VITE_OIDC_SCOPE VITE_OIDC_REDI
 # Rebuild the same upstream Caddy release with security-fixed transitive modules.
 # The standard entrypoint follows Caddy's documented custom-build method. go.mod
 # pins the graph; go.sum verifies downloads; the compile step cannot fetch modules.
-FROM caddy:2.11-builder@sha256:cda07fe9d82728c7ac44d844306d435e98131423dc7b114f05a8a8ecfff94707 AS caddy-build
+FROM caddy:2.11-builder@sha256:409a9e515de42fb07fda78ac23b0c37f75d6a039858c399cad3de5c1c97eeeeb AS caddy-build
 WORKDIR /src
 ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0
 COPY deploy/console/go.mod deploy/console/go.sum ./
